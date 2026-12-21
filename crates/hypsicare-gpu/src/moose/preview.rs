@@ -188,6 +188,15 @@ impl MoosePreview {
         &self.renderer
     }
 
+    /// Inspect the overlapping back feathers without changing benchmark cameras.
+    pub fn feather_detail(&mut self, enabled: bool) {
+        self.renderer.set_review_camera(enabled.then_some(super::scene::ReviewCamera {
+            eye: glam::Vec3::new(0.45, 1.65, 2.4),
+            target: glam::Vec3::new(0.45, 1.32, 0.),
+            fov_deg: 20.,
+        }));
+    }
+
     /// Changes the render size, rebuilding the renderer (expensive; see the module docs). A request for
     /// the current size is a no-op. On error the preview keeps its previous size.
     ///

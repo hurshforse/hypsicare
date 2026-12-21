@@ -149,7 +149,7 @@ pub struct Services {
     /// Optional tools found on this machine (empty until the probe job finishes).
     pub tools: Async<Vec<Capability>>,
     /// The window's wgpu device, queue and egui renderer (`None` in headless runs and tests). Views that
-    /// draw GPU content into egui (Moose Bench) take it from here.
+    /// draw GPU content into egui (Hypsi Bench) take it from here.
     pub render_state: Option<eframe::egui_wgpu::RenderState>,
     /// Static source facts (GPU driver lines).
     pub info: SourceInfo,
@@ -268,7 +268,7 @@ impl Services {
         }
     }
 
-    /// The driver facts of the first GPU (the one the Overview card and Moose Bench show).
+    /// The driver facts of the first GPU (the one the Overview card and Hypsi Bench show).
     #[must_use]
     pub fn primary_driver_facts(&self) -> crate::driver::DriverFacts {
         match self.info.gpu_drivers.iter().find(|d| d.gpu_index == 0) {
@@ -506,7 +506,7 @@ impl Services {
         for e in up.start_errors {
             rep.toasts.push((ToastLevel::Error, format!("A test could not start: {e}")));
         }
-        // the one place every finished test passes (runner tests, Moose Bench, the network and OS probes):
+        // the one place every finished test passes (runner tests, Hypsi Bench, the network and OS probes):
         // each is saved to `results/` whether or not a recording is running
         if let Some(store) = &self.results {
             for r in &up.finished {

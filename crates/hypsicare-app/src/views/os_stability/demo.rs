@@ -233,7 +233,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
             "The log shows a graphics ring timeout. This is the first time it appears in the retained history.",
             vec![evidence("amdgpu reported a ring timeout.", &[4])],
             &["GPU clocks and temperature around the event were not recorded."],
-            &["GPU stress test", "Moose Bench run to compare against earlier scores"],
+            &["GPU stress test", "Hypsi Bench run to compare against earlier scores"],
         ),
         finding(
             "stability.kernel-warn.03",

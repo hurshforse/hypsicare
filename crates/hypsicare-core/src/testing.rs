@@ -23,7 +23,7 @@ pub enum TestKind {
     CpuStress,
     /// RAM pattern test.
     Ram,
-    /// Moose Bench 3D benchmark.
+    /// Hypsi Bench 3D benchmark.
     GpuMooseBench,
     /// GPU stress.
     GpuStress,

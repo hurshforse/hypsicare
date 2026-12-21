@@ -1,4 +1,4 @@
-//! Moose Bench, driven through the whole application with the demo backend: the idle screen, the
+//! Hypsi Bench, driven through the whole application with the demo backend: the idle screen, the
 //! confirmation, a benchmark / stress / integrity run, the result card, Compare, Save as baseline and the
 //! hand-off of the run to the recorder.
 
@@ -69,13 +69,13 @@ fn click_button(h: &mut H, label: &str) {
     h.run_steps(3);
 }
 
-/// The Moose Bench runs among the tests that are running (the demo keeps a few of its own going).
+/// The Hypsi Bench runs among the tests that are running (the demo keeps a few of its own going).
 fn moose_running(h: &H) -> Vec<hypsicare_app::services::testctl::RunningTest> {
-    app(h).services.tests.running().iter().filter(|r| r.name.starts_with("Moose Bench")).cloned().collect()
+    app(h).services.tests.running().iter().filter(|r| r.name.starts_with("Hypsi Bench")).cloned().collect()
 }
 
 fn moose_finished(h: &H) -> Vec<hypsicare_core::TestResult> {
-    app(h).services.tests.finished().filter(|r| r.spec.name.starts_with("Moose Bench")).cloned().collect()
+    app(h).services.tests.finished().filter(|r| r.spec.name.starts_with("Hypsi Bench")).cloned().collect()
 }
 
 fn finished_count(h: &H) -> usize {
@@ -85,7 +85,7 @@ fn finished_count(h: &H) -> usize {
 /// Presses Run and confirms.
 fn run_confirmed(h: &mut H, confirm_label: &str) {
     click_button(h, "Run");
-    h.get_by_label_contains("Run Moose Bench?");
+    h.get_by_label_contains("Run Hypsi Bench?");
     click_button(h, confirm_label);
 }
 
@@ -104,17 +104,19 @@ fn the_idle_screen_shows_every_control_and_never_a_made_up_number() {
     let texts = all_texts(&h);
     let joined = texts.join("\n");
     for needle in [
-        "Moose Bench",
+        "Hypsi Bench",
         "Mode",
         "Benchmark",
         "Stress",
         "Integrity pass",
-        "Calf",
-        "Yearling",
-        "Bull",
-        "Monarch",
+        "720p",
+        "1080p",
+        "1440p",
+        "4K",
         "Custom",
         "Strand density",
+        "Feather mesh",
+        "feather strands per frame",
         "Simulation",
         "Shadows",
         "Reflections",
@@ -142,9 +144,9 @@ fn a_preset_selects_its_settings_and_a_changed_setting_makes_it_custom() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
     let mut h = open(init);
-    click_button(&mut h, "Calf");
+    click_button(&mut h, "720p");
     assert!(has(&h, "Strand density: Low"), "{:#?}", all_texts(&h));
-    click_button(&mut h, "Monarch");
+    click_button(&mut h, "4K");
     assert!(has(&h, "Strand density: Ultra"), "{:#?}", all_texts(&h));
     pick(&mut h, "MSAA: \u{d7}8", "\u{d7}2");
     assert!(has(&h, "MSAA: \u{d7}2"), "{:#?}", all_texts(&h));
@@ -158,7 +160,7 @@ fn run_asks_first_and_cancel_starts_nothing() {
     let mut h = open(init);
     click_button(&mut h, "Run");
     // The dialog names the action and says it needs no password.
-    h.get_by_label_contains("Run Moose Bench?");
+    h.get_by_label_contains("Run Hypsi Bench?");
     assert!(has(&h, "No password prompt follows"), "{:#?}", all_texts(&h));
     assert!(moose_running(&h).is_empty(), "nothing runs before the answer");
     click_button(&mut h, "Cancel");
@@ -178,12 +180,12 @@ fn a_benchmark_runs_through_the_shared_runner_and_ends_in_a_result_card() {
     until(&mut h, "the run shows as running", |h| !moose_running(h).is_empty());
     let running = moose_running(&h);
     assert_eq!(running.len(), 1);
-    assert!(running[0].name.starts_with("Moose Bench"), "{}", running[0].name);
+    assert!(running[0].name.starts_with("Hypsi Bench"), "{}", running[0].name);
     h.get_by_role_and_label(Role::Button, "Stop");
     until(&mut h, "the run finished", |h| finished_count(h) == 1);
     until(&mut h, "the card shows the run", |h| has(h, "Run") && has(h, "Average FPS"));
     let r = moose_finished(&h).remove(0);
-    assert!(r.spec.name.starts_with("Moose Bench"));
+    assert!(r.spec.name.starts_with("Hypsi Bench"));
     assert!(has(&h, "Device lost: none reported"), "{:#?}", all_texts(&h));
     assert!(has(&h, "Integrity pass: identical"), "{:#?}", all_texts(&h));
     h.get_by_role_and_label(Role::Button, "Run");
@@ -238,7 +240,7 @@ fn settings_that_do_not_fit_end_as_a_failed_run_with_the_reason() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
     let mut h = open(init);
-    click_button(&mut h, "Monarch");
+    click_button(&mut h, "4K");
     run_confirmed(&mut h, "Start benchmark");
     until(&mut h, "the run finished", |h| finished_count(h) == 1);
     let r = moose_finished(&h).remove(0);
@@ -298,8 +300,15 @@ fn the_view_renders_a_real_picture_in_both_themes() {
         assert_eq!((img.width(), img.height()), (1280, 720));
         let distinct: std::collections::HashSet<[u8; 4]> = img.pixels().step_by(7).map(|p| p.0).collect();
         assert!(distinct.len() > 40, "{theme:?}: the render is nearly blank ({} colours)", distinct.len());
-        // The preview is on pure black.
-        assert!(img.pixels().any(|p| p.0 == [0, 0, 0, 255]), "{theme:?}: no pure black preview");
+        // Look for a substantial area of green plumage in the preview, in either theme.
+        let green = img
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                let [r, g, b, _] = p.0.map(i16::from);
+                *x > 250 && *x < 920 && *y > 120 && *y < 550 && g > r + 32 && g > b + 10
+            })
+            .count();
+        assert!(green > 1500, "{theme:?}: only {green} plumage pixels");
     }
 }
 
@@ -319,7 +328,7 @@ fn screenshots_of_run_states_when_asked() {
         let mut h = hypsicare_app::headless::harness_lenient(init, (1280.0, 720.0), true);
         settle(&mut h, Duration::from_secs(8));
         click_button(&mut h, "Run");
-        h.get_by_label_contains("Run Moose Bench?");
+        h.get_by_label_contains("Run Hypsi Bench?");
         h.render().expect("render").save(dir.join(format!("moose-bench-confirm-{name}.png"))).expect("save");
         click_button(&mut h, "Start benchmark");
         let end = Instant::now() + Duration::from_secs(3);

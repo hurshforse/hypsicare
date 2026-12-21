@@ -476,7 +476,7 @@ impl World {
                     3,
                 );
                 add(
-                    "Moose Bench stress",
+                    "Hypsi Bench stress",
                     TestKind::GpuStress,
                     "gpu",
                     d.start + 62 * MIN,
@@ -514,7 +514,7 @@ impl World {
                     0,
                 );
                 add(
-                    "Moose Bench stress",
+                    "Hypsi Bench stress",
                     TestKind::GpuStress,
                     "gpu",
                     d.start + 62 * MIN,
@@ -1104,13 +1104,13 @@ impl World {
             Vec::new()
         };
         let tests = if d.kind == Kind::Previous {
-            let mut spec = TestSpec::new(TestKind::GpuStress, "Moose Bench stress with load/idle transitions");
+            let mut spec = TestSpec::new(TestKind::GpuStress, "Hypsi Bench stress with load/idle transitions");
             spec.params = serde_json::json!({"mode": "stress", "transitions": true});
             spec.duration_limit = Some(std::time::Duration::from_secs(900));
             let mut spec2 = TestSpec::new(TestKind::OsResponsiveness, "Responsiveness probe");
             spec2.params = serde_json::json!({});
             vec![
-                SuggestedTest { id: "gpu_stress.transitions".into(), kind: TestKind::GpuStress, spec, rationale: "Moose Bench with load and idle transitions reproduces the sudden power-state changes that often trigger a GPU falling off the bus. If it fails again, the GPU, its power delivery or the slot is implicated.".into(), for_findings: vec!["gpu-xid.79".into(), "thermal.gpu".into()], needs_user_approval: true },
+                SuggestedTest { id: "gpu_stress.transitions".into(), kind: TestKind::GpuStress, spec, rationale: "Hypsi Bench with load and idle transitions reproduces the sudden power-state changes that often trigger a GPU falling off the bus. If it fails again, the GPU, its power delivery or the slot is implicated.".into(), for_findings: vec!["gpu-xid.79".into(), "thermal.gpu".into()], needs_user_approval: true },
                 SuggestedTest { id: "os_responsiveness.probe".into(), kind: TestKind::OsResponsiveness, spec: spec2, rationale: "A short controlled latency and recovery probe shows whether the failed unit affects responsiveness.".into(), for_findings: vec!["unit-failed.demo-daemon".into()], needs_user_approval: true },
             ]
         } else {

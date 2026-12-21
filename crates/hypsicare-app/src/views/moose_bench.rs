@@ -1,4 +1,4 @@
-//! Moose Bench: the GPU benchmark screen (UI_DESIGN section 5, `docs/MOOSE_BENCH_CONCEPT.md` section 9).
+//! Hypsi Bench: the GPU benchmark screen (UI_DESIGN section 5, `docs/MOOSE_BENCH_CONCEPT.md` section 9).
 //!
 //! Left: the scene on pure black (letterboxed), the HUD strip, the result card. Right: the settings column
 //! with presets, the individual quality controls, the mode switch, the video-memory estimate and Run / Stop.
@@ -84,7 +84,7 @@ struct ResultCard {
     baseline_saved: bool,
 }
 
-/// The Moose Bench view.
+/// The Hypsi Bench view.
 #[derive(Default)]
 pub struct MooseBenchView {
     backend: Option<Arc<dyn MooseBackend>>,
@@ -166,7 +166,7 @@ impl MooseBenchView {
             Arc::new(real::GpuBackend::new(rs))
         } else {
             Arc::new(real::NoGpuBackend::new(
-                "this run has no graphics window to render on (headless); start Hypsicare normally to run Moose Bench",
+                "this run has no graphics window to render on (headless); start Hypsicare normally to run Hypsi Bench",
             ))
         };
         self.backend = Some(Arc::clone(&b));
@@ -234,7 +234,7 @@ impl MooseBenchView {
         summary.push_str("\nNo password prompt follows; Hypsicare changes nothing on the system.");
         ctx.confirm(ConfirmRequest {
             id: CONFIRM_RUN.to_string(),
-            title: "Run Moose Bench?".to_string(),
+            title: "Run Hypsi Bench?".to_string(),
             summary,
             command: Some(req.action_line()),
             password: PasswordPrompt::None,
@@ -300,7 +300,7 @@ impl MooseBenchView {
                 }
                 None => {
                     let e = self.start.error().cloned().unwrap_or_else(|| Missing::error("the run did not start"));
-                    ctx.toast_error(format!("Moose Bench could not start: {}", sanitize_inline(&e.detail, 160)));
+                    ctx.toast_error(format!("Hypsi Bench could not start: {}", sanitize_inline(&e.detail, 160)));
                     self.start_error = Some(e);
                     self.run = None;
                 }
@@ -356,32 +356,46 @@ impl MooseBenchView {
         let (tex, caption_text, badge) = match live {
             Some((Some(tex), PreviewStatus::Ready)) => {
                 if run_preview.is_some() {
-                    (Some(tex), "The benchmark's own frame, copied ten times a second. The picture is not part of the measurement.".to_string(), "LIVE \u{b7} RUN")
+                    (Some(tex), "Live benchmark output. FPS measures rendered frames.".to_string(), "LIVE \u{b7} RUN")
                 } else {
-                    (Some(tex), "Live preview: a reduced-cost scene (few strands, one shadow map). Benchmarks use the settings at right.".to_string(), "LIVE")
+                    (Some(tex), "Drag to rotate the low-detail preview.".to_string(), "LIVE")
                 }
             }
-            Some((_, PreviewStatus::Failed(e))) => {
-                (self.placeholder(ui.ctx()), format!("The live preview could not start: {}", sanitize_inline(&e.detail, 120)), "PLACEHOLDER")
+            Some((_, PreviewStatus::Failed(e))) => (
+                self.placeholder(ui.ctx()),
+                format!("The live preview could not start: {}", sanitize_inline(&e.detail, 120)),
+                "PLACEHOLDER",
+            ),
+            Some((_, _)) => {
+                (self.placeholder(ui.ctx()), "Building the preview scene\u{2026}".to_string(), "PLACEHOLDER")
             }
-            Some((_, _)) => (self.placeholder(ui.ctx()), "Building the preview scene\u{2026}".to_string(), "PLACEHOLDER"),
             None => (
                 self.placeholder(ui.ctx()),
                 if self.backend.as_ref().is_some_and(|b| b.synthetic()) {
-                    "Demo: a fixed still of the scene rendered earlier by hypsicare-gpu on the software adapter. Nothing is rendered live."
+                    "Demo image · Live rendering is off."
                 } else {
-                    "No graphics window in this run: a fixed still of the scene (rendered by hypsicare-gpu on the software adapter) is shown."
+                    "Still image · Open the desktop app for a live preview."
                 }
                 .to_string(),
                 "PLACEHOLDER",
             ),
         };
         let avail = ui.available_size();
-        let height = (avail.y * 0.55).clamp(220.0, 440.0);
-        let (rect, area) = ui.allocate_exact_size(vec2(avail.x, height), egui::Sense::hover());
+        let height = (avail.x * 9.0 / 16.0).min((avail.y * 0.65).max(240.0));
+        let interactive = badge == "LIVE" && self.run.is_none();
+        let (rect, area) = ui.allocate_exact_size(
+            vec2(avail.x, height),
+            if interactive { egui::Sense::drag() } else { egui::Sense::hover() },
+        );
+        if interactive && let Some(live) = self.live.as_mut() {
+            if area.dragged() {
+                live.turn(f64::from(area.drag_delta().x / rect.width().max(1.)), true);
+            }
+            area.clone().on_hover_cursor(egui::CursorIcon::Grab);
+        }
         area.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Preview ({badge})")));
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), Color32::BLACK);
+        painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), Color32::from_rgb(7, 24, 50));
         painter.rect_stroke(
             rect,
             CornerRadius::same(theme::CARD_RADIUS),
@@ -405,7 +419,7 @@ impl MooseBenchView {
             let text = describe_missing(e, &StateHints::thing("preview picture")).words;
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), t.crit);
         }
-        // badge and caption on the black bars
+        // Preview status and measured frame counter
         let badge_color = if badge.starts_with("LIVE") { t.ok } else { t.text_faint };
         painter.text(
             rect.left_top() + vec2(10.0, 8.0),
@@ -425,7 +439,20 @@ impl MooseBenchView {
             );
         }
         ui.add_space(2.0);
-        ui.label(RichText::new(sanitize_inline(&caption_text, 170)).size(theme::SIZE_CAPTION).color(t.text_faint));
+        ui.horizontal_wrapped(|ui| {
+            if interactive && let Some(live) = self.live.as_mut() {
+                if ui.small_button(if live.paused() { "Resume rotation" } else { "Pause rotation" }).clicked() {
+                    live.turn(0., !live.paused());
+                }
+                if ui.small_button(if live.detail() { "Whole model" } else { "Feather detail" }).clicked() {
+                    live.toggle_detail();
+                }
+                if ui.small_button("Side view").clicked() {
+                    live.side_view();
+                }
+            }
+            ui.label(RichText::new(sanitize_inline(&caption_text, 170)).size(theme::SIZE_CAPTION).color(t.text_faint));
+        });
     }
 
     fn run_overlay(&self) -> Option<String> {
@@ -774,6 +801,7 @@ impl MooseBenchView {
         let blocked = self.backend.as_ref().and_then(|b| b.blocked());
         let running = self.run.is_some();
         let stopping = self.run.as_ref().is_some_and(|r| r.stop_requested);
+        section_heading(ui, "Test controls");
         // Run / Stop
         card_frame(&t).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -822,7 +850,7 @@ impl MooseBenchView {
                                 "{} \u{b7} {}",
                                 self.settings
                                     .test_name()
-                                    .trim_start_matches("Moose Bench")
+                                    .trim_start_matches("Hypsi Bench")
                                     .trim_start_matches(':')
                                     .trim(),
                                 match self.settings.mode {
@@ -870,7 +898,7 @@ impl MooseBenchView {
         ui.add_space(theme::SPACE * 2.0);
 
         // Presets
-        ui.label(RichText::new("Preset").size(theme::SIZE_CAPTION).color(t.text_faint));
+        section_heading(ui, "Quality preset");
         ui.horizontal_wrapped(|ui| {
             for c in PresetChoice::ALL {
                 let sel = self.settings.preset == c;
@@ -881,11 +909,20 @@ impl MooseBenchView {
         });
         ui.add_space(theme::SPACE);
 
+        caption(ui, format!("{} feather strands per frame", self.settings.quality.total_strands()));
         // Individual controls
         let mut changed = false;
         ui.add_enabled_ui(!running && self.settings.mode != Mode::Integrity, |ui| {
             egui::Grid::new("moose-settings-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 let q = &mut self.settings.quality;
+                ui.label("Feather mesh");
+                combo(ui, "hypsi-mesh", "Feather mesh", &format!("{:?}", q.mesh), |ui| {
+                    use hypsicare_gpu::moose::mesh::MeshQuality;
+                    for detail in [MeshQuality::Low, MeshQuality::Medium, MeshQuality::High, MeshQuality::Ultra] {
+                        changed |= ui.selectable_value(&mut q.mesh, detail, format!("{detail:?}")).changed();
+                    }
+                });
+                ui.end_row();
                 ui.label("Strand density");
                 combo(ui, "moose-density", "Strand density", q.density.name(), |ui| {
                     for d in DENSITIES {
@@ -1188,11 +1225,16 @@ impl View for MooseBenchView {
         {
             self.launch(ctx, req);
         }
-        if self.run.is_some() {
+        let presenting = self.run.as_ref().is_some_and(|run| run.preview.is_some()) && self.live.is_some();
+        let rotating =
+            self.run.is_none() && self.live.as_ref().is_some_and(|l| l.status() == PreviewStatus::Ready && !l.paused());
+        if presenting || rotating {
+            ui.ctx().request_repaint();
+        } else if self.run.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        } else if self.live.as_ref().is_some_and(|l| l.status() == PreviewStatus::Ready) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-        } else if self.live.is_some() || self.adapter.is_loading() {
+        } else if self.live.as_ref().is_some_and(|l| !l.paused() && l.status() != PreviewStatus::Ready)
+            || self.adapter.is_loading()
+        {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         let t = ctx.tokens();
@@ -1204,12 +1246,16 @@ impl View for MooseBenchView {
             ui.shrink_clip_rect(scene_rect);
             egui::ScrollArea::vertical().id_salt("moose-main").auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(theme::SPACE);
-                page_title(ui, "Moose Bench");
-                self.adapter_line(ui, ctx);
+                page_title(ui, "Hypsi Bench");
+                caption(ui, "Hypsilophodon  ·  Feather rendering and simulation");
+
                 ui.add_space(theme::SPACE * 2.0);
                 self.preview_area(ui, ctx);
                 ui.add_space(theme::SPACE * 2.0);
                 self.hud(ui, ctx);
+                ui.add_space(theme::SPACE * 2.0);
+                section_heading(ui, "Graphics adapter");
+                self.adapter_line(ui, ctx);
                 ui.add_space(theme::SPACE * 2.0);
                 self.result_card(ui, ctx);
                 ui.add_space(theme::SPACE * 2.0);

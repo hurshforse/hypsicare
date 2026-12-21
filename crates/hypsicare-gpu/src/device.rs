@@ -148,6 +148,7 @@ pub enum AdapterSelect {
 /// errors, out-of-memory. Share one `Arc` between the device callbacks and the UI/recorder.
 #[derive(Debug, Default)]
 pub struct FaultIndicators {
+    surface_retry: AtomicBool,
     device_lost: AtomicBool,
     uncaptured: AtomicU64,
     validation: AtomicU64,
@@ -198,6 +199,16 @@ impl FaultIndicators {
         device.set_device_lost_callback(move |reason, message| {
             me.record_device_lost(&format!("{reason:?}: {message}"));
         });
+    }
+
+    /// Ask the worker sharing the window device to yield before its next submission.
+    /// Surface reconfiguration races are transient and do not imply a hardware fault.
+    pub fn request_surface_retry(&self) {
+        self.surface_retry.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_surface_retry(&self) -> bool {
+        self.surface_retry.swap(false, Ordering::AcqRel)
     }
 
     /// Records a wgpu error (also usable for errors popped from an error scope).
@@ -321,7 +332,7 @@ fn pick_adapter(mut adapters: Vec<wgpu::Adapter>, select: &AdapterSelect) -> Res
     found.ok_or_else(|| GpuError::NoAdapter(format!("no Vulkan adapter matches {select:?}")))
 }
 
-/// Which MSAA sample counts a device can use for the formats Moose Bench renders to.
+/// Which MSAA sample counts a device can use for the formats Hypsi Bench renders to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderCaps {
     /// Sample counts supported for both `Rgba16Float` colour and `Depth32Float` depth.

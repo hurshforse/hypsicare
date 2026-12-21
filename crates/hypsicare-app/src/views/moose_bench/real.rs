@@ -1,10 +1,10 @@
-//! The real backend: Moose Bench on the window's own wgpu device.
+//! The real backend: Hypsi Bench on the window's own wgpu device.
 //!
 //! A benchmark renders offscreen at its preset resolution on the device eframe created, through
 //! `hypsicare-gpu`'s [`MooseBench`]. The test runs on the shared test runner's thread (never the UI
 //! thread). Device loss on a device owned by the GUI toolkit is detected through the error scopes the
 //! benchmark pushes around its frames; `FaultIndicators::attach` is deliberately not called because eframe
-//! has installed its own device callbacks.
+//! owns device loss handling. Only the surface reconfiguration race is recovered here.
 
 use super::backend::{AdapterFacts, MooseBackend, PreparedRun, RunRequest};
 use super::model::Mode;
@@ -21,17 +21,46 @@ use hypsicare_gpu::moose::mesh::MeshQuality;
 use hypsicare_gpu::moose::render::MooseAssets;
 use std::sync::Arc;
 
-/// Moose Bench on the graphics device of the window.
+/// Hypsi Bench on the graphics device of the window.
 pub struct GpuBackend {
     state: RenderState,
     faults: Arc<FaultIndicators>,
+}
+
+// wgpu wraps the native configure error in a ContextError. Check its type
+// instead of matching driver-dependent display strings.
+fn surface_busy(error: &eframe::wgpu::Error) -> bool {
+    use eframe::wgpu::wgc::present::ConfigureSurfaceError;
+    let mut cause = std::error::Error::source(error);
+    while let Some(e) = cause {
+        if matches!(e.downcast_ref::<ConfigureSurfaceError>(), Some(ConfigureSurfaceError::GpuWaitTimeout)) {
+            return true;
+        }
+        cause = e.source();
+    }
+    false
 }
 
 impl GpuBackend {
     /// A backend on `state`'s device and queue.
     #[must_use]
     pub fn new(state: RenderState) -> Self {
-        Self { state, faults: FaultIndicators::new() }
+        let faults = FaultIndicators::new();
+        let worker = Arc::clone(&faults);
+        state.device.on_uncaptured_error(Arc::new(move |error| {
+            if surface_busy(&error) {
+                // eframe retries an outdated surface on the next repaint.
+                // Do not wait or submit from inside the device callback.
+                worker.request_surface_retry();
+                eprintln!("Hypsi Bench: yielding the GPU queue for window reconfiguration");
+            } else {
+                // Surface loss during teardown is handled by the window loop.
+                // Preserve all other failures in the diagnostic result too.
+                worker.record_error(&error);
+                eprintln!("Hypsi Bench: uncaptured window GPU error: {error}");
+            }
+        }));
+        Self { state, faults }
     }
 
     fn handle(&self) -> GpuHandle {
@@ -217,6 +246,22 @@ impl MooseBackend for NoGpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_busy_surface_is_retryable() {
+        use eframe::wgpu::wgc::{error::ContextError, present::ConfigureSurfaceError};
+        let wrapped = |cause: ConfigureSurfaceError| eframe::wgpu::Error::Validation {
+            source: Box::new(ContextError {
+                fn_ident: "Surface::configure",
+                label: String::new(),
+                source: Box::new(cause),
+            }),
+            description: String::new(),
+        };
+        assert!(surface_busy(&wrapped(ConfigureSurfaceError::GpuWaitTimeout)));
+        assert!(!surface_busy(&wrapped(ConfigureSurfaceError::InvalidSurface)));
+        assert!(!surface_busy(&wrapped(ConfigureSurfaceError::ZeroArea)));
+    }
 
     #[test]
     fn missing_driver_strings_become_unsupported_readings_not_blanks() {

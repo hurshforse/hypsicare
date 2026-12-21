@@ -338,7 +338,7 @@ pub fn example_result(now_ms: i64) -> TestResult {
     let secs: f64 = times.iter().sum();
     let ended = Timestamp::new(now_ms - 12 * 60_000, 0);
     let started = Timestamp::new(ended.wall_ms - (secs * 1000.0) as i64, 0);
-    let mut spec = TestSpec::new(TestKind::GpuMooseBench, "Moose Bench: Yearling");
+    let mut spec = TestSpec::new(TestKind::GpuMooseBench, "Hypsi Bench: 1080p");
     spec.params = serde_json::json!({ "preset": "Yearling" });
     let mut r =
         TestResult::with_verdict(TestRunId("demo-example".into()), spec, started, ended, Verdict::CompletedNoErrors);

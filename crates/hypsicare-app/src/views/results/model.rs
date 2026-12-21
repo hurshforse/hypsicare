@@ -214,7 +214,7 @@ pub fn kind_label(kind: TestKind) -> &'static str {
         TestKind::CpuBench => "CPU benchmark",
         TestKind::CpuStress => "CPU stress",
         TestKind::Ram => "RAM test",
-        TestKind::GpuMooseBench => "Moose Bench",
+        TestKind::GpuMooseBench => "Hypsi Bench",
         TestKind::GpuStress => "GPU stress",
         TestKind::GpuCompute => "GPU compute",
         TestKind::Vram => "VRAM test",
@@ -461,7 +461,7 @@ mod tests {
             ("RAM test".into(), Some("Alternating load / idle"))
         );
         // a middle dot that is not followed by a preset is part of the name
-        assert_eq!(split_name("Moose Bench \u{b7} 4K high"), ("Moose Bench \u{b7} 4K high".into(), None));
+        assert_eq!(split_name("Hypsi Bench \u{b7} 4K high"), ("Hypsi Bench \u{b7} 4K high".into(), None));
         assert_eq!(split_name("  plain  "), ("plain".into(), None));
         assert_eq!(split_name(""), (String::new(), None));
         assert_eq!(split_name(" \u{b7} "), ("\u{b7}".into(), None));

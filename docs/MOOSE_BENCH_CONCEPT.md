@@ -1,4 +1,27 @@
-# Moose Bench — visual concept and scene specification
+# Hypsi Bench
+
+![Feather close-up](../assets/artwork/hypsi-feathers.png)
+
+The live preview and timed renderer draw a procedural Hypsilophodon based on the Hypsicare logo.
+The sculpture leaves the thighs and tail unmarked. Drag the preview to rotate, or choose **Feather detail**
+to pause at the overlapping back feathers. Timed runs always use the fixed turntable camera.
+
+| Preset | Main feather grid | Strands | Frames |
+| --- | --- | --- | --- |
+| 720p | 16 × 16 | 150,000 | 1,800 |
+| 1080p | 24 × 20 | 600,000 | 1,800 |
+| 1440p | 36 × 28 | 2,000,000 | 3,600 |
+| 4K | 56 × 36 | 6,000,000 | 3,600 |
+
+Each grid follows a curved shaft with tapered, scalloped edges. Simulated strands grow on the vanes.
+The pixel shader adds angled barbs, fine filaments and directional sheen. Custom settings allow independent
+mesh and density changes up to 16 million strands. Compare runs using the same scene and settings.
+
+The internal view ID remains `moose_bench`. Old preset identifiers are retained for saved configurations.
+
+## Archived moose concept
+
+The following is the historical design for the retired scene.
 
 Original scene and artwork for Hypsicare's GPU benchmark. FurMark is the workload reference,
 AMD TressFX the technical reference for strand simulation; nothing is copied from either.

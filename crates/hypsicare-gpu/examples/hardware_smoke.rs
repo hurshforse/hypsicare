@@ -1,11 +1,11 @@
-//! One bounded smoke pass on the real GPU: Moose Bench (Calf preset, at most 300 frames, offscreen, with the
+//! One bounded smoke pass on the real GPU: Hypsi Bench (Calf preset, at most 300 frames, offscreen, with the
 //! integrity pass), a 64 MiB VRAM test and a short sustained GPU compute test. Prints one JSON document.
 //!
 //! ```text
 //! cargo run --release -p hypsicare-gpu --example hardware_smoke -- [--frames 300] [--compute-ms 2000] [--vram-mib 64]
 //! ```
 //!
-//! This is a **shortened, non-comparable** Moose Bench run (the standard Calf run renders 1800 frames); the
+//! This is a **shortened, non-comparable** Hypsi Bench run (the standard Calf run renders 1800 frames); the
 //! printed JSON says so. No window or surface is created. The limits are clamped: at most 300 frames, 5 s of
 //! compute and 256 MiB of VRAM, so the example cannot be turned into a stress run by accident.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -45,7 +45,7 @@ fn main() {
     cfg.warmup_frames = 10;
     cfg.integrity_pass = true;
     cfg.gen_threads = 4;
-    let spec = MooseBench::spec_for(&cfg, "Moose Bench hardware smoke run (Calf, shortened)".into());
+    let spec = MooseBench::spec_for(&cfg, "Hypsi Bench hardware smoke run (Calf, shortened)".into());
     let bench = MooseBench::new(gpu.clone(), spec, false).run(&cancel, &NullSink);
 
     let vram_spec = VramTest::default_spec(Some(vram_mib * 1024 * 1024));
@@ -59,7 +59,7 @@ fn main() {
     let doc = serde_json::json!({
         "comparable": false,
         "warning": format!(
-            "SHORTENED RUNS, NOT COMPARABLE: Moose Bench {frames} frames instead of {}",
+            "SHORTENED RUNS, NOT COMPARABLE: Hypsi Bench {frames} frames instead of {}",
             BenchPreset::Calf.frames()
         ),
         "adapter": ctx.info.summary(),

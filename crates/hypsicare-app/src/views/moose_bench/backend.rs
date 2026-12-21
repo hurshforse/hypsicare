@@ -1,4 +1,4 @@
-//! The data provider of the Moose Bench view: everything it needs from the GPU side, behind one trait.
+//! The data provider of the Hypsi Bench view: everything it needs from the GPU side, behind one trait.
 //!
 //! The real implementation ([`super::real::GpuBackend`]) builds `hypsicare-gpu` tests on the window's own
 //! wgpu device. The demo implementation ([`super::demo::DemoBackend`]) runs a synthetic test with

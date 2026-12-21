@@ -1,4 +1,4 @@
-//! PCG32 and hashing helpers. Everything procedural in Moose Bench derives from [`MASTER_SEED`].
+//! PCG32 and hashing helpers. Everything procedural in Hypsi Bench derives from [`MASTER_SEED`].
 
 /// Master seed of every procedural element: ASCII "MOOSE".
 pub const MASTER_SEED: u64 = 0x4D_4F_4F_53_45;

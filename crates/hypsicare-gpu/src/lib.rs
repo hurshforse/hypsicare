@@ -1,4 +1,4 @@
-//! `hypsicare-gpu`: wgpu: Moose Bench renderer, VRAM test, GPU compute test.
+//! `hypsicare-gpu`: wgpu: Hypsi Bench renderer, VRAM test, GPU compute test.
 
 #![forbid(unsafe_code)]
 

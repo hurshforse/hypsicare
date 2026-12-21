@@ -9,9 +9,9 @@ Nothing here is copied from another project; the technique references are given 
 |---|---|---|
 | `strand_rest.wgsl` | strand, sim | shared declarations |
 | `common.wgsl` | strand, surface | shared declarations |
-| `strands.wgsl` | Moose Bench | vertex + fragment |
-| `surface.wgsl` | Moose Bench | vertex + fragment |
-| `sim.wgsl` | Moose Bench | compute |
+| `strands.wgsl` | Hypsi Bench | vertex + fragment |
+| `surface.wgsl` | Hypsi Bench | vertex + fragment |
+| `sim.wgsl` | Hypsi Bench | compute |
 | `compute_workloads.wgsl` | GPU compute test | compute |
 | `verify.wgsl` | GPU compute test, VRAM test | compute |
 | `vram_pattern.wgsl` | VRAM test | compute |
@@ -19,7 +19,7 @@ Nothing here is copied from another project; the technique references are given 
 Modules as built by `moose/render.rs`: **strands** = `strand_rest + common + strands`, **surfaces** =
 `common + surface`, **sim** = `strand_rest + sim`.
 
-## Moose Bench
+## Hypsi Bench
 
 ### Frame structure
 
@@ -92,8 +92,7 @@ Purpose: strand ribbons and hair shading.
   strand colour, shifted toward the tip), each shifted by a per-strand random amount so highlights sparkle
   instead of banding; Kajiya-Kay diffuse with wrap; a forward-scattering term that lets a light behind the
   strand glow through it (the rim effect); root ambient occlusion from the normalised strand parameter plus a soft ground occlusion over the lowest
-  55 cm; the rim lights' transmission term uses a tint capped at the luminance of the dark coat's tan tips, so
-  pale hair (the stockings) glows with the rim instead of burning out; shadow
+  55 cm; the rim lights' transmission term uses a tint capped at the luminance of the feather tips to preserve highlights; shadow
   transmittance per lit light. The cylinder normal comes from the ribbon's across-coordinate.
 * **Order independence**: no sorted blending. With MSAA the coverage value goes to the alpha output and the
   pipeline enables alpha-to-coverage; with 1 sample (and in the reflection pass) a deterministic per-pixel hash
@@ -108,17 +107,13 @@ Purpose: strand ribbons and hair shading.
 
 Purpose: opaque surfaces and the final pass.
 
-* `vs_mesh` / `fs_mesh`: body skin (vertex colour = apparent coat colour so a thin coat still reads brown,
-  wet nose via the vertex attribute), antler bone (palm-to-burr colour gradient from the vertex attribute,
-  longitudinal grooves and vein channels from anisotropic ridged value noise perturbing the normal,
-  roughness 0.55), hoof horn (dark brown-black lifted from `#17120f` so it reads against the floor, roughness 0.28, F0 0.05), eye
-  (near-black, roughness 0.04 plus an analytic clear-coat layer: the mirror image of each of the five softbox
-  rectangles is traced in the cornea on a 4x enlarged copy of the rectangle, giving a crisp window-shaped catchlight
-  a few pixels wide, shadowed by the light's shadow map and never dimmer than a readable minimum, so even the 12 %
-  fill leaves a visible window; the true image would be well under a pixel), lid ring.
+* `vs_mesh` and `fs_mesh` use vertex RGB for pigment. On feather surfaces, alpha encodes the
+  transverse coordinate and the fourth attribute stores one plus the longitudinal coordinate.
+  Screen derivatives filter the barb pattern and reconstruct the shaft tangent for directional highlights.
+  Other surfaces use a zero attribute and skip feather highlights.
 * `vs_mesh_shadow`: position only.
 * `vs_floor` / `fs_floor`: a large dark glossy plane (albedo 0.015, roughness 0.22). Lit by the same lights
-  and shadow maps (contact shadows under the hooves), plus the planar reflection: the reflection texture is
+  and shadow maps (contact shadows under the toes), plus the planar reflection: the reflection texture is
   sampled at the pixel's screen position with a 5 (horizontal) x 9 (vertical) Gaussian blur, stretched vertically
   like a glossy floor's lobe, Fresnel weighted with no constant floor term (about 0.18 at the camera's grazing
   angle), and soft-limited (`r / (1 + 2 r)`) so a bright reflected highlight can never form a patch. The lit
@@ -150,7 +145,7 @@ droops; drag toward the relative air velocity: "studio air" minus the velocity t
 which is what makes long hair lag the rotation) -> **global shape** constraint (pull toward the rest pose,
 stiff at the root and soft at the tip, quadratic falloff) -> **local shape** constraint (keep each segment's
 rest vector relative to its parent) -> 2-4 **length constraint** iterations (by density) interleaved with
-**capsule collision** against the body colliders from the SDF model. The studio air is a divergence-free
+**capsule collision** against the torso, tail and neck capsules. The studio air is a divergence-free
 field, the curl of a sinusoidal vector potential with two octaves (0.15 m/s typical, 0.40 m/s gusts every 11 s);
 the reset pass writes the rest pose. The root is pinned. Dispatch is 2-D (`stride` = threads per row) so any
 guide count fits the 65 535 workgroup limit. Benchmark mode steps exactly once per rendered frame at

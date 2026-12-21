@@ -25,7 +25,7 @@ fn demo(setup: impl FnOnce(&mut Rig<IncidentView>)) -> (Home, H) {
     (home, h)
 }
 
-const SETUP_LABEL: &str = "Set up \"Moose Bench stress with load/idle transitions\" in Stability";
+const SETUP_LABEL: &str = "Set up \"Hypsi Bench stress with load/idle transitions\" in Stability";
 
 #[test]
 fn renders_the_four_questions_and_the_confidence_summary_in_demo_mode() {
@@ -98,7 +98,7 @@ fn a_suggested_test_preconfigures_the_stability_view() {
     let handoff = h.state_mut().state.stability_request.take().expect("the hand-off is waiting");
     assert_eq!(handoff.suggestion_id, "gpu_stress.transitions");
     assert_eq!(handoff.spec.kind, TestKind::GpuStress);
-    assert_eq!(handoff.spec.name, "Moose Bench stress with load/idle transitions");
+    assert_eq!(handoff.spec.name, "Hypsi Bench stress with load/idle transitions");
     assert!(handoff.rationale.contains("load and idle transitions"));
     assert_eq!(handoff.for_findings.len(), 2);
     assert_eq!(handoff.session, SessionId::new(NOW_MS - 3 * 60 * MIN, 0xD370));

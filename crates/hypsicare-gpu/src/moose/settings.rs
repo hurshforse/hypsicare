@@ -46,7 +46,7 @@ pub enum LightingQuality {
     High,
 }
 
-/// Everything that determines one Moose Bench picture and its workload.
+/// Everything that determines one Hypsi Bench picture and its workload.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct QualitySettings {
     /// Render width in pixels.
@@ -92,10 +92,10 @@ impl BenchPreset {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Calf => "Calf",
-            Self::Yearling => "Yearling",
-            Self::Bull => "Bull",
-            Self::Monarch => "Monarch",
+            Self::Calf => "720p",
+            Self::Yearling => "1080p",
+            Self::Bull => "1440p",
+            Self::Monarch => "4K",
         }
     }
 
@@ -159,7 +159,12 @@ impl BenchPreset {
             reflection,
             msaa,
             lighting: if matches!(self, Self::Calf) { LightingQuality::Basic } else { LightingQuality::High },
-            mesh: MeshQuality::High,
+            mesh: match self {
+                Self::Calf => MeshQuality::Low,
+                Self::Yearling => MeshQuality::Medium,
+                Self::Bull => MeshQuality::High,
+                Self::Monarch => MeshQuality::Ultra,
+            },
         }
     }
 }

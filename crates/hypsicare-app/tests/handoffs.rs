@@ -95,15 +95,15 @@ fn a_gpu_stress_suggestion_points_to_moose_bench_instead_of_pretending_to_fit_th
     let (_home, mut h) = shell();
     let handoff = StabilityHandoff {
         suggestion_id: "gpu_stress.transitions".into(),
-        spec: TestSpec::new(TestKind::GpuStress, "Moose Bench stress with load/idle transitions"),
+        spec: TestSpec::new(TestKind::GpuStress, "Hypsi Bench stress with load/idle transitions"),
         rationale: "Load transitions can expose power faults.".into(),
         for_findings: vec![],
         session: SessionId::new(NOW - 1, 1),
     };
     app(&mut h).state.suggest_test(handoff);
     h.run_steps(4);
-    run_until(&mut h, "the explanation", |h| texts_contain(h, "runs from Moose Bench"));
-    assert!(texts_contain(&h, "Open Moose Bench"));
+    run_until(&mut h, "the explanation", |h| texts_contain(h, "runs from Hypsi Bench"));
+    assert!(texts_contain(&h, "Open Hypsi Bench"));
 }
 
 #[test]

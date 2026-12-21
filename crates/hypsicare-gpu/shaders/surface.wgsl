@@ -1,4 +1,4 @@
-// Opaque surfaces: body skin, antlers, hooves, eyes, lids, the glossy floor, and the tonemap pass.
+// Hypsi Bench sculpture, studio floor and filmic output.
 // Concatenated after common.wgsl.
 
 struct Material {
@@ -45,33 +45,6 @@ fn vs_mesh_shadow(in: MeshIn) -> @builtin(position) vec4<f32> {
     return globals.view_proj * vec4<f32>(to_world(in.pos), 1.0);
 }
 
-fn vhash(p: vec3<f32>) -> f32 {
-    let q = vec3<u32>(vec3<i32>(floor(p)));
-    return hash_to_unit(q.x * 73856093u ^ q.y * 19349663u ^ q.z * 83492791u);
-}
-
-fn vnoise(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(mix(vhash(i), vhash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(vhash(i + vec3<f32>(0.0, 1.0, 0.0)), vhash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
-    let b = mix(mix(vhash(i + vec3<f32>(0.0, 0.0, 1.0)), vhash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(vhash(i + vec3<f32>(0.0, 1.0, 1.0)), vhash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
-    return mix(a, b, u.z);
-}
-
-// Ridged noise: grooves and vein channels in bone.
-fn ridged(p: vec3<f32>) -> f32 {
-    let n = vnoise(p) * 2.0 - 1.0;
-    return 1.0 - abs(n);
-}
-
-fn bone_height(p: vec3<f32>) -> f32 {
-    // Grooves stretched along the antler's long axes by anisotropic scaling, plus fine veins.
-    let g = ridged(p * vec3<f32>(18.0, 55.0, 55.0)) * 0.6 + ridged(p * vec3<f32>(55.0, 18.0, 55.0)) * 0.4;
-    let v = ridged(p * 90.0 + vec3<f32>(3.1, 1.7, 9.2));
-    return g * 0.7 + v * 0.3;
-}
-
 fn surface_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, rough: f32, f0: f32, shadow_lambda: f32) -> vec3<f32> {
     var c = vec3<f32>(0.0);
     for (var i = 0u; i < 5u; i = i + 1u) {
@@ -94,92 +67,42 @@ fn encoded_color(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
-    var n = normalize(in.normal);
+    // Chevron-shaped barbs fan away from the raised rachis. Filter both
+    // frequencies at grazing angles and as feathers turn away from camera.
+    let x = in.color.a * 2.0 - 1.0;
+    let u = in.attr - 1.0;
+    let lateral = abs(x);
+    let flow = u - 0.24*lateral + 0.095*x*x + 0.012*sin(17.0*u + x);
+    let drift = sin(32.0*u + 1.4*x) * 0.28 + sin(61.0*u - 2.0*x) * 0.11;
+    let phase = flow * 35.0 + drift + 0.16*sin(9.0*lateral + 18.0*u);
+    let fine = phase * 3.73 + 0.21*sin(phase);
+    let ribs = sin(phase*2.0*PI) * (1.0-smoothstep(0.12,0.62,fwidth(phase)));
+    let filaments = sin(fine*2.0*PI) * (1.0-smoothstep(0.12,0.62,fwidth(fine)));
+    let feather = in.attr >= 0.5;
+    let aa = max(fwidth(x),0.002);
+    let shaft = (1.0-smoothstep(0.008,0.038+aa,lateral))*min(1.0,0.08/aa)*(1.0-u);
+    let grain = select(0.0, 0.18*ribs + 0.13*filaments + 0.65*shaft, feather);
+    let dx = dpdx(in.wpos);
+    let dy = dpdy(in.wpos);
+    let along = dx*dpdy(x) - dy*dpdx(x);
+    let tangent = along * inverseSqrt(max(dot(along,along),1e-16));
+    let n = normalize(in.normal + tangent*grain*0.42);
     let v = normalize(globals.cam_pos.xyz - in.wpos);
-    var albedo = vec3<f32>(0.02);
-    var rough = material.rough;
-    var f0 = material.f0;
-    var lambda = 0.004;
-    switch material.kind {
-        case 0u: { // body skin under the coat
-            albedo = encoded_color(in.color.rgb);
-            let wet = clamp(in.attr, 0.0, 1.0);
-            albedo = mix(albedo, vec3<f32>(0.030, 0.022, 0.020), wet);
-            rough = mix(material.rough, 0.22, wet);
-            f0 = mix(material.f0, 0.025, wet);
-            lambda = 0.02;
-        }
-        case 1u: { // antler bone
-            let burr = vec3<f32>(0.155, 0.102, 0.058);   // #6e5a43 linear
-            let palm = vec3<f32>(0.485, 0.376, 0.236);   // #b9a585 linear
-            let tipc = vec3<f32>(0.62, 0.55, 0.42);
-            let a = clamp(in.attr, 0.0, 1.0);
-            // Dark at the burr, pale over the palm: the ramp spans the first ~45 cm of the antler.
-            albedo = mix(burr * 0.8, palm, smoothstep(0.03, 0.45, a));
-            albedo = mix(albedo, tipc, smoothstep(0.75, 1.0, a) * 0.6);
-            let h0 = bone_height(in.bpos);
-            let e = 0.004;
-            let hx = bone_height(in.bpos + vec3<f32>(e, 0.0, 0.0)) - h0;
-            let hy = bone_height(in.bpos + vec3<f32>(0.0, e, 0.0)) - h0;
-            let hz = bone_height(in.bpos + vec3<f32>(0.0, 0.0, e)) - h0;
-            let g = vec3<f32>(hx, hy, hz) / e;
-            let gb = to_world(g);
-            n = normalize(n - (gb - n * dot(gb, n)) * 0.005);
-            albedo = albedo * (0.82 + 0.28 * h0) * 0.6;
-            rough = mix(0.55, 0.32, smoothstep(0.8, 1.0, a));
-            f0 = 0.045;
-        }
-        case 2u: { // hoof horn: dark, but lifted enough from #17120f to read against the black floor
-            albedo = vec3<f32>(0.016, 0.011, 0.0085);
-            rough = 0.28;
-            f0 = 0.05;
-            lambda = 0.006;
-        }
-        case 3u: { albedo = vec3<f32>(0.004, 0.003, 0.0025); }   // eye
-        default: { albedo = vec3<f32>(0.0015); }                 // lid ring
+    let albedo = encoded_color(in.color.rgb) * (1.0 + grain);
+    let rough = select(0.43, 0.66, feather);
+    let rim = pow(1.0 - abs(clamp(dot(n, v), -1.0, 1.0)), 3.0);
+    let key = surface_light(in.wpos, n, v, albedo, rough, 0.018, 0.008);
+    let sky = mix(vec3<f32>(0.14,0.18,0.22), vec3<f32>(0.34,0.45,0.50), n.y * 0.5 + 0.5);
+    var c = key * 0.49 + albedo * sky + rim * vec3<f32>(0.014,0.075,0.088);
+    if (feather) {
+        let half_vector = normalize(v + light_dir(0u,in.wpos));
+        let tilt = dot(tangent,half_vector);
+        let sheen = pow(max(0.0,1.0-tilt*tilt),18.0);
+        c += sqrt(albedo) * vec3<f32>(0.045,0.106,0.14) * sheen * (1.0 + grain);
     }
-    var c = surface_light(in.wpos, n, v, albedo, rough, f0, lambda);
-    if (material.kind == 3u) {
-        // Clear-coat: the mirror image of every softbox in the cornea. At 1080p and 6.6 m the true image of a
-        // 1.4 m softbox in a 2.8 cm sphere is well under a pixel, so the image is traced analytically on an
-        // enlarged copy of the rectangle (EYE_CATCH_SCALE): a crisp, window-shaped catchlight a few pixels wide,
-        // blocked by the same shadow maps as the lights themselves.
-        let r = reflect(-v, n);
-        let fr = fresnel_schlick(clamp(dot(n, v), 0.0, 1.0), 0.05);
-        for (var i = 0u; i < 5u; i = i + 1u) {
-            let rad = light_radiance(i, in.wpos);
-            if (rad.x + rad.y + rad.z <= 0.0) { continue; }
-            let li = globals.lights[i];
-            let axis = li.axis.xyz;
-            let right = li.right.xyz;
-            let up = cross(axis, right);
-            let denom = dot(r, axis);
-            if (denom >= -1e-4) { continue; }
-            let t = dot(li.pos.xyz - in.wpos, axis) / denom;
-            if (t <= 0.0) { continue; }
-            let rel = in.wpos + r * t - li.pos.xyz;
-            let uu = abs(dot(rel, right)) / (li.pos.w * EYE_CATCH_SCALE);
-            let vv = abs(dot(rel, up)) / (li.color.w * EYE_CATCH_SCALE);
-            // Soft edge over the outer 12 % so the rectangle stays crisp but is not aliased.
-            let edge = (1.0 - smoothstep(0.88, 1.0, uu)) * (1.0 - smoothstep(0.88, 1.0, vv));
-            if (edge <= 0.0) { continue; }
-            var trans = 1.0;
-            let layer = shadow_layer_of(i);
-            if (layer >= 0) { trans = shadow_transmittance(layer, in.wpos, n, 0.004); }
-            // Every softbox leaves a clearly visible window, however dim its light is (the fill is only 12 % of the
-            // key): the colour is the light's, the brightness is a soft-compressed version of its radiance.
-            let peak = max(max(rad.x, rad.y), max(rad.z, 1e-4));
-            let tint = rad / peak;
-            c += tint * edge * trans * (0.9 + 0.6 * min(peak, 2.0)) * (0.5 + 5.0 * fr);
-        }
-    }
-    c += albedo * 0.004;
     if (globals.misc.y > 0.0) { c = c * (1.0 - smoothstep(0.04 * globals.misc.y, globals.misc.y, in.wpos.y)); }
     return vec4<f32>(c, 1.0);
 }
-
-// Enlargement of a softbox's rectangle when it is traced in the eye's cornea (see `fs_mesh`).
-const EYE_CATCH_SCALE: f32 = 4.0;
 
 // Radii (m) over which the floor's planar reflection fades out.
 const REFL_FADE_START: f32 = 2.4;
@@ -266,5 +189,11 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> TmOut {
 fn fs_tonemap(in: TmOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
     let hdr = textureLoad(hdr_tex, px, 0).rgb;
-    return vec4<f32>(aces(hdr * globals.misc.x), 1.0);
+    // Soft blue cyclorama with a teal pool of light behind the silhouette.
+    let uv = in.clip.xy * globals.screen.zw;
+    let d = (uv - vec2<f32>(0.52, 0.47)) * vec2<f32>(1.42, 1.1);
+    let halo = exp(-7.0 * dot(d, d));
+    let studio = vec3<f32>(0.002,0.009,0.032) + vec3<f32>(0.002,0.076,0.094)*halo;
+    let subject = aces(hdr * globals.misc.x);
+    return vec4<f32>(subject + studio * exp(-32.0 * max(hdr.r,max(hdr.g,hdr.b))), 1.0);
 }

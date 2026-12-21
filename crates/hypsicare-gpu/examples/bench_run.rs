@@ -1,4 +1,4 @@
-//! Runs a short Moose Bench on a chosen adapter and prints the adapters, progress and scores.
+//! Runs a short Hypsi Bench on a chosen adapter and prints the adapters, progress and scores.
 //!
 //! ```text
 //! LP_NUM_THREADS=2 cargo run --release -p hypsicare-gpu --example bench_run -- [--software|--hardware] [--frames 120] [--width 640] [--height 360]

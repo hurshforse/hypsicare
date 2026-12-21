@@ -433,7 +433,7 @@ impl StabilityView {
                 Some(why) => {
                     ui.label(sanitize_inline(why, 200));
                     if matches!(s.handoff.spec.kind, TestKind::GpuStress | TestKind::GpuMooseBench)
-                        && ui.button("Open Moose Bench").clicked()
+                        && ui.button("Open Hypsi Bench").clicked()
                     {
                         open_moose = true;
                     }

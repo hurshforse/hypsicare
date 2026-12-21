@@ -2,10 +2,8 @@
 //!
 //! * [`LivePreview`]: inside the window, `hypsicare-gpu`'s [`MoosePreview`] renders a reduced-cost scene on
 //!   eframe's own wgpu device into a texture that is registered with egui's wgpu renderer
-//!   (`register_native_texture`). It is built in a job (the coat generation takes seconds), drawn at most
-//!   20 times a second, and is only ticked while the view is visible. While a run is active it stops
-//!   (device and queue are shared with the benchmark) and the area shows the benchmark's own output instead:
-//!   a copy of its frame, taken at most 10 times a second, so the measurement is not disturbed.
+//!   (`register_native_texture`). While a run is active the window samples the benchmark output
+//!   directly on each repaint. Both rendering and presentation use the same wgpu queue.
 //! * [`placeholder_image`]: without a window (headless tests and `--screenshot`) there is no egui wgpu
 //!   renderer to register a texture with. The area then shows a fixed still of the scene, rendered once by
 //!   `hypsicare-gpu` on the software adapter (`render_still`, round-2 art pass) and embedded in the
@@ -23,8 +21,9 @@ use hypsicare_gpu::moose::coat::DensityPreset;
 use hypsicare_gpu::moose::mesh::MeshQuality;
 use hypsicare_gpu::moose::preview::MoosePreview;
 use hypsicare_gpu::moose::render::{MooseAssets, RendererOptions};
+use hypsicare_gpu::moose::scene::FRAMES_PER_REVOLUTION;
 use hypsicare_gpu::moose::settings::{LightingQuality, QualitySettings, ReflectionMode, ShadowSettings, SimMode};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A fixed still of the scene for headless use: 640x360, rendered by `hypsicare-gpu` on the software adapter.
 pub const PLACEHOLDER_PNG: &[u8] = include_bytes!("../../../assets/moose-placeholder.png");
@@ -32,10 +31,6 @@ pub const PLACEHOLDER_PNG: &[u8] = include_bytes!("../../../assets/moose-placeho
 /// Size of the live preview texture.
 pub const PREVIEW_SIZE: (u32, u32) = (640, 360);
 
-/// Longest wait between two preview frames (20 frames per second at most).
-const PREVIEW_FRAME_GAP: Duration = Duration::from_millis(50);
-/// Longest wait between two copies of the benchmark's frame.
-const RUN_FRAME_GAP: Duration = Duration::from_millis(100);
 /// The turntable turns one revolution (3600 frames) per minute.
 const TURNTABLE_FPS: f64 = 60.0;
 
@@ -86,8 +81,7 @@ struct Ready {
     id: TextureId,
 }
 
-/// A copy of the benchmark's output in a texture egui can sample (the benchmark renders into an sRGB
-/// texture; egui expects gamma-encoded bytes, so the bytes are copied into a non-sRGB twin).
+/// A registered view of the live benchmark output, retained until the run changes.
 struct RunFeed {
     texture: wgpu::Texture,
     id: TextureId,
@@ -112,8 +106,8 @@ pub struct LivePreview {
     ready: Option<Ready>,
     feed: Option<RunFeed>,
     last_draw: Option<Instant>,
-    last_copy: Option<Instant>,
-    epoch: Instant,
+    angle: f64,
+    paused: bool,
 }
 
 impl std::fmt::Debug for LivePreview {
@@ -157,7 +151,7 @@ impl LivePreview {
             });
             Ok(Built { preview, texture })
         });
-        Self { state, build, ready: None, feed: None, last_draw: None, last_copy: None, epoch: Instant::now() }
+        Self { state, build, ready: None, feed: None, last_draw: None, angle: 0., paused: false }
     }
 
     /// Where the preview stands.
@@ -176,7 +170,7 @@ impl LivePreview {
     /// `None` while there is nothing to show yet.
     ///
     /// With `run` set, a benchmark is rendering: the preview scene is not drawn and the benchmark's own
-    /// frame is shown, refreshed at most ten times a second.
+    /// frame is shown at the window refresh rate.
     pub fn tick(&mut self, run: Option<&PreviewHandle>) -> Option<(TextureId, (u32, u32))> {
         if self.ready.is_none()
             && self.build.poll()
@@ -191,7 +185,7 @@ impl LivePreview {
             self.ready = Some(Ready { built, view, id });
         }
         match run {
-            Some(handle) => self.copy_run_frame(handle),
+            Some(handle) => self.run_frame(handle),
             None => {
                 self.feed = self.feed.take().and_then(|f| {
                     self.state.renderer.write().free_texture(&f.id);
@@ -202,18 +196,51 @@ impl LivePreview {
         }
     }
 
+    pub(super) fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub(super) fn detail(&self) -> bool {
+        self.ready.as_ref().is_some_and(|r| r.built.preview.renderer().review_camera().is_some())
+    }
+
+    pub(super) fn toggle_detail(&mut self) {
+        let enabled = !self.detail();
+        self.side_view();
+        if let Some(r) = self.ready.as_mut() {
+            r.built.preview.feather_detail(enabled);
+        }
+    }
+
+    pub(super) fn side_view(&mut self) {
+        self.turn(-self.angle, true);
+    }
+
+    pub(super) fn turn(&mut self, turns: f64, paused: bool) {
+        if let Some(r) = self.ready.as_mut() {
+            r.built.preview.feather_detail(false);
+        }
+        self.angle = (self.angle + turns).rem_euclid(1.);
+        self.paused = paused;
+        self.last_draw = None;
+    }
+
     fn draw_preview(&mut self) -> Option<(TextureId, (u32, u32))> {
         let ready = self.ready.as_mut()?;
-        let due = self.last_draw.is_none_or(|t| t.elapsed() >= PREVIEW_FRAME_GAP);
+        let due = self.last_draw.is_none() || !self.paused;
         if due {
-            let frame = ((self.epoch.elapsed().as_secs_f64() * TURNTABLE_FPS) as u64 % 3600) as u32;
+            let period = f64::from(FRAMES_PER_REVOLUTION);
+            if let Some(last) = self.last_draw {
+                self.angle = (self.angle + last.elapsed().as_secs_f64().min(0.25) * TURNTABLE_FPS / period).fract();
+            }
+            let frame = (self.angle * period) as u32;
             let _submission = ready.built.preview.render_into(frame, &ready.view);
             self.last_draw = Some(Instant::now());
         }
         Some((ready.id, PREVIEW_SIZE))
     }
 
-    fn copy_run_frame(&mut self, handle: &PreviewHandle) -> Option<(TextureId, (u32, u32))> {
+    fn run_frame(&mut self, handle: &PreviewHandle) -> Option<(TextureId, (u32, u32))> {
         let Some(src) = handle.texture() else {
             // The run is still building its scene: keep the last picture on screen.
             return self
@@ -223,38 +250,22 @@ impl LivePreview {
                 .or_else(|| self.ready.as_ref().map(|r| (r.id, PREVIEW_SIZE)));
         };
         let size = (src.width(), src.height());
-        let device = &self.state.device;
-        if self.feed.as_ref().is_none_or(|f| f.size != size) {
+        if self.feed.as_ref().is_none_or(|f| f.texture != src) {
             if let Some(old) = self.feed.take() {
                 self.state.renderer.write().free_texture(&old.id);
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("moose benchmark frame copy"),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+            let view = src.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
             });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let id = self.state.renderer.write().register_native_texture(device, &view, wgpu::FilterMode::Linear);
-            self.feed = Some(RunFeed { texture, id, size });
-            self.last_copy = None;
+            let id = self.state.renderer.write().register_native_texture(
+                &self.state.device,
+                &view,
+                wgpu::FilterMode::Linear,
+            );
+            self.feed = Some(RunFeed { texture: src, id, size });
         }
         let feed = self.feed.as_ref()?;
-        if self.last_copy.is_none_or(|t| t.elapsed() >= RUN_FRAME_GAP) {
-            let mut enc =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("moose frame copy") });
-            enc.copy_texture_to_texture(
-                src.as_image_copy(),
-                feed.texture.as_image_copy(),
-                wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-            );
-            let _submission = self.state.queue.submit([enc.finish()]);
-            self.last_copy = Some(Instant::now());
-        }
         Some((feed.id, feed.size))
     }
 }

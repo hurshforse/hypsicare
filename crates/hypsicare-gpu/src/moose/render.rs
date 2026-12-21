@@ -1,4 +1,4 @@
-//! The Moose Bench renderer: GPU resources, pipelines and the per-frame command stream.
+//! The Hypsi Bench renderer: GPU resources, pipelines and the per-frame command stream.
 //!
 //! One [`MooseRenderer`] owns everything needed to draw the scene at one [`QualitySettings`] into an
 //! offscreen `Rgba8UnormSrgb` texture ([`MooseRenderer::output_texture`]): the meshes, the strand
@@ -10,12 +10,12 @@
 //! (floor, body, antlers, hooves, eyes, strands), tonemap.
 
 use super::coat::{CoatGenerator, CoatSpec, Root};
-use super::mesh::{MeshQuality, MooseMeshes, Vertex, build_moose_meshes, build_moose_meshes_cancellable};
+use super::mesh::{MeshQuality, MooseMeshes, Vertex};
 use super::scene::{
     FRAMES_PER_REVOLUTION, FrameInputs, GlobalsU, PassKind, ReviewCamera, SIM_DT, build_globals, frame_time,
     turntable_angle,
 };
-use super::sdf::MooseModel;
+
 use super::settings::{QualitySettings, ReflectionMode, SimMode};
 use crate::device::GpuHandle;
 use crate::error::GpuError;
@@ -30,30 +30,24 @@ const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MAX_ROOTS_PER_CHUNK: u64 = 1 << 20;
 /// Roots generated between two cancellation polls.
 const ROOT_SLICE: u64 = 1 << 16;
-const MAX_COLLIDERS: usize = 32;
 
-/// The procedural animal: SDF model plus its CPU meshes. Expensive to build, immutable, shareable.
+/// Deterministic logo sculpture, shared across benchmark passes.
 #[derive(Debug)]
 pub struct MooseAssets {
-    /// The signed-distance model (also used for coat generation and collision).
-    pub model: MooseModel,
-    /// Body, antler, hoof, eye and lid meshes.
+    /// Feather surfaces and solid details.
     pub meshes: MooseMeshes,
     /// Quality the meshes were built at.
     pub quality: MeshQuality,
 }
 
 impl MooseAssets {
-    /// Builds the default-pose moose at `quality` using up to `threads` threads. Deterministic.
+    /// Higher detail adds rings and cross sections to each flight feather.
     #[must_use]
-    pub fn build(quality: MeshQuality, threads: usize) -> Arc<Self> {
-        let model = MooseModel::default();
-        let meshes = build_moose_meshes(&model, quality, threads);
-        Arc::new(Self { model, meshes, quality })
+    pub fn build(quality: MeshQuality, _threads: usize) -> Arc<Self> {
+        Arc::new(Self { meshes: super::mascot::meshes(quality), quality })
     }
 
-    /// [`MooseAssets::build`] that polls `cancel` every few milliseconds while meshing.
-    ///
+    /// Check cancellation on either side of the single mesh build.
     /// # Errors
     /// [`GpuError::Cancelled`] when `cancel` fires.
     pub fn build_cancellable(
@@ -61,9 +55,14 @@ impl MooseAssets {
         threads: usize,
         cancel: &CancelToken,
     ) -> Result<Arc<Self>, GpuError> {
-        let model = MooseModel::default();
-        let meshes = build_moose_meshes_cancellable(&model, quality, threads, Some(cancel))?;
-        Ok(Arc::new(Self { model, meshes, quality }))
+        if cancel.is_cancelled() {
+            return Err(GpuError::Cancelled);
+        }
+        let assets = Self::build(quality, threads);
+        if cancel.is_cancelled() {
+            return Err(GpuError::Cancelled);
+        }
+        Ok(assets)
     }
 }
 
@@ -301,7 +300,9 @@ fn tex(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage,
-        view_formats: &[],
+        // egui samples gamma-encoded bytes. Allow a linear-format view of the
+        // same storage so the UI can present the output without a GPU copy.
+        view_formats: if format == OUTPUT_FORMAT { &[wgpu::TextureFormat::Rgba8Unorm] } else { &[] },
     })
 }
 
@@ -565,7 +566,7 @@ impl MooseRenderer {
 
         // --- coat ------------------------------------------------------------------------------
         let threads = options.gen_threads.max(1);
-        let gen_ = CoatGenerator::new(&assets.model, &assets.meshes.body, spec, threads);
+        let gen_ = CoatGenerator::plumage(&assets.meshes.body, spec, threads);
         let guide_count = spec.guide_count();
         let verts_per_guide = u64::from(segments) + 1;
         let guide_buf_bytes = if sim_active { u64::from(guide_count) * verts_per_guide * 16 } else { 16 };
@@ -654,11 +655,16 @@ impl MooseRenderer {
         let groups = guide_count.div_ceil(64).max(1);
         let groups_x = groups.min(65_535);
         let mut colliders = [[0.0f32; 4]; 64];
-        let cols = assets.model.colliders();
-        let ncolliders = cols.len().min(MAX_COLLIDERS);
-        for (i, c) in cols.iter().take(ncolliders).enumerate() {
-            colliders[i * 2] = [c.a.x, c.a.y, c.a.z, c.r];
-            colliders[i * 2 + 1] = [c.b.x, c.b.y, c.b.z, 0.0];
+        // Conservative inner capsules along the torso, neck and tail.
+        let spine = [
+            ([0.04, 1.04, 0., 0.14], [0.99, 1.41, 0., 0.]),
+            ([1.26, 1.55, 0., 0.09], [1.30, 2.17, 0., 0.]),
+            ([-0.10, 0.98, 0., 0.06], [-1.29, 0.57, 0., 0.]),
+        ];
+        let ncolliders = spine.len();
+        for (i, (a, b)) in spine.into_iter().enumerate() {
+            colliders[i * 2] = a;
+            colliders[i * 2 + 1] = b;
         }
         let iterations = match s.density {
             super::coat::DensityPreset::Low | super::coat::DensityPreset::Medium => 2,
@@ -875,6 +881,11 @@ impl MooseRenderer {
     /// simulation step, shadows, reflection, the main pass and the tonemap. Returns the submission index
     /// so the caller can wait for real GPU completion.
     pub fn render_frame(&mut self, frame: u32) -> wgpu::SubmissionIndex {
+        // Surface::configure needs an empty queue. Leave a retry window for
+        // the compositor after a concurrent submission, never on normal frames.
+        if self.gpu.faults.take_surface_retry() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         self.write_globals(frame);
         let mut enc =
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("moose frame") });

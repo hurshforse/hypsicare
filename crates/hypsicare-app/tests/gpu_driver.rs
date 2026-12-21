@@ -36,7 +36,7 @@ fn the_overview_gpu_card_shows_package_update_and_last_reset() {
         assert!(t.iter().any(|s| s.contains(needle)), "missing {needle}: {t:?}");
     }
     assert!(t.iter().any(|s| s.contains("an update is available")), "{t:?}");
-    // the card shows the day and the boot (the whole line is its tooltip, and is in Moose Bench and Hardware)
+    // the card shows the day and the boot (the whole line is its tooltip, and is in Hypsi Bench and Hardware)
     assert!(t.iter().any(|s| s.contains(" \u{b7} prev. boot") && s.len() <= 30), "{t:?}");
 }
 

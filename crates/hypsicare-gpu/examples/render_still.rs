@@ -1,4 +1,4 @@
-//! Renders Moose Bench stills at chosen turntable angles to PNG files on the software adapter, for art review.
+//! Renders Hypsi Bench stills at chosen turntable angles to PNG files on the software adapter, for art review.
 //!
 //! ```text
 //! LP_NUM_THREADS=2 cargo run --release -p hypsicare-gpu --example render_still -- OUT_DIR \

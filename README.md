@@ -10,7 +10,7 @@ recording that stops is not proof that Linux crashed.
 
 The suite has these programs:
 
-- `hypsicare`: the desktop window. Moose Bench, the GPU benchmark, runs inside it.
+- `hypsicare`: the desktop window. Hypsi Bench, the GPU benchmark, runs inside it.
 - `hypsicared`: the background recorder.
 - `hypsicare-mcp`: an MCP server that lets an AI assistant read the data you choose to share.
 - `hypsicare-helper`: a small privileged helper, started through `pkexec`, with four fixed read-only or
@@ -28,7 +28,7 @@ the release is summarised in [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFIC
 
 1. **Start recording.** The recorder samples metrics and events in the background and writes them to a
    local store.
-2. **Run tests.** Use Stability, Moose Bench, the network tests or the responsiveness probe. Every finished
+2. **Run tests.** Use Stability, Hypsi Bench, the network tests or the responsiveness probe. Every finished
    test is saved to the results store, with or without a recording. With a recording running, the sensor
    readings around the test are kept too.
 3. **Come back after a crash or reboot.** Open Investigate > Previous run to see what the last recording
@@ -46,7 +46,7 @@ The window groups its views the same way the navigation does. `Ctrl+1` to `Ctrl+
 | Monitor | Processes | Read-only process table with CPU, memory, GPU and disk per process where available. The per-process network column always reads "unsupported". |
 | Monitor | Hardware | Inventory sections, driver details, snapshots and snapshot comparison. |
 | Test | Stability | Component checklist (CPU, RAM, storage, GPU, VRAM), presets and a live run panel. |
-| Test | Moose Bench | GPU benchmark with presets Calf, Yearling, Bull and Monarch, a benchmark or stress mode, and a result card. |
+| Test | Hypsi Bench | GPU benchmark with feather rendering at 720p, 1080p, 1440p and 4K, a benchmark or stress mode, and a result card. |
 | Test | Results | All saved test results, with a comparison of two results and a baseline mark. |
 | Health | Storage | Device tree, SMART or NVMe health, and drive self-tests. Hypsicare never writes to raw devices. |
 | Health | Board | Grouped motherboard sensors with mapping confidence, EDAC, PCIe AER and machine-check sources. |
@@ -66,7 +66,7 @@ Stability presets are Quick check (5 min), Sustained (1 h), Alternating load / i
 A temperature limit (default 90 C) is on by default: CPU and RAM tests stop at the CPU sensor, and GPU
 compute and VRAM tests stop at the GPU core sensor. Storage tests have no temperature limit. Storage tests
 either read and compare a file or device without writing, or run a bounded write test that uses a
-temporary file and deletes it. Moose Bench in Stress mode also stops itself at 90 C on the GPU and after at
+temporary file and deletes it. Hypsi Bench in Stress mode also stops itself at 90 C on the GPU and after at
 most 60 minutes, and its result says so when no GPU temperature sensor could be read.
 
 ## Supported distributions and verification
@@ -219,9 +219,8 @@ ones that matter most when you use the program:
   dialog was not. That covers the Storage "Unlock SMART read" and self-test buttons and the Hardware
   "Unlock" for memory module details. The latter is enabled only when `pkexec` and the packaged helper are
   installed; otherwise the view shows the command to run yourself.
-- **Moose Bench.** Only the Calf preset was rendered on a real GPU, offscreen, for 300 frames (a shortened,
-  non-comparable run). Yearling, Bull, Monarch and the Extreme density were never rendered on hardware, and
-  the live preview was never run in a window.
+- **Hypsi Bench.** The feathered scene was tested on a software Vulkan adapter. The previous moose
+  scene used different geometry and shaders. Its scores and hardware results do not transfer.
 - **Stress tests.** The CPU, RAM, storage, GPU and network engines were run only in bounded form on real
   hardware. Thermal behaviour and failure detection under sustained maximum load are unproven.
 - **GPU coverage.** The live evidence is one NVIDIA machine. AMD and Intel collectors are tested with
@@ -263,7 +262,7 @@ ones that matter most when you use the program:
 - [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md): the evidence behind the 0.1.0 release.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the architecture contract and the rules every crate follows.
 - [docs/UI_DESIGN.md](docs/UI_DESIGN.md): the screens, navigation and states.
-- [docs/MOOSE_BENCH_CONCEPT.md](docs/MOOSE_BENCH_CONCEPT.md): the Moose Bench scene and its specification.
+- [docs/MOOSE_BENCH_CONCEPT.md](docs/MOOSE_BENCH_CONCEPT.md): the current feather workload and the original concept.
 - [docs/SHADERS.md](docs/SHADERS.md): the WGSL shaders.
 - [docs/evidence/](docs/evidence/): test counts, packaging and host evidence, and
   [KNOWN_LIMITATIONS.md](docs/evidence/KNOWN_LIMITATIONS.md); the engineering review reports are in
@@ -279,6 +278,6 @@ Hypsicare is free software under the GNU General Public License, version 3 or la
 
 ## Artwork
 
-The Hypsicare logo is artwork by the project owner. The logo files are in `assets/logo/`. The Moose Bench
+The Hypsicare logo is artwork by the project owner. The logo files are in `assets/logo/`. The Hypsi Bench
 scene and the stills in `assets/artwork/` are procedural and original to the project: nothing is loaded
 from external model or texture files.

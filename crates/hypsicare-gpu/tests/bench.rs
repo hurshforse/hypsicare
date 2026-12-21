@@ -1,4 +1,4 @@
-//! Moose Bench engine tests (benchmark, stress, integrity, cancellation) on the software adapter.
+//! Hypsi Bench engine tests (benchmark, stress, integrity, cancellation) on the software adapter.
 
 use hypsicare_core::{
     CancelToken, CollectingSink, DiagnosticTest, TestKind, Verdict,

@@ -14,7 +14,7 @@ pub enum ViewId {
     Hardware,
     /// Stress and stability tests.
     Stability,
-    /// The Moose Bench GPU benchmark.
+    /// The Hypsi Bench GPU benchmark.
     MooseBench,
     /// Results of all tests.
     Results,
@@ -87,7 +87,7 @@ impl ViewId {
             Self::Processes => "Processes",
             Self::Hardware => "Hardware",
             Self::Stability => "Stability",
-            Self::MooseBench => "Moose Bench",
+            Self::MooseBench => "Hypsi Bench",
             Self::Results => "Results",
             Self::Storage => "Storage",
             Self::Board => "Board",
@@ -149,7 +149,7 @@ impl ViewId {
             }
             Self::Hardware => "Inventory as collapsible sections, driver details, snapshots and comparison.",
             Self::Stability => "Component checklist, presets, estimates and the live run panel.",
-            Self::MooseBench => "The Moose Bench preview, presets, modes and result card.",
+            Self::MooseBench => "The Hypsi Bench preview, presets, modes and result card.",
             Self::Results => "All test results across sessions, with comparison of two results.",
             Self::Storage => "Device tree, SMART/NVMe health, self-tests. Hypsicare never writes to raw devices.",
             Self::Board => "Grouped sensors with mapping confidence, EDAC, PCIe AER and machine checks.",

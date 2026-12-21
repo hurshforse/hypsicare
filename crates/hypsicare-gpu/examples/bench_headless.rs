@@ -1,4 +1,4 @@
-//! Headless Moose Bench smoke run: Calf preset, 120 frames, software adapter, result as JSON on stdout.
+//! Headless Hypsi Bench smoke run: Calf preset, 120 frames, software adapter, result as JSON on stdout.
 //!
 //! ```text
 //! LP_NUM_THREADS=2 cargo run --release -p hypsicare-gpu --example bench_headless
@@ -31,7 +31,7 @@ fn main() {
     cfg.warmup_frames = 5;
     cfg.integrity_pass = false;
     cfg.gen_threads = 2;
-    let spec = MooseBench::spec_for(&cfg, "Moose Bench headless smoke run (Calf, shortened)".into());
+    let spec = MooseBench::spec_for(&cfg, "Hypsi Bench headless smoke run (Calf, shortened)".into());
     let mut bench = MooseBench::new(gpu, spec, false);
     let result = bench.run(&CancelToken::new(), &NullSink);
     let doc = serde_json::json!({

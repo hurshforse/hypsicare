@@ -1,6 +1,7 @@
-//! Procedural moose: geometry (SDF + meshing), coat region table, strand generation.
+//! Hypsi Bench sculpture, feather simulation and rendering. Legacy SDF helpers remain available.
 
 pub mod coat;
+mod mascot;
 pub mod mesh;
 pub mod motion;
 pub mod preview;

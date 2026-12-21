@@ -1,4 +1,4 @@
-//! Moose Bench as a [`DiagnosticTest`]: fixed-frame benchmark, stress mode with load transitions, and the
+//! Hypsi Bench as a [`DiagnosticTest`]: fixed-frame benchmark, stress mode with load transitions, and the
 //! integrity pass.
 //!
 //! * **Benchmark**: renders `frames` frames offscreen at the preset's resolution, independent of any
@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// GPU temperature (degrees C) above which a Moose Bench run stops itself. Every spec built by
+/// GPU temperature (degrees C) above which a Hypsi Bench run stops itself. Every spec built by
 /// [`MooseBench::spec_for`] carries it in `stop.max_temp_c`; the run enforces it from its own GPU sensor, so
 /// the limit holds however the test is started.
 pub const DEFAULT_TEMP_LIMIT_C: f64 = 90.0;
@@ -51,7 +51,7 @@ pub struct LoadTransitions {
     pub idle_seconds: f64,
 }
 
-/// What a Moose Bench run does.
+/// What a Hypsi Bench run does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchConfig {
     /// Name of the preset the settings came from, when they came from one.
@@ -350,7 +350,7 @@ impl IntegrityReport {
             summary: self.note(),
             evidence: vec![Evidence {
                 description: format!(
-                    "Moose Bench integrity pass on {}: {} of {} pixels differ between two identical renders.",
+                    "Hypsi Bench integrity pass on {}: {} of {} pixels differ between two identical renders.",
                     self.adapter,
                     self.differing_pixels,
                     u64::from(self.width) * u64::from(self.height)
@@ -439,7 +439,7 @@ pub fn run_integrity_pass(
     })
 }
 
-/// The Moose Bench test engine.
+/// The Hypsi Bench test engine.
 pub struct MooseBench {
     gpu: GpuHandle,
     spec: TestSpec,
@@ -487,12 +487,12 @@ impl MooseBench {
         let config = match serde_json::from_value::<BenchConfig>(spec.params.clone()) {
             Ok(c) => {
                 if let Err(e) = c.validate() {
-                    setup_error = Some(format!("invalid Moose Bench parameters: {e}"));
+                    setup_error = Some(format!("invalid Hypsi Bench parameters: {e}"));
                 }
                 c
             }
             Err(e) => {
-                setup_error = Some(format!("invalid Moose Bench parameters: {e}"));
+                setup_error = Some(format!("invalid Hypsi Bench parameters: {e}"));
                 BenchConfig::default()
             }
         };
@@ -528,7 +528,7 @@ impl MooseBench {
     /// A spec for the standard benchmark of `preset`.
     #[must_use]
     pub fn preset_spec(preset: BenchPreset) -> TestSpec {
-        Self::spec_for(&BenchConfig::preset(preset), format!("Moose Bench: {}", preset.name()))
+        Self::spec_for(&BenchConfig::preset(preset), format!("Hypsi Bench: {}", preset.name()))
     }
 
     /// A stress-mode spec for `preset` (kind `GpuStress`).
@@ -537,7 +537,7 @@ impl MooseBench {
         let mut c = BenchConfig::preset(preset);
         c.stress = Some(StressConfig { transitions });
         c.integrity_pass = false;
-        Self::spec_for(&c, format!("Moose Bench stress: {}", preset.name()))
+        Self::spec_for(&c, format!("Hypsi Bench stress: {}", preset.name()))
     }
 
     /// A spec carrying an arbitrary configuration.

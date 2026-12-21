@@ -1,5 +1,5 @@
 //! Fixed studio scene of the concept (section 8): camera, the five area lights, shadow projections and
-//! the uniform block shared by all Moose Bench shaders (`common.wgsl::Globals`).
+//! the uniform block shared by all Hypsi Bench shaders (`common.wgsl::Globals`).
 
 use super::settings::{LightingQuality, QualitySettings, ReflectionMode};
 use glam::{Mat4, Vec3};
@@ -21,9 +21,9 @@ pub const SIM_DT: f32 = 1.0 / 60.0;
 /// Camera position.
 pub const CAMERA_EYE: Vec3 = Vec3::new(0.0, 1.45, 6.6);
 /// Camera target.
-pub const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 1.22, 0.0);
+pub const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 1.28, 0.0);
 /// Camera vertical field of view in degrees.
-pub const CAMERA_FOV_DEG: f32 = 28.0;
+pub const CAMERA_FOV_DEG: f32 = 30.5;
 /// Fixed exposure applied before the filmic tonemap: 2/3 of a stop below unity (art direction note 3), so
 /// the dark coat sits dark and the key light picks out strand highlights.
 pub const EXPOSURE: f32 = 0.63;

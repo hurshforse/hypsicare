@@ -1,6 +1,6 @@
 //! The GPU driver block beyond the version: the owning package, whether an update is available and when the
 //! driver was last reset. One type ([`DriverFacts`]) is shown in three places: Hardware > GPU > Driver, the
-//! Overview GPU card and the Moose Bench driver line. Each reaches it through its own provider
+//! Overview GPU card and the Hypsi Bench driver line. Each reaches it through its own provider
 //! (`HardwareProvider::driver_facts`, `DataSource::gpu_driver_facts` and, for the cards, `Services`), never
 //! by reading the inventory itself.
 //!

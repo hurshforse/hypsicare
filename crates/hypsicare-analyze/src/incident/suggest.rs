@@ -143,7 +143,7 @@ pub(crate) fn for_finding(kind: GroupKind, detail: Option<&str>, finding_id: &st
                 out,
                 "gpu_stress.transitions".into(),
                 moose_stress(),
-                "Driver resets and GPU errors often happen when the load changes abruptly; Moose Bench stress alternates full load and idle to provoke that.",
+                "Driver resets and GPU errors often happen when the load changes abruptly; Hypsi Bench stress alternates full load and idle to provoke that.",
                 finding_id,
             );
         }
@@ -234,13 +234,13 @@ pub(crate) fn for_finding(kind: GroupKind, detail: Option<&str>, finding_id: &st
     }
 }
 
-/// The Moose Bench stress test with alternating load and idle phases. The parameters are the serialised
+/// The Hypsi Bench stress test with alternating load and idle phases. The parameters are the serialised
 /// `BenchConfig` of `hypsicare-gpu` for the `Calf` preset in stress mode; a test in this crate's suite decodes
 /// them into that type and runs its validation, so a drifting field fails there.
 fn moose_stress() -> TestSpec {
     spec(
         TestKind::GpuStress,
-        "Moose Bench stress with load transitions",
+        "Hypsi Bench stress with load transitions",
         json!({
             "frames": 1800,
             "frames_in_flight": 2,

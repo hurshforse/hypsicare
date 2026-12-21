@@ -82,7 +82,7 @@ fn a_stop_alone_is_never_called_a_crash() {
 #[test]
 fn unfinished_tests_are_interrupted_not_failed() {
     let (_home, h) = demo(|_| {});
-    assert!(has(&h, "Moose Bench stress"));
+    assert!(has(&h, "Hypsi Bench stress"));
     assert!(has(&h, "CPU stress, per core"));
     assert!(has(&h, "Interrupted — recording ended while test was running"));
     assert!(has(&h, "Interrupted"));

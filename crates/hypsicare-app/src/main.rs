@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// eframe's defaults, with the adapter's own limits and the format-feature flag that Moose Bench needs to ask
+/// eframe's defaults, with the adapter's own limits and the format-feature flag that Hypsi Bench needs to ask
 /// which MSAA counts a texture format supports (the same device request `hypsicare-gpu` makes for its own
 /// headless device).
 fn window_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
@@ -121,7 +121,7 @@ fn run_window(cli: &Cli) -> ExitCode {
         options,
         Box::new(move |cc| {
             let mut init = init;
-            // Moose Bench renders on the window's own device and shows the picture inside egui.
+            // Hypsi Bench renders on the window's own device and shows the picture inside egui.
             init.render_state = cc.wgpu_render_state.clone();
             Ok(Box::new(HypsicareApp::new(&cc.egui_ctx, init)))
         }),

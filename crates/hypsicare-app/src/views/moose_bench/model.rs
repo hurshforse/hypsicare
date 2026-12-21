@@ -1,4 +1,4 @@
-//! The settings the Moose Bench view edits: presets, the individual quality controls, the run mode and the
+//! The settings the Hypsi Bench view edits: presets, the individual quality controls, the run mode and the
 //! estimate of video memory the choice needs.
 
 use hypsicare_gpu::bench::{BenchConfig, LoadTransitions, StressConfig};
@@ -113,7 +113,7 @@ pub fn reflection_name(r: ReflectionMode) -> &'static str {
     match r {
         ReflectionMode::Off => "Off",
         ReflectionMode::Body => "Body only",
-        ReflectionMode::BodyAndFur => "Body + fur",
+        ReflectionMode::BodyAndFur => "Body + barbs",
     }
 }
 
@@ -122,7 +122,7 @@ pub fn reflection_name(r: ReflectionMode) -> &'static str {
 pub fn sim_name(s: SimMode) -> &'static str {
     match s {
         SimMode::Off => "Off",
-        SimMode::Guard => "Guard hairs",
+        SimMode::Guard => "Outer barbs",
         SimMode::Full => "Full",
     }
 }
@@ -221,9 +221,9 @@ impl UiSettings {
     pub fn test_name(&self) -> String {
         let p = self.reported_preset().map_or("Custom", BenchPreset::name);
         match self.mode {
-            Mode::Benchmark => format!("Moose Bench: {p}"),
-            Mode::Stress => format!("Moose Bench stress: {p}"),
-            Mode::Integrity => "Moose Bench integrity pass".to_string(),
+            Mode::Benchmark => format!("Hypsi Bench: {p}"),
+            Mode::Stress => format!("Hypsi Bench stress: {p}"),
+            Mode::Integrity => "Hypsi Bench integrity pass".to_string(),
         }
     }
 
@@ -344,7 +344,7 @@ mod tests {
         s.quality.msaa = 8;
         s.changed();
         assert_eq!(s.preset, PresetChoice::Custom);
-        assert_eq!(s.test_name(), "Moose Bench: Custom");
+        assert_eq!(s.test_name(), "Hypsi Bench: Custom");
         s.quality.msaa = 4;
         s.changed();
         assert_eq!(s.preset, PresetChoice::Preset(BenchPreset::Bull), "an edit back to the preset lights it again");
@@ -361,7 +361,7 @@ mod tests {
         let c = s.to_config(2);
         assert!(!c.integrity_pass);
         assert_eq!(c.stress.and_then(|x| x.transitions).map(|t| t.load_seconds), Some(20.0));
-        assert_eq!(s.test_name(), "Moose Bench stress: Calf");
+        assert_eq!(s.test_name(), "Hypsi Bench stress: 720p");
         assert!(c.validate().is_ok());
     }
 

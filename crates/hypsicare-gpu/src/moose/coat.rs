@@ -1,4 +1,4 @@
-//! Deterministic strand generation: guard hairs grown from the body mesh with region masks,
+//! Deterministic strand generation: barbs aligned with each feather mesh,
 //! clumping and colour jitter, and underfur that follows its nearest guide hairs.
 //!
 //! # Memory model
@@ -13,9 +13,8 @@
 //! generation order or thread count.
 
 use super::mesh::{Mesh, pack_color};
-use super::regions::{blend, face_tinted, underfur_color};
 use super::rng::{MASTER_SEED, Pcg32, fnv1a};
-use super::sdf::MooseModel;
+
 use glam::Vec3;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -154,28 +153,6 @@ impl CoatSpec {
 const POP_GUARD: u64 = 1;
 const POP_UNDER: u64 = 2;
 
-/// Height of the pastern's lower end: no hair grows below this, so the hooves show.
-const HOOF_BARE_Y: f32 = 0.085;
-/// Height above which the lower-leg hair is at full length.
-const HOOF_FULL_Y: f32 = 0.17;
-
-/// Hairs shorter than this (m) are not grown: they would be invisible slivers.
-const MIN_HAIR_LEN: f32 = 0.004;
-
-/// Length factor that fades the coat out around the hooves (rest-pose height `y`).
-fn hoof_fade(y: f32) -> f32 {
-    let t = ((y - HOOF_BARE_Y) / (HOOF_FULL_Y - HOOF_BARE_Y)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn luminance(c: Vec3) -> f32 {
-    c.dot(Vec3::new(0.3, 0.55, 0.15))
-}
-
-fn enc_color(c: Vec3) -> u32 {
-    pack_color(Vec3::new(c.x.max(0.0).sqrt(), c.y.max(0.0).sqrt(), c.z.max(0.0).sqrt()), 1.0)
-}
-
 fn snorm8(x: f32) -> u32 {
     u32::from(((x.clamp(-1.0, 1.0) * 127.0).round() as i8) as u8)
 }
@@ -254,10 +231,11 @@ impl GuideGrid {
 #[derive(Debug, Clone)]
 pub struct CoatGenerator {
     spec: CoatSpec,
-    model: MooseModel,
+    colors: Vec<Vec3>,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     tris: Vec<[u32; 3]>,
+    sweeps: Vec<Vec3>,
     cdf: Vec<f64>,
     guides: Vec<Root>,
     grid: GuideGrid,
@@ -293,12 +271,19 @@ impl Root {
 }
 
 impl CoatGenerator {
-    /// Prepares generation over `body` (the furred body mesh) for `model`.
+    /// Prepares generation on the feather mesh, interpolating its palette at every root.
     #[must_use]
-    pub fn new(model: &MooseModel, body: &Mesh, spec: CoatSpec, threads: usize) -> Self {
+    pub fn plumage(body: &Mesh, spec: CoatSpec, threads: usize) -> Self {
         let positions: Vec<Vec3> = body.vertices.iter().map(|v| Vec3::from(v.pos)).collect();
         let normals: Vec<Vec3> = body.vertices.iter().map(|v| Vec3::from(v.normal)).collect();
-        let tris: Vec<[u32; 3]> = body.indices.as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]]).collect();
+        let tris: Vec<[u32; 3]> = body
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| body.vertices[t[0] as usize].attr >= 1.)
+            .map(|t| [t[0], t[1], t[2]])
+            .collect();
         let mut cdf = Vec::with_capacity(tris.len());
         let mut acc = 0.0f64;
         for t in &tris {
@@ -306,9 +291,31 @@ impl CoatGenerator {
             acc += f64::from((b - a).cross(c - a).length() * 0.5);
             cdf.push(acc);
         }
+        // Ring quads are indexed [root, tip, neighbour] then [neighbour, tip,
+        // next tip]. Recover the shaft and outward web directions per triangle.
+        let sweeps = tris
+            .iter()
+            .enumerate()
+            .map(|(i, tri)| {
+                let [a, b, c] = tri.map(|k| positions[k as usize]);
+                let (shaft, web) = if i % 2 == 0 { (b - a, c - a) } else { (c - a, c - b) };
+                let x = |k: u32| (body.vertices[k as usize].color >> 24) as f32 - 127.5;
+                let side =
+                    if i % 2 == 0 { x(tri[2]).abs() - x(tri[0]).abs() } else { x(tri[2]).abs() - x(tri[1]).abs() };
+                (shaft.normalize_or_zero() + web.normalize_or_zero() * side.signum() * 0.58).normalize_or_zero()
+            })
+            .collect();
         let mut me = Self {
+            sweeps,
             spec,
-            model: model.clone(),
+            colors: body
+                .vertices
+                .iter()
+                .map(|v| {
+                    let [r, g, b, _] = v.color.to_le_bytes();
+                    Vec3::new(r as f32, g as f32, b as f32) / 255.
+                })
+                .collect(),
             positions,
             normals,
             tris,
@@ -354,7 +361,7 @@ impl CoatGenerator {
         self.cdf.last().copied().unwrap_or(0.0)
     }
 
-    fn sample_surface(&self, rng: &mut Pcg32, i: u64, count: u64) -> (Vec3, Vec3) {
+    fn sample_surface(&self, rng: &mut Pcg32, i: u64, count: u64) -> (Vec3, Vec3, Vec3, Vec3) {
         let total = self.surface_area();
         let u = ((i as f64 + f64::from(rng.next_f32())) / count as f64) * total;
         let t = self.cdf.partition_point(|&c| c < u).min(self.tris.len().saturating_sub(1));
@@ -365,90 +372,40 @@ impl CoatGenerator {
             r2 = 1.0 - r2;
         }
         let w = [1.0 - r1 - r2, r1, r2];
+        let mut color = Vec3::ZERO;
         let mut p = Vec3::ZERO;
         let mut n = Vec3::ZERO;
         for k in 0..3 {
+            color += self.colors[tri[k] as usize] * w[k];
             p += self.positions[tri[k] as usize] * w[k];
             n += self.normals[tri[k] as usize] * w[k];
         }
-        (p, if n.length_squared() > 1e-12 { n.normalize() } else { Vec3::Y })
+        (p, color, self.sweeps[t], if n.length_squared() > 1e-12 { n.normalize() } else { Vec3::Y })
     }
 
     /// Guard strand `i` without guide assignment.
     fn make_guard(&self, i: u64) -> Root {
         let mut rng = Pcg32::for_item(self.spec.seed, POP_GUARD, i);
         let count = self.spec.guard_count();
-        let mut pos;
-        let mut n;
-        let mut attempts = 0;
-        loop {
-            (pos, n) = self.sample_surface(&mut rng, i, count);
-            attempts += 1;
-            if self.model.bare_skin(pos) < 0.5 || attempts >= 4 {
-                break;
-            }
-        }
-        let bare = self.model.bare_skin(pos) >= 0.5;
-        let w = self.model.region_weights(pos, n);
-        let bp = blend(&w);
-        // The mane (region 1) varies much more in length than the rest of the coat, and a tenth of its hairs are
-        // markedly longer: the withers silhouette against the rim lights is then irregular and hair-like.
-        let mane = w[1];
-        let mut len_var = 1.0 + rng.range(-0.2, 0.2) * (1.0 + 1.0 * mane);
-        if mane > 0.3 && rng.next_f32() < 0.12 {
-            len_var *= 1.0 + mane * rng.range(0.2, 0.5);
-        }
-        let len = rng.range(bp.length.0, bp.length.1.max(bp.length.0 + 1e-4))
-            * len_var
-            * hoof_fade(pos.y)
-            * self.model.eye_clearance(pos);
-        // Hair too short to see (the fade-out around the hooves) is not grown at all.
-        let len = if len < MIN_HAIR_LEN { 0.0 } else { len };
-        let melanin = 1.0 + rng.range(-0.12, 0.12);
-        let (face_root, face_tip) = face_tinted(&self.model, pos, bp.root, bp.tip);
-        let root = face_root * melanin;
-        let mut tip = face_tip * melanin;
-        // A few sun-bleached tips: warm and subtle, so the coat stays dark chocolate.
-        if rng.next_f32() < 0.05 {
-            tip = tip.lerp(Vec3::new(0.20, 0.145, 0.095), 0.5);
-        }
-        // Direction: along the flow projected on the surface, lifted toward the normal by `upright`.
-        let flow = if bp.flow.length_squared() > 1e-8 { bp.flow.normalize() } else { Vec3::NEG_Y };
-        let mut t = flow - n * flow.dot(n);
-        if t.length_squared() < 1e-6 {
-            t = n.any_orthonormal_vector();
-        }
-        let t = t.normalize();
-        let dir = (t.lerp(n, bp.upright.clamp(0.0, 1.0)) + rng.unit_vec3() * (0.10 + 0.14 * mane)).normalize();
-        // Clump: seeds on a jittered 3 cm lattice (a coarse Poisson-like set); the tip is pulled 60 % toward
-        // the clump axis.
-        let cell = 0.03f32;
-        let cc = (pos / cell).floor();
-        let mut crng = Pcg32::for_item(
-            self.spec.seed,
-            3,
-            (cc.x as i64 as u64).wrapping_mul(73_856_093)
-                ^ (cc.y as i64 as u64).wrapping_mul(19_349_663)
-                ^ (cc.z as i64 as u64).wrapping_mul(83_492_791),
-        );
-        let seed_pos = (cc + Vec3::new(crng.range(0.2, 0.8), crng.range(0.2, 0.8), crng.range(0.2, 0.8))) * cell;
-        let mut off = (seed_pos - pos) * 0.6;
-        off -= n * off.dot(n);
-        let off = off.clamp_length_max(0.035);
-        let region = w.iter().enumerate().fold((0usize, -1.0f32), |a, (k, &x)| if x > a.1 { (k, x) } else { a }).0;
+        let (pos, color, sweep, n) = self.sample_surface(&mut rng, i, count);
+        // Fine barbs sweep back along the feather, with longer tips on the tail.
+
+        let tangent = sweep - n * sweep.dot(n);
+        let dir = (n * 0.19 + tangent).normalize();
+        let tail = (-pos.x).clamp(0., 1.);
         Root {
             pos: pos.into(),
-            len: if bare { 0.0 } else { len },
             dir: dir.into(),
-            bend: bp.bend * rng.range(0.8, 1.2),
-            col_root: enc_color(root),
-            col_tip: enc_color(tip),
+            len: rng.range(0.012, 0.026) + 0.018 * tail,
+            bend: rng.range(0.04, 0.12),
+            col_root: pack_color(color * 0.76, 1.),
+            col_tip: pack_color(color * rng.range(0.95, 1.12), 1.),
             seed: rng.next_u32(),
-            flags: (region as u32) << 8,
+            flags: u32::from(tail > 0.5) << 8,
             guide0: 0,
             guide1: 0,
-            clump: pack_clump(off),
-            guide_w: 1.0,
+            guide_w: 1.,
+            clump: pack_clump(tangent * 0.003),
         }
     }
 
@@ -481,17 +438,7 @@ impl CoatGenerator {
     pub fn under_root(&self, j: u64) -> Root {
         let mut rng = Pcg32::for_item(self.spec.seed, POP_UNDER, j);
         let count = self.spec.under_count().max(1);
-        let mut pos;
-        let mut n;
-        let mut attempts = 0;
-        loop {
-            (pos, n) = self.sample_surface(&mut rng, j, count);
-            attempts += 1;
-            if self.model.bare_skin(pos) < 0.5 || attempts >= 4 {
-                break;
-            }
-        }
-        let bare = self.model.bare_skin(pos) >= 0.5;
+        let (pos, color, _, n) = self.sample_surface(&mut rng, j, count);
         let mut r = Root::zeroed_root();
         r.pos = pos.into();
         self.assign_guides(&mut r, None);
@@ -501,21 +448,11 @@ impl CoatGenerator {
         let gdir = (Vec3::from(g0.dir) * w + Vec3::from(g1.dir) * (1.0 - w)).normalize_or_zero();
         let dir = gdir.lerp(n, 0.25).normalize_or_zero();
         let guide_len = g0.len * w + g1.len * (1.0 - w);
-        let melanin = 1.0 + rng.range(-0.12, 0.12);
-        // The undercoat is `#5d4c3d`, desaturated, but it takes on the local region's darkness: left at its
-        // literal colour under every region it would grey the whole animal (art direction note 3) because
-        // there are three underfur strands per guard hair.
-        let bp = blend(&self.model.region_weights(pos, n));
-        let (_, region_tip) = face_tinted(&self.model, pos, bp.root, bp.tip);
-        let c = underfur_color().lerp(region_tip, 0.85) * (0.9 * melanin);
-        let sat = Vec3::splat(luminance(c));
-        let c = sat.lerp(c, 0.7);
-        let ulen = 0.4 * guide_len * (1.0 + rng.range(-0.2, 0.2)) * hoof_fade(pos.y) * self.model.eye_clearance(pos);
-        r.len = if bare || ulen < MIN_HAIR_LEN { 0.0 } else { ulen };
+        r.len = guide_len * rng.range(0.38, 0.55);
         r.dir = if dir.length_squared() > 0.5 { dir.into() } else { n.into() };
         r.bend = (g0.bend * w + g1.bend * (1.0 - w)) * 0.6;
-        r.col_root = enc_color(c * 0.55);
-        r.col_tip = enc_color(c);
+        r.col_root = pack_color(color * 0.65, 1.);
+        r.col_tip = pack_color(color * 0.94, 1.);
         r.seed = rng.next_u32();
         r.flags = FLAG_UNDERFUR | (g0.flags & 0xff00);
         r.clump = 0;

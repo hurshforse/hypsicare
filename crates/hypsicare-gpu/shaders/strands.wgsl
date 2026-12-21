@@ -34,7 +34,10 @@ fn strand_point(r: Root, t: f32) -> vec3<f32> {
         let d1 = guide_displacement(r.guide1, t);
         let d = mix(d1, d0, r.guide_w);
         let scale = clamp(r.len / max(d.w, 1e-3), 0.0, 1.5);
-        p += d.xyz * scale;
+        // A guide on an overlapping feather can be pushed out of a collision
+        // capsule. Bound its influence by the length of the receiving barb.
+        let offset = d.xyz * scale;
+        p += offset * min(1.0, (r.len * t * 0.6) / max(length(offset), 1e-6));
     }
     return p;
 }
@@ -150,7 +153,7 @@ fn hair_shade(in: StrandOut) -> vec3<f32> {
         }
         // Forward scattering: light behind the strand glows through the outer centimetres.
         let fwd = pow(clamp(dot(v, -l), 0.0, 1.0), 3.0) * (1.0 - abs(tl) * 0.6);
-        var glow = sqrt(base) * fwd * 4.0;
+        var glow = sqrt(base) * fwd * 0.45;
         if (is_rim) { glow = vec3<f32>(0.0); }
         let lit = (diffuse + vec3<f32>(spec_r) + spec_t + glow) * max(dot(n, l) * 0.5 + 0.5, 0.0);
         out_c += lit * rad * trans;
@@ -162,13 +165,13 @@ fn hair_shade(in: StrandOut) -> vec3<f32> {
             // Light passing through a pale hair is absorbed before it leaves the fibre: the transmitted tint
             // is capped at the luminance of the tan tips of the dark coat, so the muted grey-tan stockings glow with the rest of the rim instead of burning out.
             let tb = base * min(1.0, 0.022 / max(dot(base, vec3<f32>(0.3, 0.55, 0.15)), 1e-4));
-            let rim_glow = (tb * 2.0 + vec3<f32>(0.022, 0.02, 0.018)) * rim_fwd * 12.0
+            let rim_glow = (tb * 2.0 + vec3<f32>(0.022, 0.02, 0.018)) * rim_fwd * 1.2
                 * (0.35 + 0.65 * smoothstep(0.05, 0.8, t_hair));
             out_c += rim_glow * rad * trans;
         }
     }
     // Faint ambient so the blacks stay black but not dead.
-    out_c += base * 0.004;
+    out_c = out_c * 0.53 + base * 0.24;
     return out_c * ao;
 }
 

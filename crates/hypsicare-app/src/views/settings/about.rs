@@ -38,7 +38,7 @@ impl SettingsView {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Hypsicare").heading());
                     ui.label(RichText::new(format!("Version {VERSION}")).monospace());
-                    ui.label("Monitoring, recording, stress tests and a GPU benchmark (Moose Bench) for Linux.");
+                    ui.label("Monitoring, recording, stress tests and a GPU benchmark (Hypsi Bench) for Linux.");
                     ui.label(RichText::new("Licence: GPL-3.0-or-later").color(t.accent_2));
                 });
             });

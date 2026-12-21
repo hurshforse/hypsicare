@@ -412,7 +412,7 @@ impl Plan {
             TestKind::GpuCompute => Component::Gpu,
             TestKind::Vram => Component::Vram,
             TestKind::GpuStress | TestKind::GpuMooseBench => {
-                return Err("This test runs from Moose Bench (stress mode), not from this checklist.".to_string());
+                return Err("This test runs from Hypsi Bench (stress mode), not from this checklist.".to_string());
             }
             other => {
                 return Err(format!(
