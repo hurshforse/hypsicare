@@ -374,6 +374,31 @@ fn gpu_and_vram_entries_show_the_adapter_and_start_gpu_specs() {
 }
 
 #[test]
+fn heat_can_run_alongside_cpu_ram_and_vram() {
+    let mut r = rig();
+    r.h.get_by_role_and_label(Role::CheckBox, "GPU compute").click();
+    r.h.run_steps(3);
+    r.h.get_by_label("Heat stress").click();
+    r.h.run_steps(3);
+    assert!(has(&r.h, "Continuous floating-point"));
+    r.h.get_by_role_and_label(Role::CheckBox, "VRAM").click();
+    r.h.run_steps(3);
+    click_button(&mut r.h, "Start 4 tests");
+    assert!(has(&r.h, "GPU heat stress"));
+    click_button(&mut r.h, "Start tests");
+    wait_for(&mut r.h, "four tests", |_| r.tests.started.lock().len() == 4);
+    let tests = r.tests.started.lock();
+    assert_eq!(
+        tests.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [TestKind::CpuStress, TestKind::Ram, TestKind::GpuCompute, TestKind::Vram]
+    );
+    assert_eq!(tests[2].params["mode"], "heat");
+    assert_eq!(tests[2].duration_limit, tests[0].duration_limit);
+    assert!(tests[2].duration_limit.is_some());
+    assert!(tests[2].stop.max_temp_c.is_some());
+}
+
+#[test]
 fn a_failed_start_is_reported_not_swallowed() {
     let mut r = rig();
     *r.tests.fail_start.lock() = true;

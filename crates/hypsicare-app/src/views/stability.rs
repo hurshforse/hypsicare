@@ -32,7 +32,7 @@ use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 use hypsicare_core::{Missing, Reading, TestKind, TestResult, TestRunId, TestSpec, Unavailable, Unit, Verdict};
 use hypsicare_engines::cpu::stress::WorkingSet;
 use hypsicare_engines::ram::OFFLINE_TESTING_GUIDANCE;
-use hypsicare_gpu::compute::ComputeWorkload;
+use hypsicare_gpu::compute::{ComputeMode, ComputeWorkload};
 use model::{
     Component, CpuMode, Env, Plan, PresetChoice, RAM_PATTERNS, RamAmount, StorageMode, WRITE_PATTERNS, build_specs,
     estimate, estimate_line, memory_lines, preset_of_name,
@@ -378,6 +378,9 @@ impl StabilityView {
             summary.push_str(
                 "The machine will be heavily loaded and may become slow; Stop all (Ctrl+.) ends every test. ",
             );
+        }
+        if specs.iter().any(|s| s.kind == TestKind::GpuCompute && s.params["mode"] == "heat") {
+            summary.push_str("GPU heat stress targets full load without checking calculations. Selected temperature limits require a working sensor. ");
         }
         if writes {
             summary.push_str("The write test wears flash storage in proportion to what it writes. ");
@@ -804,10 +807,18 @@ impl StabilityView {
     fn gpu_options(&mut self, ui: &mut Ui, f: &LeftFacts<'_>) {
         Self::gpu_status(ui, f);
         let o = &mut self.plan.gpu;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut o.sustained, false, "Burst");
-            ui.selectable_value(&mut o.sustained, true, "Sustained (uses the duration)");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut o.mode, ComputeMode::Burst, "Burst");
+            ui.selectable_value(&mut o.mode, ComputeMode::Sustained, "Sustained");
+            ui.selectable_value(&mut o.mode, ComputeMode::Heat, "Heat stress");
         });
+        if o.mode == ComputeMode::Heat {
+            caption(
+                ui,
+                "Continuous floating-point load for the selected duration. This mode generates heat without checking calculations. VRAM tests share the GPU.",
+            );
+            return;
+        }
         ui.horizontal(|ui| {
             let wl = ui.label("Workload");
             let name = |w: ComputeWorkload| match w {
@@ -828,7 +839,14 @@ impl StabilityView {
                 .response
                 .labelled_by(wl.id);
         });
-        caption(ui, "Compares every result with a CPU-computed reference.");
+        caption(
+            ui,
+            if o.mode == ComputeMode::Sustained {
+                "Repeats for the selected duration and checks results against a CPU reference."
+            } else {
+                "Checks each result against a CPU reference."
+            },
+        );
     }
 
     fn vram_options(&mut self, ui: &mut Ui, f: &LeftFacts<'_>) {
@@ -1416,7 +1434,7 @@ impl View for StabilityView {
         ui.add_space(theme::SPACE);
         ui.horizontal(|ui| {
             page_title(ui, self.title());
-            caption(ui, "Stability tests: verified load on CPU, RAM, storage and GPU. A test that finds nothing says \"No errors detected\", never that the hardware is good.");
+            caption(ui, "Select components to run together. GPU compute offers verification or heat stress. A test that finds nothing says \"No errors detected\", never that the hardware is good.");
         });
         ui.add_space(theme::SPACE);
         self.suggestion_card(ui, ctx);

@@ -55,7 +55,7 @@ impl Component {
             Self::Cpu => "Verified-arithmetic stress on every selected thread",
             Self::Ram => "Pattern tests on memory Linux hands to the test",
             Self::Storage => "Read verification, or a bounded temporary-file write test",
-            Self::Gpu => "Verified shader workloads on the GPU",
+            Self::Gpu => "Verified calculations or sustained GPU heat",
             Self::Vram => "Pattern tests on video memory",
         }
     }
@@ -279,15 +279,15 @@ impl Default for StorageOpts {
 /// GPU compute options.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpuOpts {
-    /// Burst (each workload once per salt) or sustained.
-    pub sustained: bool,
+    /// Verification or continuous heat production.
+    pub mode: ComputeMode,
     /// Which workload.
     pub workload: ComputeWorkload,
 }
 
 impl Default for GpuOpts {
     fn default() -> Self {
-        Self { sustained: false, workload: ComputeWorkload::All }
+        Self { mode: ComputeMode::Burst, workload: ComputeWorkload::All }
     }
 }
 
@@ -431,6 +431,12 @@ impl Plan {
         plan.globals.max_errors = spec.stop.max_errors.or(plan.globals.max_errors);
         plan.globals.temp_limit_c = spec.stop.max_temp_c.or(plan.globals.temp_limit_c);
         plan.storage = self.storage.clone();
+        if component == Component::Gpu
+            && let Ok(params) = serde_json::from_value::<ComputeParams>(spec.params.clone())
+        {
+            plan.gpu.mode = params.mode;
+            plan.gpu.workload = params.workload;
+        }
         if component == Component::Storage {
             let text = |k: &str| spec.params.get(k).and_then(|v| v.as_str()).map(str::to_string);
             if spec.kind == TestKind::StorageRead {
@@ -594,11 +600,12 @@ fn storage_spec(plan: &Plan) -> TestSpec {
 
 fn gpu_spec(plan: &Plan) -> TestSpec {
     let o = plan.gpu;
-    let mode = if o.sustained { ComputeMode::Sustained } else { ComputeMode::Burst };
-    let mut s = TestSpec::new(TestKind::GpuCompute, name("GPU compute", plan));
+    let mode = o.mode;
+    let title = if mode == ComputeMode::Heat { "GPU heat stress" } else { "GPU compute" };
+    let mut s = TestSpec::new(TestKind::GpuCompute, name(title, plan));
     s.params = serde_json::to_value(ComputeParams { mode, workload: o.workload, ..ComputeParams::default() })
         .unwrap_or_default();
-    if o.sustained {
+    if mode != ComputeMode::Burst {
         s.duration_limit = Some(minutes(plan.globals.duration_min));
     }
     s.budget = ResourceBudget::with_intensity(1.0);

@@ -13,6 +13,7 @@ Nothing here is copied from another project; the technique references are given 
 | `surface.wgsl` | Hypsi Bench | vertex + fragment |
 | `sim.wgsl` | Hypsi Bench | compute |
 | `compute_workloads.wgsl` | GPU compute test | compute |
+| `heat.wgsl` | GPU heat stress | compute |
 | `verify.wgsl` | GPU compute test, VRAM test | compute |
 | `vram_pattern.wgsl` | VRAM test | compute |
 
@@ -170,6 +171,15 @@ integration test compares the estimate with what a renderer really allocates. St
 chunked, so host memory stays at one chunk (64 MiB) per generation thread regardless of density.
 
 ## GPU compute test
+
+### `heat.wgsl`
+
+The optional Heat stress mode runs four independent FP32 vectors through 256 iterations of
+`x = fma(-x, x, k)`. Each invocation writes its result into the next dispatch’s seed. A 4 MiB
+storage buffer holds the state on hardware adapters. Two batches can be in flight, with 1–64
+dispatches per batch adjusted by observed completion times. The worker polls for cancellation
+and uses the duration and stop conditions from Stability. This mode skips reference checks and
+readback. The dispatch count measures completed work. Use GPU telemetry to check utilization.
 
 ### `compute_workloads.wgsl`
 

@@ -63,6 +63,12 @@ The window groups its views the same way the navigation does. `Ctrl+1` to `Ctrl+
 | Settings | Settings | Recorder, Interface, Tests, Privacy, Paths and About. |
 
 Stability presets are Quick check (5 min), Sustained (1 h), Alternating load / idle (20 min) and Custom.
+For sustained heat generation, select **Stability → GPU compute → Heat stress** and set the duration.
+Select CPU, RAM and VRAM in the same checklist to run them together. Heat stress keeps floating-point
+work queued on the GPU. The actual load depends on the adapter, power limits and competing jobs.
+Use Burst or Sustained for checked calculations. The heat run reports completed work without verifying
+numerical accuracy.
+
 A temperature limit (default 90 C) is on by default: CPU and RAM tests stop at the CPU sensor, and GPU
 compute and VRAM tests stop at the GPU core sensor. Storage tests have no temperature limit. Storage tests
 either read and compare a file or device without writing, or run a bounded write test that uses a

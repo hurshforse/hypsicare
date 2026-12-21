@@ -1,7 +1,7 @@
 //! GPU compute test (`TestKind::GpuCompute`): integer workloads whose results are compared
-//! bit-exactly against a CPU reference.
+//! bit-exactly against a CPU reference, plus an independent FP32 heat stress mode.
 //!
-//! Workloads (all `u32`, wrapping, no floats): an integer hash chain, a modular-arithmetic chain
+//! Verified workloads (all `u32`, wrapping, no floats): an integer hash chain, a modular-arithmetic chain
 //! (`acc <- acc^2 + c mod 65521`) and a wrapping fixed-point matrix multiply. The GPU result is
 //! checked on the GPU against an expected buffer uploaded from the CPU reference
 //! ([`crate::verify`]), so a sustained run never has to read big buffers back.
@@ -14,6 +14,7 @@
 //! guess. Fault injection corrupts one word of the GPU output between compute and verify so that
 //! the detection path itself is testable.
 
+mod heat;
 use crate::device::GpuHandle;
 use crate::error::GpuError;
 use crate::util::{shader_module, wait_submission, with_error_scope};
@@ -128,7 +129,7 @@ pub fn cpu_matmul_while(n: u32, salt: u32, keep_going: &mut dyn FnMut() -> bool)
 // Parameters
 // ------------------------------------------------------------------------------------------------
 
-/// Burst or sustained operation.
+/// Verified computation or a dedicated thermal workload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeMode {
@@ -136,6 +137,8 @@ pub enum ComputeMode {
     Burst,
     /// Repeat until the duration limit or cancellation.
     Sustained,
+    /// Continuous FP32 arithmetic without CPU reference comparisons.
+    Heat,
 }
 
 /// Which workload(s).
@@ -156,7 +159,7 @@ pub enum ComputeWorkload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ComputeParams {
-    /// Burst or sustained.
+    /// Burst, sustained or thermal load.
     pub mode: ComputeMode,
     /// Workload selection.
     pub workload: ComputeWorkload,
@@ -346,10 +349,13 @@ impl GpuComputeTest {
                 });
             }
         }
+        if configured && params.mode == ComputeMode::Heat {
+            setup_error = Some("Heat stress does not support verification fault injection".into());
+        }
         Self { gpu, spec, params, injector, injection_configured: configured, setup_error }
     }
 
-    /// A ready-made burst-mode spec.
+    /// A ready-made GPU compute spec.
     #[must_use]
     pub fn default_spec(mode: ComputeMode) -> TestSpec {
         let p = ComputeParams { mode, ..ComputeParams::default() };
@@ -395,7 +401,7 @@ impl GpuComputeTest {
                 }
                 (0..count).map(|k| p.salt.wrapping_add(k.wrapping_mul(0x9e37_79b9))).collect()
             }
-            ComputeMode::Sustained => vec![p.salt],
+            ComputeMode::Sustained | ComputeMode::Heat => vec![p.salt],
         };
         let kinds: Vec<Kind> = match p.workload {
             ComputeWorkload::Hash => vec![Kind::Hash],
@@ -532,6 +538,12 @@ impl GpuComputeTest {
             };
             out
         };
+        if self.params.mode == ComputeMode::Heat {
+            return match self.heat(run, cancel, sink, &mut out) {
+                Ok(()) => out,
+                Err(e) => fail(out, e),
+            };
+        }
         let device = self.gpu.device.clone();
         let queue = self.gpu.queue.clone();
         let pipes = match build_pipelines(&device) {
@@ -1044,8 +1056,17 @@ mod tests {
 
     #[test]
     fn cancellation_stops_a_sustained_run_promptly() {
+        check_cancellation("sustained");
+    }
+
+    #[test]
+    fn cancellation_stops_a_heat_run_promptly() {
+        check_cancellation("heat");
+    }
+
+    fn check_cancellation(mode: &str) {
         let Some(g) = software_gpu() else { return };
-        let mut spec = small_spec("sustained", json!({"duration_ms": 60_000}));
+        let mut spec = small_spec(mode, json!({"duration_ms": 60_000}));
         spec.duration_limit = Some(Duration::from_secs(60));
         let mut t = GpuComputeTest::new(GpuHandle::from_context(g.ctx), spec, true);
         let cancel = CancelToken::new();
