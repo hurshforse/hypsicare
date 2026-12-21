@@ -1,0 +1,97 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-analyze/src/previous_run/mod.rs",
+   "title": "Security B2 only partly fixed: analyze cuts log text at 160 chars before MCP/export redaction, leaking prefixes of IPs, IPv6 and hostnames",
+   "detail": "MCP package() now redacts before cutting, and search_events is clean. But analyze builds evidence and title strings from raw messages and cuts them before any redactor runs: previous_run/mod.rs:1167 `snippet()` (chars().take(160)), used at 910, 921, 942 and 981, and timeline.rs:257 `short()` (160 chars for event titles at 405, 500 for annotations at 329). Reproduction (scratch MCP test, real McpServer, Scope::All, session host plantedhost-7): an abandoned session with a Panic-tagged kernel line `Kernel panic - not syncing: ppp\u2026 198.51.100.234 tail` and a NetLinkDown line, with the planted value starting at chars 150 to 162. `get_previous_run` and `get_incident_timeline` returned `\u2026 198.51.100`, `198.51.`, `plantedhos`, `planted` and `2001:db8:a`: 24 leaks of 7 or more characters at offsets 150 to 153. Shorter prefixes leak at more offsets. The Markdown export leaks too (report pipeline previous-run section, scratch report test): `198.51.100`, `198.51.10`, `198.51.1` and `198.51.` at offsets 150 to 153. The same pattern exists in incident/mod.rs:779 and 1326, recorder_notes.rs:54 and 63, and compare.rs:233, 321 and 469-473.",
+   "suggested_fix": "Analyze should keep the full message (bounded only by a cost cap far above any display length) in evidence and titles. Each consumer (MCP package, report Scrub, GUI) cuts after redacting, as MCP already does for event messages. Add the gate's straddle test for get_previous_run, get_incident_timeline, get_incident_report and the export."
+  },
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-analyze/src/previous_run/classify.rs",
+   "title": "Crash-truth B1 only partly fixed: a real, survived kernel oops or GPF is still a Verified crash, even with an orderly shutdown afterwards",
+   "detail": "is_fatal_evidence (classify.rs:119) treats any event tagged EventTag::Panic as fatal. The recorder's journal and kmsg readers tag every oops, general protection fault, invalid opcode and double fault with EventTag::Panic: sysmgmt/events/classify.rs:108 maps KernelOops to Panic, using the patterns at 649-652. The engineer's regression test used an untagged `Oops: 0002 [#1]`, so it never exercised this path. Reproduction (scratch analyze test against the real store):\n- S8: `Oops: 0002 [#1] PREEMPT SMP NOPTI` tagged Panic, 2 s after the last sample, next boot 90 s later, no journal. Result: EvidenceOfCrash{KernelPanicOrOops}, Verified, \"Positive evidence that the system itself failed\".\n- S9: same line, then the system journal keeps logging for 4.5 min and `Reached target System Shutdown.` comes from PID 1. Result: still Verified crash. Fatal evidence only counts as survived after SURVIVED_HARD_MS (5 min), and the crash return happens before the orderly-shutdown check.\n- The GPF line gives identical results.\nThis is the gate's case, an oops counted as fatal and outranking a later clean shutdown, and it reaches the GUI, MCP get_previous_run and the export.",
+   "suggested_fix": "Decide fatality from the message, not the tag: only `Kernel panic - not syncing`, `end Kernel panic`, a fatal MCE, a reset watchdog or a pstore Panic dump. Treat oops, GPF and invalid opcode as Lockup is treated (Suspected, 15 s survival margin). Let a later orderly shutdown in the same boot outrank any non-panic kernel report."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-analyze/src/previous_run/mod.rs",
+   "title": "New: a panic that is the boot's last journal entry, more than 30 s after the recorder stopped, is discarded and the result becomes a Verified 'the same boot continued'",
+   "detail": "The new upper bound crash_to = last data + 30 s + interval (mod.rs ~884) moves later reports to 'outside', unconditionally. alive_until then includes that panic's own timestamp, so journal_continued is true and the ending is RecorderStoppedOnly, Verified, \"Only the recorder stopped; the same boot continued. The kernel reports listed under the reasons were survived.\" Reproduction:\n- S3: RCU stall 30 s before the last sample. The recorder hangs, the journal logs hung-task lines, then `Kernel panic - not syncing` 3 min 10 s after the last record as the boot's last entry. Next boot follows.\n- S3b: the same with the panic 61 s after the last record.\nBoth return RecorderStoppedOnly/Verified, with the reason \"too long after to be what stopped the recording, so it is not counted\". A boot that verifiably ended in a kernel panic is reported as a verified non-failure. The gate's suggested bound was \"last_record + a few seconds unless nothing followed\", and the 'unless nothing followed' part was dropped.",
+   "suggested_fix": "When the out-of-window report is fatal and nothing in the boot follows it (it is at or near JournalBoot.last_ms), count it as the end of the boot: EvidenceOfCrash Verified, with a reason saying the recorder had stopped N min earlier. In any case, never let the fatal report's own timestamp count as a sign of life for journal_continued."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-core/src/redact.rs",
+   "title": "Security M5 only partly fixed: account-name rules swallow the next key, leak names and destroy diagnostic fields in default-recorded PAM lines",
+   "detail": "redact.rs:930 user-key rule `(?:ruser|user(?:name)?|login|logname|account)[ \\t]*[:=][ \\t]*VALUE`: the `[ \\t]*` after `=` lets an empty value capture the next key. Probe with Redactor::new() (all of these are recorded by default unless noted):\n- `pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.5  user=bobbyplant` (pam_unix logs it at LOG_NOTICE) became `logname= <user-5>=0 \u2026 ruser= <user-6>=<ip4-1>  user=<user-2>`. The `uid` and `rhost` keys are replaced by user placeholders, so two fake accounts appear. The `ruser` key is new in this fix and makes the common sshd form break.\n- `pam_unix(passwd:chauthtok): password changed for bobbyplant` (NOTICE) became `pam_unix(passwd:<secret-1> password changed for bobbyplant`. The other account's name leaks, and the closing paren and op name are eaten as a secret.\n- `new user: name=bobbyplant, UID=1001\u2026` became `<user-9>=bobbyplant`: the key is replaced and the name leaks (useradd logs at INFO, so not recorded by default).\n- Lesser cases: `Invalid user adminplant from \u2026` and `gkr-pam: \u2026 for bobbyplant` leak.\nThe sudo, polkit, su, login and `for user` forms are fixed.",
+   "suggested_fix": "Require a non-space value start after `=` (`=[ \\t]*` only for `:`, or `=(?=\\S)` with a lookahead that rejects `\\w+=`). Treat `passwd:` inside `pam_unix(...)` as a PAM service name, not a secret key. Add `password changed for NAME`, `new user: name=NAME` and `Invalid user NAME from` rules."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-core/src/redact.rs",
+   "title": "Placeholder instability remains for drive serials: the UDisks2 rule swallows a trailing period, and spellings of one serial get several placeholders when no inventory literal is known",
+   "detail": "With Redactor::new():\n- `.../UDisks2/drives/Samsung_SSD_970_EVO_Plus_1TB_S4EWNX0M999999.` became `.../drives/<serial-3>`: the period is dropped and the placeholder differs from <serial-1> for the same path without a period. This is the M4 class of bug in a new rule.\n- One serial S3Z9NB0K123456X became <serial-4> in a systemd unit, <serial-9> in `/dev/disk/by-id/...` and <serial-10> in a smartd `S/N:` line. With a literal from the inventory it is one placeholder, so this matters only when no inventory was recorded.",
+   "suggested_fix": "End UDisks/by-id captures on alphanumerics. Key the placeholder on the extracted serial token, not the whole model_serial tail."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-report/src/analysis.rs",
+   "title": "Export still headlines a Suspected lockup as 'evidence of a crash'; MCP incident_ms description is stale",
+   "detail": "analysis.rs:374 prints `- Classification: **evidence of a crash ([Lockup])** \u2014 suspected`, while the GUI now says 'Possible crash, not established'. The colleague's requested change was not applied. mcp/src/tools/analysis.rs:68 still says the default is 'the last saved record' (it is now max(last sample, newest event)).",
+   "suggested_fix": "Apply the two wording changes from the crash-truth report."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/stability/model.rs",
+   "title": "the_quick_check_matches_the_engine_preset fails deterministically (not host-dependent); the test suite is red",
+   "detail": "env() fixes logical_cpus=16. After 6567d30 the engine preset gives CPU stress 16-8=8 workers, so `assert_eq!(t.budget.workers, Some(e.host.logical_cpus))` at :837 fails (left Some(8), right Some(16)) on every host. Both fix reports mislabel it as host-dependent. The app and engine presets now agree, and the assertion is stale.",
+   "suggested_fix": "Assert m.budget.workers == t.budget.workers for CPU stress too."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/moose_bench/model.rs",
+   "title": "Moose stress mode texts still say it runs 'until you press Stop' / 'until stopped'",
+   "detail": "The texts at model.rs:72, backend.rs:46 and moose_bench.rs:830 omit the 1 h cap and the 90 \u00b0C stop. The confirm dialog (moose_bench.rs:221) is correct.",
+   "suggested_fix": "Name the cap and the limit in these strings."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-analyze/src/recorder_notes.rs",
+   "title": "After a killed writer the store-stopped note says 'see the recorded gaps' but no gap exists",
+   "detail": "Normal->Stopped (LowDisk, min_free_bytes 1 GiB, set_free(0)), then the writer is never dropped (simulated SIGKILL, on-disk copy). The durable note and checkpoint are present and listed under missing in previous_run and incident, so major 4 is fixed. The text points to recorded gaps that only exist if Drop ran; gaps() was []. The dropped interval after the note is unbounded and not stated.",
+   "suggested_fix": "Word it 'records after that point were not saved; how long is unknown unless a gap is recorded'."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-engines/src/cpu/stress.rs",
+   "title": "An explicit pin:false is silently overridden when workers equal the allowed CPUs",
+   "detail": "CpuStress with `pin: false` and workers = 32 reported 'workers pinned with sched_setaffinity' and an exact core. Attribution is now honest, but the explicit user parameter is ignored without a note.",
+   "suggested_fix": "Auto-pin only when pin is unset, or add a note."
+  }
+ ],
+ "verified_fixed": [
+  "gate-security B1: Drive serials and filesystem/LUKS UUIDs no longer leak through UDisks2 object paths or systemd-escaped unit names. Reproduced the gate's lines plus \\x2D uppercase escapes, partuuid, fsck@ and cryptsetup@ units, nvme/eui/wwn/usb by-id names and mixed-case literals, with and without serial literals.",
+  "gate-security B2 (search_events / get_test_result path only): MCP now redacts before cutting event messages; the analyze-layer snippet path is still broken (see findings)",
+  "gate-security B3: Wi-Fi SSIDs are redacted. Checked NetworkManager connection, policy and audit name= lines, wpa_supplicant SSID and ssid= lines, iwd network and access point lines, names with spaces, double quotes and unicode, and learned names in later bare mentions. 'Wired connection 1' and interface names stay visible.",
+  "gate-security M4: one user, one placeholder whatever punctuation follows (period, comma, semicolon, paren, mixed case), via the user-phrase rule",
+  "gate-security M5 (sudo/polkit/su/login forms): the invoking user is redacted, USER=root stays, and PWD=/srv is no longer a secret (PAM key-rule problems remain, see findings)",
+  "gate-crash-truth B1 for RCU stalls and lockups: the gate repro (stall, then an orderly shutdown 170 min later) is CleanShutdownSeen. A stall followed by a panic is Verified. A stall followed by power loss is Suspected, never Verified. (The tagged oops path and a late panic are still broken, see findings.)",
+  "gate-crash-truth B2: the default incident is anchored at the last saved data. With metrics stopping early and an MCE plus panic at the end, both findings are Verified and missing says 'metric samples stopped 29 min before'. With no later fault it is Inconclusive with the same missing line.",
+  "gate-crash-truth M3: a routine tagged sr0 I/O error in every boot is no longer VerifiedFaultReport. A new NVMe timeout plus routine sr0 gives SuspectedCause, and every hypothesis is capped at Suspected.",
+  "gate-crash-truth M4: Normal->Stopped writes a durable note plus checkpoint that survives a simulated SIGKILL, and previous_run and incident list it under missing. On drop the Gap is written too.",
+  "gate-crash-truth M5: torn-tail wording no longer says the machine stopped. A torn tail with the same boot recorded later stays RecorderStoppedOnly with neutral wording, and a torn tail alone is Unknown/Uncertain, not a crash.",
+  "gate-crash-truth M6: a next boot whose clock is 2 min behind the last sample is found from the journal boot list. gap_ms is None, not 0, a missing line explains why, and its unclean-recovery line is read (Suspected). Write-order last sample and the clock-step missing line are confirmed via the e2e and analyze tests.",
+  "gate-engines-truth M1: a VRAM run stopped by duration_limit or max_duration before every pattern and phase ran is Interrupted. A lavapipe sweep from 1 % to 60 % of the full run time was Interrupted every time, with no premature pass.",
+  "gate-engines-truth M2: a buffered double read of unsynced cached pages on btrfs is Unsupported with 0 device bytes read. A synced file is really read from the device (/proc/self/io shows 32 MiB) before it passes.",
+  "gate-engines-truth M3: an unpinned CPU stress mismatch says 'core unknown (unpinned; last seen on cpu N, approximate)' with a note. Pinned runs name an exact core.",
+  "gate-engines-truth M4: the reference runs on pinned cores 0, 16 and 31 with a majority decision, and the cores are recorded in the notes. Confirmed via the engine's reference-hook unit tests and code reading (the hook is cfg(test)).",
+  "gate-gui-safety B1: the Moose Bench stress spec carries max_temp_c=90 and max_duration=1 h. A ramping, intermittent GPU sensor stopped the run as Interrupted 'temperature limit exceeded' after 3.4 s. The app path uses spec_for with enable_default_telemetry.",
+  "gate-gui-safety M1: a result saved through the app's ResultsStore with no recording is listed by Store::with_saved_results, read by analyze Query with its VerifiedErrors verdict, and appears in a report export. MCP and app Export both open with_saved_results.",
+  "gate-gui-safety M2: Stop all cancels starts that are still pending. Confirmed by the app unit tests and code reading of the StartGuard epoch, not by a GUI run.",
+  "gate-gui-safety M3: the stability confirm dialog names the RAM and VRAM amounts. Confirmed by the app unit test the_confirmation_names_the_memory_a_test_will_take, not a rendered dialog.",
+  "e2e_07_mcp_security (12), e2e_08_helper_boundary (3) and e2e_10_crash_truth (2) all pass on the current tree. e2e_08 is no longer failing."
+ ],
+ "overall": "DO NOT SHIP. Of 19 blockers and majors, 14 are verified fixed by my own reproductions. Two blockers are only partly fixed, one major is partly fixed, and one major is newly broken.\n\nStill broken:\n- Security B2: MCP get_previous_run, MCP get_incident_timeline and the Markdown export still cut log text (160 characters, in analyze) before redacting. Prefixes of public IPv4 and IPv6 addresses and of the hostname leak.\n- Crash-truth B1: the recorder's own classifier tags every oops and GPF with EventTag::Panic, and is_fatal_evidence treats that tag as fatal. A survived oops therefore comes out as a Verified crash, even with an orderly shutdown 4.5 min later. The engineers' test used an untagged oops, so it missed this.\n- New major: a fatal panic that is the boot's last journal entry, more than 30 s after the recorder stopped, is discarded. The result is a Verified 'the same boot continued'.\n- Security M5: the PAM key rule swallows the next key, so `uid` and `rhost` become fake user placeholders, and other account names leak in pam_unix 'password changed for X' lines. These are NOTICE lines, recorded by default.\n\nRelease criteria otherwise hold in my probes:\n- Missing data stays missing: a VRAM or storage run stopped early or unverifiable is Interrupted or Unsupported, never a pass.\n- Interrupted tests stay distinct from completed ones.\n- A bare recording interruption is PowerLoss/Unknown, Suspected or Uncertain, never a crash.\n- No harmful over-redaction: PCI addresses, kernel, driver and firmware versions, timestamps, MCE banks, RIP/Code lines and interface names all survive. The PAM lines above are the exception.\n\nMinor issues are listed in the findings. The app test the_quick_check_matches_the_engine_preset fails on every host, not just this one: the assertion went stale after commit 6567d30.\n\nNot verified independently:\n- Stop all against pending starts and the confirm dialog amounts: unit tests and code reading only, no GUI run.\n- The CPU reference-core check: in-crate cfg(test) hook tests only.\n- Within-boot wall-time windowing after clock steps: the engineers left this undone and documented it.\n- O_DIRECT on a freshly written, unsynced btrfs file counted only about 4 to 5 MiB of device reads for 64 MiB compared, against a full 64 MiB on a synced control file. This may be an I/O accounting quirk and is not established as a false verification.\n- Real hardware GPU thermal trips: tested only with lavapipe and a fake sensor.\n\nAll scratch tests were removed, along with the crates/hypsicare-core/tests directory and target/gate-recheck. `git status --short` is clean."
+}

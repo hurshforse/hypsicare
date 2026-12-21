@@ -1,0 +1,6 @@
+PRETTY_NAME="Ubuntu 25.04"
+NAME="Ubuntu"
+VERSION_ID="25.04"
+VERSION="25.04 (Plucky Puffin)"
+ID=ubuntu
+ID_LIKE=debian

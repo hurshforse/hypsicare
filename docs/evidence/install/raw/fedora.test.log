@@ -1,0 +1,60 @@
+RESULT|environment|INFO|Fedora Linux 45 (Container Image), kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44
+RESULT|clean-image|PASS|no hypsicare file before the install
+RESULT|install|PASS|hypsicare-0.1.0-1.fc45.x86_64.rpm installed with the native package manager
+RESULT|file-count|INFO|24 paths in the package database
+RESULT|binaries-modes|PASS|4 binaries and 5 helper names are 0755 root:root
+RESULT|helper-not-setuid|PASS|no setuid/setgid/sticky bit anywhere in the package
+RESULT|not-writable-by-others|PASS|no group/world-writable file
+RESULT|helper-links|INFO|hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)
+RESULT|file:org.hypsicare.helper.policy|PASS|644 root:root
+RESULT|file:org.hypsicare.Hypsicare.desktop|PASS|644 root:root
+RESULT|file:org.hypsicare.Hypsicare.metainfo.xml|PASS|644 root:root
+RESULT|file:hypsicared.service|PASS|644 root:root
+RESULT|icons|PASS|hicolor 16..512 installed
+RESULT|licence-doc|PASS|licence text in /usr/share/doc/hypsicare
+RESULT|man-page|PASS|/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+RESULT|notices-doc|PASS|THIRD-PARTY-NOTICES.md installed
+RESULT|polkit-paths|PASS|every exec.path in the policy exists (3 actions)
+RESULT|unit-exec|PASS|ExecStart /usr/bin/hypsicared exists
+RESULT|unit-not-enabled|PASS|no enablement link shipped
+RESULT|ldd|PASS|all linked libraries resolve
+RESULT|test-tools|PASS|installed desktop-file-validate, appstream, software Vulkan
+RESULT|glibc-vs-image|PASS|binaries need glibc 2.44 or newer; this image has 2.44
+RESULT|no-file-capabilities|PASS|no file capability on any installed binary
+RESULT|gui-version|PASS|hypsicare 0.1.0
+RESULT|daemon-version|PASS|hypsicared 0.1.0
+RESULT|mcp-version|PASS|hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+RESULT|helper-version|PASS|{"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+RESULT|desktop-file-validate|PASS|valid
+RESULT|appstream-validate|PASS|✔ Validation was successful: pedantic: 1
+RESULT|daemon-once|PASS|exit 0, 314 metrics declared, 280 with a value, session ended cleanly
+RESULT|daemon-unavailable-states|PASS|34 metrics reported as unavailable instead of a value
+RESULT|mcp-roundtrip|PASS|initialize + tools/list over stdio, 13 tools with annotations
+RESULT|helper-capabilities|PASS|exit 0, ok:true
+RESULT|helper-class-name|INFO|{"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+RESULT|helper-class-enforced|PASS|dmi-read name refuses smart-read (exit 9)
+RESULT|gui-screenshot|PASS|overview rendered headless, 260930 bytes
+RESULT|upgrade-precreate|PASS|session written under the old version
+RESULT|upgrade-install|PASS|hypsicare-0.1.1-1.fc45.x86_64.rpm installed over 0.1.0
+RESULT|upgrade-gui-version|PASS|hypsicare 0.1.1
+RESULT|upgrade-daemon-version|PASS|hypsicared 0.1.1
+RESULT|upgrade-mcp-version|PASS|hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+RESULT|upgrade-db-version|PASS|package database says 0.1.1
+RESULT|upgrade-user-data|PASS|5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+RESULT|upgrade-data-readable|PASS|new version writes a session next to the old data (exit 0)
+RESULT|upgrade-data-preserved|PASS|all pre-existing files still present and unchanged after the new version ran
+RESULT|upgrade-no-stale-files|PASS|files dropped by the new version are gone
+RESULT|upgrade-not-setuid|PASS|still no setuid bit
+RESULT|remove|PASS|package removed
+RESULT|remove-db|PASS|package no longer registered
+RESULT|remove-files|PASS|no file of the package remains
+RESULT|remove-leftovers|PASS|no path named hypsicare remains outside user data
+RESULT|remove-user-data|PASS|user data under HYPSICARE_HOME survived the removal
+RESULT|tarball-install|PASS|hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+RESULT|tarball-gui-version|PASS|hypsicare 0.1.0
+RESULT|tarball-helper-links|PASS|the helper and its 3 action names are one inode (4 links)
+RESULT|tarball-modes|PASS|0755 root:root, no special bits
+RESULT|tarball-polkit-paths|PASS|every exec.path in the policy exists
+RESULT|tarball-manifest|PASS|every MANIFEST entry is installed
+RESULT|tarball-uninstall|PASS|uninstall.sh removed every file and directory it installed
+RESULT|end|INFO|complete

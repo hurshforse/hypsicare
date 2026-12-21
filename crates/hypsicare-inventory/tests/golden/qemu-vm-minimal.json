@@ -1,0 +1,969 @@
+{
+  "schema_version": 1,
+  "taken_at": {
+    "wall_ms": 1766000000000,
+    "boot_ns": 42000000000
+  },
+  "host": {
+    "hostname": {
+      "Value": "vm1"
+    },
+    "kernel_release": {
+      "Value": "6.12.20-0-virt"
+    },
+    "os_pretty_name": {
+      "Value": "Alpine Linux v3.21"
+    },
+    "arch": "x86_64"
+  },
+  "sections": {
+    "cpu": {
+      "vendor": {
+        "Value": "GenuineIntel"
+      },
+      "model_name": {
+        "Value": "QEMU Virtual CPU version 2.5+"
+      },
+      "family": {
+        "Value": 6
+      },
+      "model": {
+        "Value": 6
+      },
+      "stepping": {
+        "Value": 3
+      },
+      "microcode": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/devices/system/cpu/cpu0/microcode/version"
+        }
+      },
+      "sockets": {
+        "Value": 1
+      },
+      "physical_cores": {
+        "Value": 2
+      },
+      "threads": {
+        "Value": 2
+      },
+      "smt_active": {
+        "Value": false
+      },
+      "hybrid": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "not a hybrid CPU (no cpu_core/cpu_atom devices, uniform cpu_capacity)"
+        }
+      },
+      "topology": {
+        "Value": [
+          {
+            "cpu": 0,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "/sys/devices/system/cpu/cpu0/topology/die_id"
+              }
+            },
+            "core_id": {
+              "Value": 0
+            },
+            "smt_siblings": {
+              "Value": [
+                0
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 1,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "/sys/devices/system/cpu/cpu1/topology/die_id"
+              }
+            },
+            "core_id": {
+              "Value": 1
+            },
+            "smt_siblings": {
+              "Value": [
+                1
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          }
+        ]
+      },
+      "caches": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "no /sys/devices/system/cpu/cpuN/cache/index* directories"
+        }
+      },
+      "flags_of_interest": {
+        "Value": [
+          "hypervisor"
+        ]
+      },
+      "freq_min_khz": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"
+        }
+      },
+      "freq_max_khz": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
+        }
+      },
+      "freq_base_khz": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "cpufreq driver does not expose base_frequency"
+        }
+      }
+    },
+    "memory": {
+      "total_bytes": {
+        "Value": 2048000000
+      },
+      "swap_total_bytes": {
+        "Value": 0
+      },
+      "slots_total": {
+        "Unavailable": {
+          "kind": "ServiceAbsent",
+          "detail": "dmidecode is not installed (SMBIOS tables are root-only. Run dmidecode through the privileged helper (`pkexec hypsicare-helper dmi-read`) after the user approves it in the GUI, or supply its output with `InventoryOptions::dmidecode_output`)"
+        }
+      },
+      "ecc_type": {
+        "Unavailable": {
+          "kind": "ServiceAbsent",
+          "detail": "dmidecode is not installed (SMBIOS tables are root-only. Run dmidecode through the privileged helper (`pkexec hypsicare-helper dmi-read`) after the user approves it in the GUI, or supply its output with `InventoryOptions::dmidecode_output`)"
+        }
+      },
+      "modules": {
+        "Unavailable": {
+          "kind": "ServiceAbsent",
+          "detail": "dmidecode is not installed (SMBIOS tables are root-only. Run dmidecode through the privileged helper (`pkexec hypsicare-helper dmi-read`) after the user approves it in the GUI, or supply its output with `InventoryOptions::dmidecode_output`)"
+        }
+      },
+      "edac": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "no EDAC memory controller driver loaded"
+        }
+      },
+      "spd": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "ee1004 (DDR4 SPD) driver not loaded; module timings are not exposed"
+        }
+      }
+    },
+    "gpus": {
+      "Value": [
+        {
+          "pci_address": "0000:00:02.0",
+          "vendor_id": {
+            "Value": "1234"
+          },
+          "device_id": {
+            "Value": "1111"
+          },
+          "vendor_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "device_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "model": {
+            "Unavailable": {
+              "kind": "Unsupported",
+              "detail": "driver does not expose a marketing model name"
+            }
+          },
+          "vram_total_bytes": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/mem_info_vram_total"
+            }
+          },
+          "vbios_version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/vbios_version"
+            }
+          },
+          "drm_card": {
+            "Value": "card0"
+          },
+          "boot_vga": {
+            "Value": true
+          },
+          "driver": {
+            "kernel_driver": {
+              "Value": "bochs"
+            },
+            "module_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "/sys/module/bochs/version"
+              }
+            },
+            "module_srcversion": {
+              "Value": "3333333333333333333333"
+            },
+            "in_tree": {
+              "Value": true
+            },
+            "module_taint": {
+              "Value": ""
+            },
+            "nvidia_flavor": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "not an NVIDIA proprietary/open kernel module"
+              }
+            },
+            "nvidia_driver_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "NVIDIA kernel module is not bound to this GPU"
+              }
+            },
+            "nvml_driver_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "not an NVIDIA GPU"
+              }
+            },
+            "mesa_version": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "vulkaninfo is not installed (vulkan-tools)"
+              }
+            },
+            "vulkan": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "vulkaninfo is not installed (vulkan-tools)"
+              }
+            },
+            "opengl_renderer": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "needs a GL context (display connection); the inventory never connects to a display"
+              }
+            },
+            "firmware_files": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "loaded firmware is visible only in debugfs or the kernel log (collected by the events layer)"
+              }
+            },
+            "cmdline_params": {
+              "Value": []
+            },
+            "package": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module is built into the kernel (no module file)"
+              }
+            },
+            "update_available": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module is built into the kernel (no module file)"
+              }
+            },
+            "package_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module is built into the kernel (no module file)"
+              }
+            },
+            "candidate_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module is built into the kernel (no module file)"
+              }
+            },
+            "update_note": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module is built into the kernel (no module file)"
+              }
+            },
+            "last_module_load": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "journalctl"
+              }
+            },
+            "last_reset": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "journalctl"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pci_devices": {
+      "Value": [
+        {
+          "address": "0000:00:01.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "7000"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:01.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:01.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 393472
+          },
+          "class_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "vendor_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "device_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no driver bound"
+            }
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        },
+        {
+          "address": "0000:00:02.0",
+          "vendor_id": {
+            "Value": "1234"
+          },
+          "device_id": {
+            "Value": "1111"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "02"
+          },
+          "class_code": {
+            "Value": 196608
+          },
+          "class_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "vendor_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "device_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "bochs"
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        },
+        {
+          "address": "0000:00:03.0",
+          "vendor_id": {
+            "Value": "1af4"
+          },
+          "device_id": {
+            "Value": "1000"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:03.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:03.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 131072
+          },
+          "class_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "vendor_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "device_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "virtio-pci"
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        },
+        {
+          "address": "0000:00:05.0",
+          "vendor_id": {
+            "Value": "1af4"
+          },
+          "device_id": {
+            "Value": "1001"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:05.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:05.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 65536
+          },
+          "class_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "vendor_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "device_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "pci.ids not installed (hwdata or pciutils); showing numeric ids"
+            }
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "virtio-pci"
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        }
+      ]
+    },
+    "board": {
+      "system_vendor": {
+        "Value": "QEMU"
+      },
+      "product_name": {
+        "Value": "Standard PC (i440FX + PIIX, 1996)"
+      },
+      "product_family": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_family"
+        }
+      },
+      "product_version": {
+        "Value": "pc-i440fx-9.2"
+      },
+      "product_sku": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_sku"
+        }
+      },
+      "product_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_serial"
+        }
+      },
+      "product_uuid": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_uuid"
+        }
+      },
+      "board_vendor": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_vendor is empty"
+        }
+      },
+      "board_name": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_name"
+        }
+      },
+      "board_version": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_version"
+        }
+      },
+      "board_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_serial"
+        }
+      },
+      "chassis_type": {
+        "Value": "Other"
+      },
+      "chassis_vendor": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/chassis_vendor"
+        }
+      },
+      "chassis_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/chassis_serial"
+        }
+      }
+    },
+    "bios": {
+      "vendor": {
+        "Value": "SeaBIOS"
+      },
+      "version": {
+        "Value": "1.16.3-debian"
+      },
+      "date": {
+        "Value": "04/01/2014"
+      },
+      "release": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/bios_release"
+        }
+      },
+      "firmware_mode": {
+        "Value": "LegacyBios"
+      },
+      "secure_boot": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "legacy BIOS boot: no Secure Boot"
+        }
+      },
+      "setup_mode": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "legacy BIOS boot: no Secure Boot"
+        }
+      }
+    },
+    "firmware": {
+      "Unavailable": {
+        "kind": "ServiceAbsent",
+        "detail": "fwupd daemon is not running; the inventory will not start it (it would be D-Bus activated)"
+      }
+    },
+    "drives": {
+      "Value": [
+        {
+          "name": "vda",
+          "model": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no model attribute"
+            }
+          },
+          "vendor": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no vendor attribute"
+            }
+          },
+          "serial": {
+            "Value": "vdisk0001"
+          },
+          "firmware_rev": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no rev attribute"
+            }
+          },
+          "wwid": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no wwid attribute"
+            }
+          },
+          "size_bytes": {
+            "Value": 10737418240
+          },
+          "rotational": {
+            "Value": true
+          },
+          "transport": {
+            "Value": "Virtio"
+          },
+          "logical_block_size": {
+            "Value": 512
+          },
+          "physical_block_size": {
+            "Value": 512
+          },
+          "removable": {
+            "Value": false
+          }
+        }
+      ]
+    },
+    "network": {
+      "Value": [
+        {
+          "name": "eth0",
+          "kind": {
+            "Value": "Ethernet"
+          },
+          "mac": {
+            "Value": "52:54:00:12:34:56"
+          },
+          "driver": {
+            "Value": "virtio-pci"
+          },
+          "bus": {
+            "Value": "pci"
+          },
+          "bus_address": {
+            "Value": "0000:00:03.0"
+          },
+          "current_speed_mbps": {
+            "Unavailable": {
+              "kind": "Unsupported",
+              "detail": "link down or speed not reported"
+            }
+          },
+          "supported_speeds_mbps": {
+            "Unavailable": {
+              "kind": "Unsupported",
+              "detail": "ethtool lists no supported link modes for this adapter"
+            }
+          },
+          "driver_version": {
+            "Unavailable": {
+              "kind": "Error",
+              "detail": "ethtool failed (exit 71): Cannot get driver information: Operation not supported"
+            }
+          },
+          "firmware_version": {
+            "Unavailable": {
+              "kind": "Error",
+              "detail": "ethtool failed (exit 71): Cannot get driver information: Operation not supported"
+            }
+          }
+        }
+      ]
+    },
+    "usb": {
+      "Unavailable": {
+        "kind": "NotPresent",
+        "detail": "/sys/bus/usb/devices"
+      }
+    },
+    "kernel": {
+      "release": {
+        "Value": "6.12.20-0-virt"
+      },
+      "version": {
+        "Value": "#1-Alpine SMP PREEMPT_DYNAMIC 2025-03-20"
+      },
+      "cmdline": {
+        "Value": "root=/dev/vda1 rw console=ttyS0"
+      },
+      "taint_mask": {
+        "Value": 4096
+      },
+      "taint_flags": {
+        "Value": [
+          {
+            "bit": 12,
+            "letter": "O",
+            "description": "externally-built (out-of-tree) module was loaded"
+          }
+        ]
+      },
+      "lockdown": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "kernel built without the lockdown LSM"
+        }
+      }
+    },
+    "os": {
+      "distro": {
+        "id": {
+          "Value": "alpine"
+        },
+        "id_like": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "ID_LIKE not set in os-release"
+          }
+        },
+        "name": {
+          "Value": "Alpine Linux"
+        },
+        "pretty_name": {
+          "Value": "Alpine Linux v3.21"
+        },
+        "version": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "VERSION not set in os-release"
+          }
+        },
+        "version_id": {
+          "Value": "3.21.3"
+        },
+        "variant_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "VARIANT_ID not set in os-release"
+          }
+        },
+        "build_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "BUILD_ID not set in os-release"
+          }
+        }
+      },
+      "display": {
+        "server": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "no XDG_SESSION_TYPE, WAYLAND_DISPLAY or DISPLAY in the environment (headless, service or ssh context)"
+          }
+        },
+        "desktop": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "XDG_CURRENT_DESKTOP not set"
+          }
+        }
+      },
+      "init": {
+        "Value": "OpenRc"
+      }
+    },
+    "modules": {
+      "Value": [
+        {
+          "name": "bochs",
+          "size_bytes": {
+            "Value": 24576
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/bochs/version"
+            }
+          },
+          "srcversion": {
+            "Value": "3333333333333333333333"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "virtio_blk",
+          "size_bytes": {
+            "Value": 28672
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/virtio_blk/version"
+            }
+          },
+          "srcversion": {
+            "Value": "2222222222222222222222"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "virtio_net",
+          "size_bytes": {
+            "Value": 65536
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/virtio_net/version"
+            }
+          },
+          "srcversion": {
+            "Value": "1111111111111111111111"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        }
+      ]
+    }
+  }
+}

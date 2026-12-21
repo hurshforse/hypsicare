@@ -1,0 +1,97 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-app/src/services/mod.rs",
+   "title": "Live sampler is cancelled right after it starts (job token outlives nothing)",
+   "detail": "Services::new starts the sampler inside a job: `s.start_job.start(&jobs, \"start-sampler\", move |cancel| src.start_sampler(interval, cancel))` (line ~176). LiveSource::start_sampler passes that token to hypsicare_collect::Sampler::start, which keeps `cancel.child()` (collect/src/sampler.rs:183) for the collector threads. When Services::pump calls `start_job.poll()`, Async::poll sets `self.job = None`, and `impl Drop for Job` calls `self.cancel.cancel()`, which cancels the child token and stops every collector thread. Verified with temporary probes. (P1) A job that returns its own token gets that token back already cancelled after poll (`is_cancelled() == true`). (P1b) A DataSource that wires a real `Sampler` exactly like LiveSource, at 250 ms for 3 s, produced 1 collector cycle and 1 batch. sampler_state stayed `Running`, no toast appeared, and `histories.latest` stayed `Value(42.0)`. No existing test can catch this because DemoSource::start_sampler ignores `_cancel`. As a result, live mode (the default, non-demo) samples once and then freezes.",
+   "suggested_fix": "Give the sampler a token owned by Services (for example `self.sampler_cancel = CancelToken::new()`, and pass a clone into the job), cancelled in Services::shutdown. Do not use the job's token. Make DemoSource honour cancellation, or add a test with a cancellation-respecting fake source, so this regression is caught."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/services/history.rs",
+   "title": "No staleness: the last sample is shown as a current measurement indefinitely",
+   "detail": "Histories::latest / Series::latest return the newest raw sample whatever its age, and the Overview cards, secondaries and welcome capability list display it as the live value. Nothing compares the sample time with now_ms (Histories::last_ts_ms exists but is unused by the UI). If a collector stalls or is detached, or the sampler dies (see the blocker; P1b showed `latest = Value(42.0)` long after sampling stopped), the UI keeps showing a plausible number with no 'waiting', 'gap' or stale state. This violates principle 2 (\"A number on screen is a measured number\") and ARCHITECTURE rule 2. The graphs also do not mark the stretch between the last sample and 'now' as a gap.",
+   "suggested_fix": "In latest() (or a latest_at(now, max_age) used by views), return NotSampled/Gap when the newest sample is older than about 3 intervals. Draw a trailing gap band in TimeGraph up to x_range.1. Show a sampler-stalled banner when no batch has arrived for N intervals."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/views_mod_rs_all_views",
+   "title": "View contract broken: all_views() constructs stubs as unit-struct literals, so a view cannot add fields without editing mod.rs",
+   "detail": "src/views/mod.rs all_views() does `Box::new(ProcessesView)`, `Box::new(BoardView)` and so on: unit-struct value expressions. The contract says to \"Replace the body of your file; keep the struct name and id(), as all_views constructs it with Default\" and \"Own file only... do not edit mod.rs\". The worked example in the same doc comment defines `pub struct BoardView { sensors: Async<...> }`. As soon as any of the 18 later engineers gives their view a field, which every real view needs for Async state, `Box::new(BoardView)` stops compiling (E0423, expected value, found struct). They are then forced to edit mod.rs, the very collision the shell was meant to prevent. Only Overview uses `OverviewView::default()`.",
+   "suggested_fix": "Use `Box::<ProcessesView>::default()` (or `Box::new(ProcessesView::default())`) for every view in all_views()."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/services/history.rs",
+   "title": "Ranges beyond the raw ring render as all-gap hatching; range menu falsely claims to read the recording",
+   "detail": "Once the raw ring wraps (3072 samples, about 51 min at 1 s, about 13 min at 0.25 s), Histories::window returns one-minute bucket points 60 s apart. The Overview passes `gap_ms = max(3*interval, 2500)` (3000 ms at 1 s) to the sparkline and the detail graph, so every pair of bucket points is split by a NoData gap. Probe (P3): 7200 samples at 1 s gave 121 points, 121 runs, 120 gaps, longest run 1. The 1 h, 6 h and 24 h presets therefore draw as isolated dots inside hatched 'gap' bands, and the hover readout says 'gap' where data exists. That presents measured data as missing. The range menu text \"Ranges longer than the live history read from the recording.\" (overview.rs controls) is false: nothing reads the store.",
+   "suggested_fix": "Return a gap threshold with the window (for example `max(gap_ms, 1.5*COARSE_MS)` when the coarse branch is used), or have window() return its effective resolution. Remove or correct the 'read from the recording' text until a store-backed query exists."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/state.rs",
+   "title": "An unparseable config.toml is silently overwritten with defaults on start, losing other components' sections",
+   "detail": "Settings::load returns defaults plus a warning for any parse error, including a single unknown enum value such as `theme = \"high-contrast\"` written by a newer version. Its doc says \"the broken file is left in place\". But on the first frame app.rs switch_to sets `settings.last_view = Some(Overview)` and `settings_dirty = true`, and save_settings_if_needed then writes the defaults over the file. Probe (P8), non-synthetic source: the original file had `theme = \"high-contrast\"`, `welcome_dismissed = true` and a `[recorder]` section (interval_ms, disk_cap_mb). After simply starting the app it contained only the app defaults: the [recorder] section was gone and welcome_dismissed was reset to false. This defeats the 'unknown keys preserved' guarantee and destroys the recorder's configuration (ARCHITECTURE puts all config in config.toml). Saves also always rewrite from a startup snapshot, so keys another process wrote while the app runs are lost too.",
+   "suggested_fix": "After a load warning, never save (or save only after explicit user action, backing up the bad file first). Parse unknown enum values leniently (serde(other)/default per field). When saving, merge into the current file contents rather than overwriting from the startup snapshot."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/headless.rs",
+   "title": "--screenshot (non-demo) panics on any untrusted text the bundled fonts cannot draw",
+   "detail": "headless::harness builds an egui_kittest Harness, whose builder defaults to MissingGlyphPolicy::Panic (egui_kittest-0.38.1/src/builder.rs:50), and never overrides it. sanitize_inline strips only control and bidi characters, and tests/glyphs.rs scans only source literals. Any process name, GPU name, interface name, event message or recorder reason with, say, CJK or emoji characters therefore panics the render. Any local user controls process names. Probe (P4): a DataSource whose top process is named \"\\u{8fdb}\\u{7a0b}-worker\" made `harness(...)` plus `settle` panic at epaint-0.38.1/src/text/fonts.rs:806. This affects the shipped `hypsicare --screenshot` without --demo. The windowed path uses eframe's default Tofu policy and is not affected.",
+   "suggested_fix": "Call `.with_missing_glyph_policy(MissingGlyphPolicy::Tofu)` (or ctx.set_missing_glyph_policy) in headless::harness for the CLI path, and keep Panic only in tests that use demo data."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/app.rs",
+   "title": "--theme override is persisted although documented as 'Not persisted'",
+   "detail": "HypsicareApp::new sets `state.settings.theme = t` for init.theme. On the first frame switch_to marks the settings dirty (last_view), and the save job writes them. Probe (P7), non-synthetic source, existing config with theme dark, run with theme Light: config.toml afterwards contained `theme = \"light\"`. By the same path, which render_view takes via app.shutdown(), a non-demo `--screenshot ... --theme light` would rewrite the user's real config.toml (reasoned, not separately run).",
+   "suggested_fix": "Keep the override in AppState.theme only. Do not write it into settings.theme. Do not save settings from the screenshot path."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/services/mod.rs",
+   "title": "Recorder 'refresh' after a command is a no-op; pill stays stale and Ctrl+R repeats the same command",
+   "detail": "After a recorder command finishes, pump spawns `let _ = self.jobs.spawn(\"recorder-refresh\", move |_| { let _ = link.status(); Ok(()) })`. The status is discarded and never written to RecorderClient's cache. The Job is also dropped immediately, and Job::drop cancels it, so it may never run at all. Without the poller thread (demo mode, tests) the pill never updates, and toggle_recording decides from the stale cache. Probe (P5): FakeRecorder NotRecording, Ctrl+R twice gave calls == [\"start\",\"start\"]. The fake was Recording, yet the pill still read 'Not recording'. With the poller the window is at most 1 s. Live mode currently uses UnreachableRecorder, so there is no live impact yet.",
+   "suggested_fix": "Have the refresh job call RecorderClient's refresh (share the `cached` Arc) and keep the Job handle until it completes, or have poll_once run inside the command job after the command."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/main.rs",
+   "title": "Non-UTF-8 argv panics (exit 101) despite the 'never panic on hostile input' CLI claim",
+   "detail": "main uses `std::env::args()`, which panics on a non-Unicode argument before Cli::parse sees it. Reproduced: `hypsicare --home $'/tmp/\\xff' --version` printed a panic \"called `Result::unwrap()` on an `Err` value\" and exited 101. --home is a path and may legitimately be non-UTF-8.",
+   "suggested_fix": "Use std::env::args_os(), keep paths as OsString/PathBuf, and turn other non-UTF-8 values into a CliError."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/frame.rs",
+   "title": "Recorder pill, banner and range wording deviate from binding UI_DESIGN \u00a74, and the tests lock the deviation in",
+   "detail": "UI_DESIGN \u00a74 specifies `\u25cb Not recording [Start recording]` / `\u25cf Recording 01:23:45 \u00b7 12.4 MB \u00b7 saved 3 s ago` / `\u25d0 Recorder unreachable`. Implemented: the unreachable state reads \"Recorder not running\" (it also claims 'The recorder is not running.' when the reason could be a protocol error), recording shows only `Recording \u00b7 1 h 23 min` with no size and no 'saved N s ago', there is no inline [Start recording] button, and the glyph is always Glyph::Dot, although Ring and HalfDot exist. The banner button is 'Open previous run' where the spec says '[Review previous run]'. The top-bar range shows '5 min' where the spec shows 'range: Live \u00b7 5 min' (visible in target/ui-shots/overview-dark.png). tests/shell.rs recorder_pill_wording_follows_the_recorder_status asserts the off-spec text.",
+   "suggested_fix": "Use the design wording and glyphs, or change UI_DESIGN in the same change (ARCHITECTURE requires that code and doc agree)."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/app.rs",
+   "title": "Stability badge disappears when a test finishes with verified errors, and overwrites other writers every frame",
+   "detail": "update_badges computes the Stability badge from running tests only and calls set_badge every frame. When a run finishes with Verdict::VerifiedErrors it leaves `running`, and the red dot is removed at the moment the errors become verified. UI_DESIGN says red dot = verified errors. Because it runs every frame, any badge a sibling view sets for Stability is also clobbered.",
+   "suggested_fix": "Derive the badge from running errors plus unacknowledged finished results with found_anything(), and only touch the badge when that state changes."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/services/history.rs",
+   "title": "Unknown metric reported as 'not present' as soon as any batch arrived",
+   "detail": "Histories::latest returns NotPresent (\"This machine has no thing.\") for any id not yet seen once batches > 0. The live sampler emits one batch per collector thread, so whenever the CPU collector's batch lands before a slow GPU/NVML or hwmon collector's first batch, the GPU and VRAM cards briefly state the hardware does not exist. That claims absence without evidence. It also applies permanently to ids a collector names differently from the Overview's hard-coded ids (e.g. cpu.rapl.package_0.power, gpu.0.mem_util). This is from reasoning, not a probe.",
+   "suggested_fix": "Return NotSampled until every collector has reported at least once (track collectors seen), and only then NotPresent."
+  }
+ ],
+ "spec_gaps": [
+  "The screenshot smoke test renders only the Overview; the assignment required the Overview and one stub view, at 1280x720 in both themes.",
+  "Keyboard-shortcut tests cover Ctrl+1/2, Ctrl+F and Ctrl+R only. No harness test covers Esc (close dialogs) or Ctrl+. (stop all).",
+  "'Every data state renders its exact wording (query by label/text through AccessKit)': only needs permission, unsupported, not present and asleep are asserted through AccessKit. '<tool> not available', waiting, gap and read failed are unit-tested on strings only.",
+  "The navigation test clicks one rail item (Processes) and checks internal state (current_view). It does not check that every item shows that view's title.",
+  "The repaint policy is only a request_repaint_after for idle frames. Job completions and the recorder poller call ctx.request_repaint() unconditionally, so the 30/10/4 Hz figures are not caps. This is acceptable for the stated mechanism, but the policy is not enforced as a cap.",
+  "The live recent-events source is NoEventSource, and the recorder adapter is not wired (both acknowledged by the implementer). Settings and the 18 other views are stubs (by design)."
+ ],
+ "overall": "The demo/headless path works and all 109 tests pass: theme tokens checked against the doc, the data-state and verdict vocabulary, gap geometry, the virtual table, the confirm dialog and software-adapter screenshots. cargo tree shows no duplicate egui/wgpu versions. Live mode, however, is broken. The live sampler is cancelled as soon as the UI polls its start job (Async drops the Job, Job::drop cancels the token, and Sampler::start keeps a child of it). In a probe the sampler ran one cycle in 3 s, the state stayed 'Running', and the last value stayed on screen as if current, because there is no staleness handling. Demo hides this because DemoSource ignores cancellation. Other verified problems:\n- Ranges beyond the raw ring render as all-gap hatching.\n- A config.toml with one unknown value is overwritten with defaults on start, losing the [recorder] section.\n- --screenshot without --demo panics on CJK/emoji text from processes.\n- all_views() uses unit-struct literals, so later engineers must edit mod.rs to add any field to their view, which breaks the 'own file only' contract.\nSmaller issues: --theme is persisted although documented as not persisted, the recorder refresh does nothing, non-UTF-8 argv panics, and the pill and banner wording differs from UI_DESIGN. Not ready until the blocker and the major items are fixed. All probes ran in a temporary test file (crates/hypsicare-app/tests/zz_review_probes.rs), which was deleted afterwards; no repository files were changed."
+}

@@ -1,0 +1,231 @@
+//! The Storage view inside the whole application, demo data, no window. The confirmation dialog is the
+//! shell's own. Interactions that must prove which argv reached the helper live in the view's unit tests,
+//! where the demo helper's log is reachable.
+
+mod common;
+
+use common::{Home, all_texts, demo_init};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use hypsicare_app::headless::{Shell, harness, settle};
+use hypsicare_app::nav::ViewId;
+use hypsicare_app::theme::ThemeKind;
+use std::time::{Duration, Instant};
+
+const FOOTER: &str = "Hypsicare never writes to raw devices, edits partitions, or repairs filesystems.";
+
+fn open_storage_sized(size: (f32, f32), render: bool, theme: Option<ThemeKind>) -> (Harness<'static, Shell>, Home) {
+    let home = Home::new(true);
+    let (mut init, _clock) = demo_init(&home);
+    init.view = Some(ViewId::Storage);
+    init.theme = theme;
+    let mut h = harness(init, size, render);
+    settle(&mut h, Duration::from_secs(10));
+    wait_for(&mut h, "Drive reports: passed");
+    (h, home)
+}
+
+fn open_storage() -> (Harness<'static, Shell>, Home) {
+    open_storage_sized((1280.0, 2800.0), false, None)
+}
+
+fn has(h: &Harness<'static, Shell>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).count() > 0
+}
+
+fn wait_for(h: &mut Harness<'static, Shell>, text: &str) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        h.step();
+        if has(h, text) {
+            h.run_steps(2);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    false
+}
+
+fn click(h: &mut Harness<'static, Shell>, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+#[test]
+fn the_tree_shows_classes_usage_virtual_layers_and_the_fixed_footer() {
+    let (h, _home) = open_storage();
+    for class in ["NVMe", "SATA SSD", "HDD", "USB", "virtual"] {
+        assert!(has(&h, class), "device class {class:?} is not on screen");
+    }
+    for name in ["nvme0n1", "nvme0n1p2", "dm-0", "/boot/efi", "/home", "/data", "/srv/media"] {
+        assert!(has(&h, name), "{name} is not in the tree");
+    }
+    assert!(has(&h, "71 %") && has(&h, "88 %"), "usage bars carry their percentage");
+    assert!(has(&h, "Synthetic demo data"));
+    assert!(has(&h, FOOTER));
+    assert!(has(&h, "Scan note: needs permission"), "a degraded scan says what it could not read");
+}
+
+#[test]
+fn the_first_drive_shows_the_health_panel_with_the_exact_rows() {
+    let (h, _home) = open_storage();
+    for row in [
+        "Overall",
+        "Temperature",
+        "Wear",
+        "Media errors",
+        "Reallocated sectors",
+        "Pending sectors",
+        "Power-on hours",
+        "Unsafe shutdowns",
+    ] {
+        assert!(has(&h, row), "health row {row:?} is missing");
+    }
+    assert!(has(&h, "Drive reports: passed"));
+    assert!(has(&h, "0 errors"), "a measured zero is shown as a measured zero");
+    assert!(has(&h, "4210 h (175 days)"));
+    assert!(has(&h, "Self-test") && has(&h, "Related kernel events") && has(&h, "SMART attributes"));
+}
+
+#[test]
+fn every_unavailable_state_is_spelled_out_and_none_is_a_number() {
+    let (mut h, _home) = open_storage();
+    // NVMe: the ATA-only rows are unsupported, not zero.
+    assert!(has(&h, "unsupported"));
+    for (device, words) in [
+        ("sda", "needs permission"),
+        ("sdc", "asleep"),
+        ("sdd", "unsupported"),
+        ("sde", "read failed"),
+        ("zram0", "not present"),
+    ] {
+        click(&mut h, device);
+        assert!(wait_for(&mut h, words), "{device}: state {words:?} is not on screen");
+        let texts = all_texts(&h);
+        for t in &texts {
+            let t = t.trim();
+            assert!(
+                !matches!(t, "0 errors" | "0 sectors" | "0 h" | "0.0 \u{b0}C"),
+                "{device}: an unavailable reading is drawn as a number: {t:?}"
+            );
+        }
+    }
+    // A mount whose usage cannot be read shows the state in place of the bar.
+    assert!(has(&h, "/mnt/archive"));
+}
+
+#[test]
+fn a_drive_that_reports_problems_is_described_as_evidence_with_events_linked() {
+    // Tall enough that the event list at the bottom of the page is inside the viewport.
+    let (mut h, _home) = open_storage_sized((1280.0, 4000.0), false, None);
+    click(&mut h, "sdb");
+    assert!(wait_for(&mut h, "8 sectors"));
+    assert!(has(&h, "2 sectors"));
+    assert!(has(&h, "Drive reports: passed"), "the drive's own claim is quoted");
+    assert!(has(&h, "evidence worth investigating"));
+    assert!(has(&h, "Problems detected"), "a failed drive self-test is worded as detected problems");
+    assert!(has(&h, "the drive reported: read failure"));
+    assert!(has(&h, "Interrupted"));
+    assert!(!has(&h, "Healthy") && !has(&h, "PASS") && !has(&h, "Errors verified"));
+    assert!(has(&h, "I/O error, dev sdb"), "related kernel events are listed");
+    let link = h.query_all_by_role_and_label(Role::Link, "Open event (evidence link)").next().expect("a link");
+    link.click();
+    h.run_steps(4);
+    assert_eq!(h.state().app.as_ref().expect("app").current_view(), ViewId::Events);
+}
+
+#[test]
+fn the_attribute_table_filters_and_sorts() {
+    let (mut h, _home) = open_storage();
+    click(&mut h, "sdb");
+    assert!(wait_for(&mut h, "Reallocated_Sector_Ct"));
+    assert!(has(&h, "11 of 11 shown"));
+    let input = h.query_all_by_role(Role::TextInput).last().expect("the filter field");
+    input.click();
+    input.type_text("pending");
+    h.run_steps(4);
+    assert!(has(&h, "1 of 11 shown"), "the filter narrows the table");
+    assert!(has(&h, "Current_Pending_Sector"));
+    assert!(!has(&h, "Raw_Read_Error_Rate"));
+    click(&mut h, "Clear");
+    assert!(has(&h, "11 of 11 shown"));
+    click(&mut h, "Attribute");
+    assert!(has(&h, "Attribute (asc)"), "a click on a header sorts by it");
+}
+
+#[test]
+fn the_unlock_flow_shows_the_exact_command_before_anything_runs() {
+    let (mut h, _home) = open_storage();
+    click(&mut h, "sda");
+    assert!(wait_for(&mut h, "Unlock SMART read\u{2026}"));
+    assert!(has(&h, "Command: pkexec /usr/libexec/hypsicare/hypsicare-helper-drive-read smart-read sda"));
+    click(&mut h, "Unlock SMART read\u{2026}");
+    assert!(
+        has(&h, "pkexec /usr/libexec/hypsicare/hypsicare-helper-drive-read smart-read sda"),
+        "the dialog shows the command"
+    );
+    assert!(has(&h, "A system password prompt (pkexec) will follow."));
+    click(&mut h, "Cancel");
+    assert!(has(&h, "needs permission"), "cancelling leaves the drive locked");
+    click(&mut h, "Unlock SMART read\u{2026}");
+    click(&mut h, "Unlock SMART read");
+    assert!(wait_for(&mut h, "life remaining"), "the unlocked health is shown");
+    assert!(has(&h, "Wear_Leveling_Count"));
+}
+
+#[test]
+fn self_tests_go_through_the_dialog_and_progress_is_shown() {
+    let (mut h, _home) = open_storage();
+    let abort = h.get_by_label("Abort");
+    assert!(abort.accesskit_node().is_disabled(), "there is nothing to abort while no test runs");
+    click(&mut h, "Extended");
+    assert!(has(&h, "pkexec /usr/libexec/hypsicare/hypsicare-helper-drive-selftest smart-selftest nvme0n1 extended"));
+    assert!(has(&h, "about 40 min"), "the dialog says how long the drive says it takes");
+    click(&mut h, "Start extended self-test");
+    assert!(wait_for(&mut h, "extended self-test running"));
+    assert!(!h.get_by_label("Abort").accesskit_node().is_disabled(), "abort is available while a test runs");
+    click(&mut h, "Abort");
+    assert!(has(&h, "pkexec /usr/libexec/hypsicare/hypsicare-helper-drive-selftest smart-selftest nvme0n1 abort"));
+    click(&mut h, "Abort self-test");
+    assert!(wait_for(&mut h, "Interrupted"), "the aborted test is in the history");
+}
+
+#[test]
+fn a_virtual_device_names_the_drives_behind_it_and_links_to_them() {
+    let (mut h, _home) = open_storage();
+    click(&mut h, "dm-0");
+    assert!(wait_for(&mut h, "Backed by"));
+    assert!(has(&h, "a virtual device has no SMART data") || has(&h, "not present"));
+    assert!(!has(&h, "Drive reports"));
+    let link = h.query_all_by_role_and_label(Role::Link, "nvme0n1").next().expect("a link to the backing drive");
+    link.click();
+    h.run_steps(4);
+    assert!(wait_for(&mut h, "Drive reports: passed"));
+}
+
+/// Writes screenshots of selected drives when `HYPSICARE_SHOT_DIR` names a directory; does nothing otherwise.
+#[test]
+fn screenshots_when_asked() {
+    let Some(dir) = std::env::var_os("HYPSICARE_SHOT_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for (theme, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for (device, size) in [("sdb", (1280.0, 2400.0)), ("sda", (1280.0, 1500.0)), ("dm-0", (1280.0, 900.0))] {
+            let (mut h, _home) = open_storage_sized(size, true, Some(theme));
+            click(&mut h, device);
+            wait_for(&mut h, if device == "dm-0" { "Backed by" } else { "Health" });
+            h.run_steps(3);
+            let img = h.render().expect("render");
+            img.save(dir.join(format!("storage-{device}-{name}.png"))).expect("save");
+        }
+        // A self-test in progress.
+        let (mut h, _home) = open_storage_sized((1280.0, 2600.0), true, Some(theme));
+        click(&mut h, "Short");
+        click(&mut h, "Start short self-test");
+        wait_for(&mut h, "self-test running");
+        h.run_steps(2);
+        let img = h.render().expect("render");
+        img.save(dir.join(format!("storage-running-{name}.png"))).expect("save");
+    }
+}

@@ -1,0 +1,85 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "pre_release": false,
+    "svn_revision": "5530",
+    "platform_info": "x86_64-linux-6.12.0",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "--json",
+      "-c",
+      "-l",
+      "selftest",
+      "-n",
+      "standby",
+      "/dev/sda"
+    ],
+    "exit_status": 0
+  },
+  "local_time": {
+    "time_t": 1797700000,
+    "asctime": "Fri Dec 18 12:26:40 2026 UTC"
+  },
+  "device": {
+    "name": "/dev/sda",
+    "info_name": "/dev/sda [SAT]",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "ata_smart_data": {
+    "self_test": {
+      "status": {
+        "value": 249,
+        "string": "in progress, 90% remaining",
+        "remaining_percent": 90
+      },
+      "polling_minutes": {
+        "short": 2,
+        "extended": 30
+      }
+    }
+  },
+  "ata_smart_self_test_log": {
+    "standard": {
+      "revision": 1,
+      "table": [
+        {
+          "type": {
+            "value": 2,
+            "string": "Extended offline"
+          },
+          "status": {
+            "value": 249,
+            "string": "Self-test routine in progress",
+            "passed": true,
+            "remaining_percent": 90
+          },
+          "lifetime_hours": 21934
+        },
+        {
+          "type": {
+            "value": 1,
+            "string": "Short offline"
+          },
+          "status": {
+            "value": 0,
+            "string": "Completed without error",
+            "passed": true
+          },
+          "lifetime_hours": 21900
+        }
+      ],
+      "count": 2,
+      "error_count_total": 0,
+      "error_count_outdated": 0
+    }
+  }
+}

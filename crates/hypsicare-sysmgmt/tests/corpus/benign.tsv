@@ -1,0 +1,97 @@
+# process<TAB>message : benign lookalikes; none of these may classify as anything.
+kernel	oom_score_adj: userspace adjusted score of pid 123 to 200
+earlyoom	mem avail: 21004 of 31900 MiB (65.84%), swap free: 7950 of 8191 MiB (97.06%)
+systemd	Started systemd-oomd.service - Userspace Out-Of-Memory (OOM) Killer.
+systemd	Starting systemd-oomd.service - Userspace Out-Of-Memory (OOM) Killer...
+kernel	nvidia-modeset: Loading NVIDIA Kernel Mode Setting Driver for UNIX platforms  565.57.01  Tue Sep 10 12:00:00 UTC 2024
+kernel	NVRM: loading NVIDIA UNIX x86_64 Kernel Module  565.57.01  Tue Sep 10 12:00:00 UTC 2024
+kernel	amdgpu 0000:0c:00.0: amdgpu: SMU is initialized successfully!
+kernel	[drm] Initialized amdgpu 3.57.0 for 0000:0c:00.0 on minor 1
+kernel	amdgpu 0000:0c:00.0: amdgpu: ring gfx_0.0.0 uses VM inv eng 0 on hub 0
+kernel	i915 0000:00:02.0: [drm] Finished loading DMC firmware i915/tgl_dmc_ver2_12.bin (v2.12)
+kernel	[drm] Initialized i915 1.6.0 20201103 for 0000:00:02.0 on minor 0
+kernel	nvme nvme0: pci function 0000:01:00.0
+kernel	nvme nvme0: 16/0/0 default/read/poll queues
+kernel	nvme0n1: p1 p2 p3
+kernel	ata3: SATA link up 6.0 Gbps (SStatus 133 SControl 300)
+kernel	ata6: SATA link down (SStatus 0 SControl 300)
+kernel	ata3.00: ATA-11: Samsung SSD 860 EVO 500GB, RVT04B6Q, max UDMA/133
+kernel	ata3.00: configured for UDMA/133
+kernel	sd 2:0:0:0: [sda] Attached SCSI disk
+kernel	sd 2:0:0:0: [sda] Write cache: enabled, read cache: enabled, doesn't support DPO or FUA
+kernel	EXT4-fs (sda2): mounted filesystem 6a1b2c3d-1111-2222-3333-444455556666 r/w with ordered data mode. Quota mode: none.
+kernel	EXT4-fs (nvme0n1p2): re-mounted 6a1b2c3d-1111-2222-3333-444455556666 r/w. Quota mode: none.
+kernel	XFS (sda1): Mounting V5 Filesystem
+kernel	XFS (sda1): Ending clean mount
+kernel	BTRFS info (device nvme0n1p2): using crc32c (crc32c-intel) checksum algorithm
+kernel	BTRFS info (device nvme0n1p2): enabling ssd optimizations
+kernel	CPU: Thermal monitoring handled by SMI
+kernel	thermal_sys: Registered thermal governor 'step_wise'
+kernel	CPU3: Core temperature/speed normal
+kernel	thermal thermal_zone2: failed to read out thermal zone (-61)
+kernel	intel_pstate: Intel P-state driver initializing
+kernel	mce: Using 23 MCE banks
+kernel	mce: [Firmware Bug]: Your BIOS has no MCE banks reporting
+mcelog	failed to prefill DIMM database from DMI data
+kernel	pcieport 0000:00:01.1: AER: enabled with IRQ 26
+kernel	pcieport 0000:00:1c.0: PME: Signaling with IRQ 123
+kernel	acpi PNP0A08:00: _OSC: OS now controls [PCIeHotplug SHPCHotplug PME AER PCIeCapability LTR DPC]
+kernel	pci 0000:00:00.0: [1022:1480] type 00 class 0x060000
+kernel	EDAC MC: Ver: 3.0.0
+kernel	EDAC amd64: F19h detected (node 0).
+kernel	EDAC MC0: Giving out device to module amd64_edac controller F19h: DEV 0000:00:18.3 (INTERRUPT)
+kernel	watchdog: Hard watchdog permanently disabled
+kernel	NMI watchdog: Enabled. Permanently consumes one hw-PMU counter.
+systemd	Using hardware watchdog 'iTCO_wdt', version 0, device /dev/watchdog0
+systemd	Watching system buses.
+kernel	rcu: Hierarchical SRCU implementation.
+kernel	rcu: Preemptible hierarchical RCU implementation.
+kernel	rcu: RCU restricting CPUs from NR_CPUS=8192 to nr_cpu_ids=16.
+kernel	Kernel command line: BOOT_IMAGE=(hd0,gpt2)/vmlinuz-6.8.0 root=UUID=1234 ro quiet panic=10
+kernel	Linux version 6.8.0-48-generic (buildd@lcy02-amd64-045) (x86_64-linux-gnu-gcc-13) #48-Ubuntu SMP PREEMPT_DYNAMIC
+sysctl	kernel.panic = 10
+kdump	kdump: kexec: loaded kdump kernel
+systemd	Starting kdump.service - Crash recovery kernel arming...
+apt	WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+gnome-shell	WARNING: Bluetooth adapter not found, falling back to defaults
+nautilus	Segmentation fault tests passed (0 failures)
+systemd	Started systemd-coredump.socket - Process Core Dump Socket.
+systemd	Created slice system-systemd\x2dcoredump.slice - Slice /system/systemd-coredump.
+systemd-coredump	Collecting coredump of foo is disabled by configuration
+systemd	Started foo.service - Foo Daemon.
+systemd	Starting foo.service - Foo Daemon...
+systemd	Reached target multi-user.target - Multi-User System.
+systemd	foo.service: Deactivated successfully.
+systemd	foo.service: Consumed 1.234s CPU time.
+systemd	Stopped foo.service - Foo Daemon.
+systemd	Failed unit count: 0
+gnome-shell	Failed to start session: user cancelled
+firefox	Failed to start the update service, retrying
+kernel	IPv6: ADDRCONF(NETDEV_UP): enp3s0: link is not ready
+kernel	br-3f2a1b: port 2(veth12ab34c) entered forwarding state
+kernel	docker0: port 1(veth0a1b2c3) entered disabled state
+kernel	device veth12ab34c entered promiscuous mode
+kernel	r8169 0000:03:00.0 enp3s0: renamed from eth0
+kernel	iwlwifi 0000:03:00.0: loaded firmware version 89.fcb6c2d4.0 ty-a0-gf-a0-89.ucode op_mode iwlmvm
+kernel	iwlwifi 0000:03:00.0: Detected Intel(R) Wi-Fi 6E AX211 160MHz, REV=0x370
+kernel	wlp3s0: authenticate with aa:bb:cc:dd:ee:ff
+kernel	wlp3s0: associated
+kernel	usb 1-2: new high-speed USB device number 5 using xhci_hcd
+kernel	usb 1-2: New USB device found, idVendor=046d, idProduct=c52b, bcdDevice=12.11
+kernel	xhci_hcd 0000:03:00.0: xHCI Host Controller
+kernel	xhci_hcd 0000:03:00.0: new USB bus registered, assigned bus number 1
+kernel	Bluetooth: hci0: Bluetooth: Firmware revision 0.4 build 2 week 3 2024
+kernel	snd_hda_intel 0000:00:1f.3: enabling device (0000 -> 0002)
+kernel	snd_hda_codec_realtek hdaudioC0D0: autoconfig for ALC1220: line_outs=3
+systemd-modules-load	Inserted module 'vhost_net'
+systemd-modules-load	Inserted module 'nvidia'
+modprobe	modprobe: module nvidia_drm is already loaded
+kernel	Loaded X.509 cert 'Fedora kernel signing key: 1234567890abcdef'
+kernel	Secure boot enabled
+kernel	Lockdown: modprobe: unsigned module loading is allowed by policy
+rsyslogd	[origin software="rsyslogd" swVersion="8.2310.0" x-pid="812" x-info="https://www.rsyslog.com"] start
+NetworkManager	<info>  [1700000000.1234] device (enp3s0): state change: activated -> deactivating (reason 'user-requested', managed-type: 'full')
+kernel	NVRM: GPU at PCI:0000:01:00: GPU-6a1b2c3d-1111-2222-3333-444455556666
+kernel	sd 2:0:0:0: [sda] Sense Key : No Sense [current]
+kernel	nvme nvme0: 8/0/0 default/read/poll queues
+kernel	block sda: the timeout error recovery policy is set to default

@@ -1,0 +1,953 @@
+BUILD|toolchain|rustc 1.98.1 (48a229cea 2026-09-01)|Fedora Linux 45 (Container Image)|glibc ldd (GNU libc) 2.44
+Executing(mkbuilddir): /bin/sh -e /var/tmp/rpm-tmp.BDn69M
+Creating(rpmbuild.env): /root/rpmbuild/BUILD/hypsicare-0.1.0-build/rpmbuild.env
+  RPM_SOURCE_DIR="/root/rpmbuild/SOURCES"
+  RPM_BUILD_DIR="/root/rpmbuild/BUILD/hypsicare-0.1.0-build"
+  RPM_OPT_FLAGS="-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wno-complain-wrong-lang -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer"
+  RPM_LD_FLAGS="-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  "
+  RPM_ARCH="x86_64"
+  RPM_OS="linux"
+  RPM_BUILD_NCPUS="32"
+  RPM_SPECPARTS_DIR="/root/rpmbuild/BUILD/hypsicare-0.1.0-build/SPECPARTS"
+  export RPM_SOURCE_DIR RPM_BUILD_DIR RPM_OPT_FLAGS RPM_ARCH RPM_OS RPM_BUILD_NCPUS RPM_SPECPARTS_DIR RPM_LD_FLAGS
+  RPM_DOC_DIR="/usr/share/doc"
+  export RPM_DOC_DIR
+  RPM_PACKAGE_NAME="hypsicare"
+  RPM_PACKAGE_VERSION="0.1.0"
+  RPM_PACKAGE_RELEASE="1.fc45"
+  export RPM_PACKAGE_NAME RPM_PACKAGE_VERSION RPM_PACKAGE_RELEASE
+  LANG=C.UTF-8
+  export LANG
+  unset CDPATH DISPLAY ||:
+  unset DEBUGINFOD_URLS ||:
+  unset RPM_CONFIG_DIR ||:
+  RPM_BUILD_ROOT="/root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT"
+  export RPM_BUILD_ROOT
+  
+  PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
+  export PKG_CONFIG_PATH
+  CONFIG_SITE=${CONFIG_SITE:-NONE}
+  export CONFIG_SITE
+Executing(%prep): /bin/sh -e /var/tmp/rpm-tmp.4FaMwn
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ rm -rf hypsicare-0.1.0
++ /usr/bin/rpmuncompress -x /root/rpmbuild/SOURCES/hypsicare-0.1.0.tar.zst
++ STATUS=0
++ '[' 0 -ne 0 ']'
++ cd hypsicare-0.1.0
++ /usr/bin/chmod -Rf a+rX,u+w,g-w,o-w .
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Executing(%build): /bin/sh -e /var/tmp/rpm-tmp.kL3K8d
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.0
++ sh packaging/build-release.sh /root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling bitflags v2.13.2
+   Compiling libc v0.2.192
+   Compiling serde v1.0.230
+   Compiling rustix v1.1.6
+   Compiling serde_core v1.0.230
+   Compiling linux-raw-sys v0.12.1
+   Compiling smallvec v1.16.7
+   Compiling pin-project-lite v0.2.19
+   Compiling once_cell v1.21.4
+   Compiling autocfg v1.5.2
+   Compiling thiserror v2.0.21
+   Compiling crossbeam-utils v0.8.23
+   Compiling log v0.4.35
+   Compiling foldhash v0.2.0
+   Compiling parking_lot_core v0.9.12
+   Compiling tracing-core v0.1.37
+   Compiling scopeguard v1.2.0
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling pkg-config v0.3.34
+   Compiling libm v0.2.16
+   Compiling winnow v1.0.5
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.17.2
+   Compiling cfg_aliases v0.2.2
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling libloading v0.8.9
+   Compiling lock_api v0.4.14
+   Compiling memchr v2.8.4
+   Compiling fastrand v2.5.0
+   Compiling parking v2.2.1
+   Compiling slab v0.4.12
+   Compiling cc v1.15.0
+   Compiling zerocopy v0.8.66
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.157
+   Compiling arrayvec v0.7.9
+   Compiling futures-core v0.3.34
+   Compiling getrandom v0.4.4
+   Compiling itoa v1.0.19
+   Compiling dlib v0.5.3
+   Compiling time-core v0.1.9
+   Compiling regex-syntax v0.8.12
+   Compiling static_assertions v1.1.0
+   Compiling num-conv v0.2.2
+   Compiling num-traits v0.2.19
+   Compiling futures-io v0.3.34
+   Compiling deranged v0.5.9
+   Compiling powerfmt v0.2.1
+   Compiling event-listener v5.4.2
+   Compiling scoped-tls v1.0.1
+   Compiling siphasher v1.0.5
+   Compiling downcast-rs v1.2.1
+   Compiling endi v1.1.1
+   Compiling futures-lite v2.7.0
+   Compiling time-macros v0.2.32
+   Compiling wayland-client v0.31.15
+   Compiling async-io v2.7.0
+   Compiling simd-adler32 v0.3.10
+   Compiling raw-window-handle v0.6.2
+   Compiling semver v1.0.28
+   Compiling event-listener-strategy v0.5.4
+   Compiling wayland-sys v0.31.11
+   Compiling version_check v0.9.5
+   Compiling crc32fast v1.5.6
+   Compiling indexmap v2.15.0
+   Compiling aho-corasick v1.1.5
+   Compiling async-task v4.8.0
+   Compiling concurrent-queue v2.5.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling profiling v1.0.18
+   Compiling adler2 v2.0.1
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling rustc-hash v1.1.0
+   Compiling ahash v0.8.17
+   Compiling async-channel v2.5.0
+   Compiling rustc_version v0.4.1
+   Compiling polycool v0.4.0
+   Compiling naga v30.0.2
+   Compiling ash v0.38.0+1.3.281
+   Compiling bit-vec v0.9.1
+   Compiling quick-xml v0.41.0
+   Compiling rustix v0.38.44
+   Compiling unicode-width v0.2.3
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling atomic-waker v1.1.2
+   Compiling stable_deref_trait v1.2.1
+   Compiling thiserror v1.0.69
+   Compiling kurbo v0.13.2
+   Compiling crc32c v0.6.9
+   Compiling bit-set v0.10.0
+   Compiling piper v0.2.5
+   Compiling codespan-reporting v0.13.1
+   Compiling miniz_oxide v0.9.1
+   Compiling async-lock v3.5.0
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling linebender_resource_handle v0.1.1
+   Compiling linux-raw-sys v0.4.15
+   Compiling khronos-egl v6.0.0
+   Compiling allocator-api2 v0.2.22
+   Compiling errno v0.3.15
+   Compiling async-executor v1.14.1
+   Compiling toml_edit v0.25.22+spec-1.1.0
+   Compiling blocking v1.7.0
+   Compiling async-broadcast v0.7.2
+   Compiling ordered-stream v0.2.0
+   Compiling wgpu-hal v30.0.2
+   Compiling signal-hook-registry v1.4.9
+   Compiling presser v0.3.1
+   Compiling parking_lot v0.12.5
+   Compiling time v0.3.55
+   Compiling hashbrown v0.16.1
+   Compiling fearless_simd v1.3.0
+   Compiling unicode-general-category v1.1.0
+   Compiling hex v0.4.3
+   Compiling flate2 v1.1.11
+   Compiling wayland-backend v0.3.17
+   Compiling ring v0.17.14
+   Compiling x11-dl v2.21.0
+   Compiling phf_shared v0.14.0
+   Compiling xcursor v0.3.12
+   Compiling xkeysym v0.2.1
+   Compiling renderdoc-sys v1.1.0
+   Compiling euclid v0.22.14
+   Compiling wayland-scanner v0.31.11
+   Compiling ordered-float v5.5.1
+   Compiling cursor-icon v1.2.0
+   Compiling glow v0.17.0
+   Compiling smithay-client-toolkit v0.19.2
+   Compiling memmap2 v0.9.12
+   Compiling phf_generator v0.14.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling winit v0.30.13
+   Compiling wgpu-core v30.0.2
+   Compiling nohash-hasher v0.2.0
+   Compiling epaint_default_fonts v0.38.1
+   Compiling either v1.19.0
+   Compiling typenum v1.20.1
+   Compiling zeroize v1.9.2
+   Compiling uuid v1.29.3
+   Compiling regex-automata v0.4.19
+   Compiling as-raw-xcb-connection v1.0.1
+   Compiling x11rb-protocol v0.13.2
+   Compiling litrs v1.1.0
+   Compiling unicode-properties v0.1.5
+   Compiling self_cell v1.3.0
+   Compiling unicode-segmentation v1.14.0
+   Compiling itertools v0.15.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling getrandom v0.2.17
+   Compiling wgpu v30.0.2
+   Compiling guillotiere v0.7.0
+   Compiling xkbcommon-dl v0.4.2
+   Compiling percent-encoding v2.3.2
+   Compiling accesskit v0.25.2
+   Compiling unicase v2.10.0
+   Compiling untrusted v0.9.0
+   Compiling document-features v0.2.12
+   Compiling smol_str v0.2.2
+   Compiling dpi v0.1.2
+   Compiling subtle v2.6.1
+   Compiling phf_shared v0.11.3
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling jiff-core v0.1.8
+   Compiling futures-task v0.3.34
+   Compiling pxfm v0.2.2
+   Compiling cpufeatures v0.3.2
+   Compiling rustls v0.23.49
+   Compiling phf v0.11.3
+   Compiling serde_spanned v1.1.3
+   Compiling hybrid-array v0.4.15
+   Compiling accesskit_consumer v0.39.3
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling rustc-hash v2.1.5
+   Compiling httparse v1.10.1
+   Compiling web-time v1.1.0
+   Compiling openssl-probe v0.2.2
+   Compiling byteorder-lite v0.1.0
+   Compiling const-oid v0.10.3
+   Compiling rustls-native-certs v0.8.5
+   Compiling png v0.18.1
+   Compiling type-map v0.5.1
+   Compiling mime_guess2 v2.3.1
+   Compiling socket2 v0.6.7
+   Compiling pollster v1.0.3
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.2
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling mime v0.3.18
+   Compiling glam v0.34.3
+   Compiling kittest v0.5.0
+   Compiling jiff v0.2.46
+   Compiling enumflags2_derive v0.7.12
+   Compiling zerocopy-derive v0.8.66
+   Compiling thiserror-impl v1.0.69
+   Compiling phf_macros v0.14.0
+   Compiling synstructure v0.14.0
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.3
+   Compiling phf v0.14.0
+   Compiling serde_derive v1.0.230
+   Compiling thiserror-impl v2.0.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling tracing-attributes v0.1.32
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling async-recursion v1.2.0
+   Compiling async-trait v0.1.92
+   Compiling serde_repr v0.1.21
+   Compiling fearless_simd_macros v0.1.0
+   Compiling futures-macro v0.3.34
+   Compiling enum-map-derive v1.0.1
+   Compiling regex v1.13.2
+   Compiling moxcms v0.8.2
+   Compiling enum-map v3.1.0
+   Compiling zerofrom v0.1.8
+   Compiling futures-util v0.3.34
+   Compiling tracing v0.1.45
+   Compiling yoke v0.8.4
+   Compiling bytemuck v1.25.2
+   Compiling naga-types v30.0.2
+   Compiling color v0.3.3
+   Compiling font-types v0.12.7
+   Compiling wgpu-types v30.0.2
+   Compiling emath v0.38.1
+   Compiling read-fonts v0.46.0
+   Compiling peniko v0.6.1
+   Compiling ecolor v0.38.1
+   Compiling polling v3.12.0
+   Compiling gethostname v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling calloop v0.13.0
+   Compiling async-signal v0.2.15
+   Compiling hypsicare-core v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-core)
+   Compiling zvariant_utils v4.2.0
+   Compiling enumflags2 v0.7.12
+   Compiling zcheapstr v1.4.0
+   Compiling hypsicare-helper v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-helper)
+   Compiling async-process v2.6.0
+   Compiling wayland-csd-frame v0.3.0
+   Compiling zvariant_derive v5.15.1
+   Compiling zvariant v5.15.1
+   Compiling image v0.25.10
+   Compiling wayland-protocols v0.32.13
+   Compiling wayland-cursor v0.31.14
+   Compiling calloop-wayland-source v0.3.0
+   Compiling half v2.7.1
+   Compiling rustls-webpki v0.103.17
+   Compiling hypsicare-store v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-store)
+   Compiling hypsicare-sysmgmt v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-sysmgmt)
+   Compiling hypsicare-collect v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-collect)
+   Compiling hypsicare-engines v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-engines)
+   Compiling hypsicare-health v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-health)
+   Compiling zbus_names v4.3.5
+   Compiling vello_common v0.4.0
+   Compiling zbus_xml v5.2.1
+   Compiling zbus_macros v5.19.0
+   Compiling zbus-lockstep v0.5.2
+   Compiling zbus-lockstep-macros v0.5.2
+   Compiling vello_cpu v0.4.0
+   Compiling hypsicare-analyze v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-analyze)
+   Compiling zbus v5.19.0
+   Compiling hypsicare-inventory v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-inventory)
+   Compiling x11rb v0.13.2
+   Compiling hypsicare-net v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-net)
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling wayland-protocols-plasma v0.3.12
+   Compiling gpu-allocator v0.28.0
+   Compiling hypsicare-mcp v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-mcp)
+   Compiling hypsicare-report v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-report)
+   Compiling hypsicare-recorder v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-recorder)
+   Compiling atspi-common v0.13.0
+   Compiling harfrust v0.15.0
+   Compiling skrifa v0.49.0
+   Compiling wgpu-naga-bridge v30.0.2
+   Compiling epaint v0.38.1
+   Compiling atspi-proxies v0.13.0
+   Compiling accesskit_atspi_common v0.21.2
+   Compiling atspi v0.29.0
+   Compiling accesskit_unix v0.24.2
+   Compiling wgpu-core-deps-windows-linux-android v30.0.2
+   Compiling egui v0.38.1
+   Compiling accesskit_winit v0.34.3
+   Compiling egui-winit v0.38.1
+   Compiling egui_extras v0.38.1
+   Compiling egui-wgpu v0.38.1
+   Compiling hypsicare-gpu v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-gpu)
+   Compiling eframe v0.38.1
+   Compiling egui_kittest v0.38.1
+   Compiling hypsicare-app v0.1.0 (/root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0/crates/hypsicare-app)
+    Finished `dist` profile [optimized] target(s) in 2m 17s
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Executing(%install): /bin/sh -e /var/tmp/rpm-tmp.d4gPyi
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ '[' /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT '!=' / ']'
++ rm -rf /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT
+++ dirname /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT
++ mkdir -p /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ mkdir /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.0
++ T=/target
++ sh packaging/install-files.sh /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT /target/dist /root/rpmbuild/BUILD/hypsicare-0.1.0-build/hypsicare-0.1.0
++ /usr/lib/rpm/check-buildroot
++ /usr/lib/rpm/redhat/brp-ldconfig
++ COMPRESS='gzip -9 -n'
++ COMPRESS_EXT=.gz
++ /usr/lib/rpm/brp-compress
++ /usr/lib/rpm/brp-strip /bin/true
++ /usr/lib/rpm/brp-strip-comment-note /bin/true /usr/bin/objdump
++ /usr/lib/rpm/redhat/brp-strip-lto /bin/true
++ /usr/lib/rpm/check-rpaths
++ /usr/lib/rpm/redhat/brp-mangle-shebangs
++ /usr/lib/rpm/brp-remove-la-files
++ /usr/lib/rpm/redhat/brp-python-rpm-in-distinfo
++ env /usr/lib/rpm/redhat/brp-python-bytecompile '' 1 0 -j32
++ /usr/lib/rpm/redhat/brp-python-hardlink
++ /usr/bin/add-det --brp -j32 /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT
+Scanned 35 directories and 22 files,
+    processed 1 inodes,
+    0 modified (0 replaced + 0 rewritten),
+    0 unsupported format, 0 errors
++ /usr/bin/linkdupes --brp /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT/usr
+Scanned 34 directories and 22 files,
+    considered 22 files, read 0 files, linked 0 files, 0 errors
+    sum of sizes of linked files: 0 bytes
+Reading /root/rpmbuild/BUILD/hypsicare-0.1.0-build/SPECPARTS/rpm-debuginfo.specpart
+Executing(%check): /bin/sh -e /var/tmp/rpm-tmp.6iKZQ2
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.0
++ desktop-file-validate /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT/usr/share/applications/org.hypsicare.Hypsicare.desktop
++ appstream-util validate-relax --nonet /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT/usr/share/metainfo/org.hypsicare.Hypsicare.metainfo.xml
+/root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT/usr/share/metainfo/org.hypsicare.Hypsicare.metainfo.xml: OK
++ /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT/usr/bin/hypsicare --version
+hypsicare 0.1.0
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Processing files: hypsicare-0.1.0-1.fc45.x86_64
+Provides: application() application(org.hypsicare.Hypsicare.desktop) hypsicare = 0.1.0-1.fc45 hypsicare(x86-64) = 0.1.0-1.fc45 metainfo() metainfo(org.hypsicare.Hypsicare.metainfo.xml)
+Requires(rpmlib): rpmlib(CompressedFileNames) <= 3.0.4-1 rpmlib(FileDigests) <= 4.6.0-1 rpmlib(PartialHardlinkSets) <= 4.0.4-1 rpmlib(PayloadFilesHavePrefix) <= 4.0-1
+Requires: ld-linux-x86-64.so.2()(64bit) ld-linux-x86-64.so.2(GLIBC_2.3)(64bit) libc.so.6()(64bit) libc.so.6(GLIBC_2.10)(64bit) libc.so.6(GLIBC_2.14)(64bit) libc.so.6(GLIBC_2.15)(64bit) libc.so.6(GLIBC_2.16)(64bit) libc.so.6(GLIBC_2.17)(64bit) libc.so.6(GLIBC_2.18)(64bit) libc.so.6(GLIBC_2.2.5)(64bit) libc.so.6(GLIBC_2.25)(64bit) libc.so.6(GLIBC_2.28)(64bit) libc.so.6(GLIBC_2.29)(64bit) libc.so.6(GLIBC_2.3)(64bit) libc.so.6(GLIBC_2.3.4)(64bit) libc.so.6(GLIBC_2.30)(64bit) libc.so.6(GLIBC_2.32)(64bit) libc.so.6(GLIBC_2.33)(64bit) libc.so.6(GLIBC_2.34)(64bit) libc.so.6(GLIBC_2.39)(64bit) libc.so.6(GLIBC_2.4)(64bit) libc.so.6(GLIBC_2.9)(64bit) libgcc_s.so.1()(64bit) libgcc_s.so.1(GCC_3.0)(64bit) libgcc_s.so.1(GCC_3.3)(64bit) libgcc_s.so.1(GCC_4.2.0)(64bit) libm.so.6()(64bit) libm.so.6(GLIBC_2.2.5)(64bit) libm.so.6(GLIBC_2.27)(64bit) libm.so.6(GLIBC_2.29)(64bit) libm.so.6(GLIBC_2.35)(64bit) libm.so.6(GLIBC_2.43)(64bit) libm.so.6(GLIBC_2.44)(64bit) rtld(GNU_HASH)
+Recommends: dmidecode iw libX11 libX11-xcb libXcursor libXi libglvnd-egl libwayland-client libwayland-egl libxkbcommon libxkbcommon-x11 mesa-vulkan-drivers nvme-cli polkit smartmontools
+Suggests: fwupd
+Checking for unpackaged file(s): /usr/lib/rpm/check-files /root/rpmbuild/BUILD/hypsicare-0.1.0-build/BUILDROOT
+Wrote: /root/rpmbuild/RPMS/x86_64/hypsicare-0.1.0-1.fc45.x86_64.rpm
+Executing(rmbuild): /bin/sh -e /var/tmp/rpm-tmp.hk2Giz
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ test -d /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ /usr/bin/chmod -Rf a+rX,u+w,g-w,o-w /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ rm -rf /root/rpmbuild/BUILD/hypsicare-0.1.0-build
++ RPM_EC=0
+++ jobs -p
++ exit 0
+BUILD|glibc-floor|0.1.0|hypsicare|GLIBC_2.44
+BUILD|glibc-floor|0.1.0|hypsicared|GLIBC_2.39
+BUILD|glibc-floor|0.1.0|hypsicare-mcp|GLIBC_2.34
+BUILD|glibc-floor|0.1.0|hypsicare-helper|GLIBC_2.39
+BUILD|done|0.1.0
+Executing(mkbuilddir): /bin/sh -e /var/tmp/rpm-tmp.l2KD35
+Creating(rpmbuild.env): /root/rpmbuild/BUILD/hypsicare-0.1.1-build/rpmbuild.env
+  RPM_SOURCE_DIR="/root/rpmbuild/SOURCES"
+  RPM_BUILD_DIR="/root/rpmbuild/BUILD/hypsicare-0.1.1-build"
+  RPM_OPT_FLAGS="-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wno-complain-wrong-lang -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer"
+  RPM_LD_FLAGS="-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  "
+  RPM_ARCH="x86_64"
+  RPM_OS="linux"
+  RPM_BUILD_NCPUS="32"
+  RPM_SPECPARTS_DIR="/root/rpmbuild/BUILD/hypsicare-0.1.1-build/SPECPARTS"
+  export RPM_SOURCE_DIR RPM_BUILD_DIR RPM_OPT_FLAGS RPM_ARCH RPM_OS RPM_BUILD_NCPUS RPM_SPECPARTS_DIR RPM_LD_FLAGS
+  RPM_DOC_DIR="/usr/share/doc"
+  export RPM_DOC_DIR
+  RPM_PACKAGE_NAME="hypsicare"
+  RPM_PACKAGE_VERSION="0.1.1"
+  RPM_PACKAGE_RELEASE="1.fc45"
+  export RPM_PACKAGE_NAME RPM_PACKAGE_VERSION RPM_PACKAGE_RELEASE
+  LANG=C.UTF-8
+  export LANG
+  unset CDPATH DISPLAY ||:
+  unset DEBUGINFOD_URLS ||:
+  unset RPM_CONFIG_DIR ||:
+  RPM_BUILD_ROOT="/root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT"
+  export RPM_BUILD_ROOT
+  
+  PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
+  export PKG_CONFIG_PATH
+  CONFIG_SITE=${CONFIG_SITE:-NONE}
+  export CONFIG_SITE
+Executing(%prep): /bin/sh -e /var/tmp/rpm-tmp.M6nEV2
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ rm -rf hypsicare-0.1.1
++ /usr/bin/rpmuncompress -x /root/rpmbuild/SOURCES/hypsicare-0.1.1.tar.zst
++ STATUS=0
++ '[' 0 -ne 0 ']'
++ cd hypsicare-0.1.1
++ /usr/bin/chmod -Rf a+rX,u+w,g-w,o-w .
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Executing(%build): /bin/sh -e /var/tmp/rpm-tmp.Gi2g7G
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.1
++ sh packaging/build-release.sh /root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling bitflags v2.13.2
+   Compiling libc v0.2.192
+   Compiling serde v1.0.230
+   Compiling rustix v1.1.6
+   Compiling serde_core v1.0.230
+   Compiling linux-raw-sys v0.12.1
+   Compiling smallvec v1.16.7
+   Compiling pin-project-lite v0.2.19
+   Compiling once_cell v1.21.4
+   Compiling autocfg v1.5.2
+   Compiling thiserror v2.0.21
+   Compiling crossbeam-utils v0.8.23
+   Compiling log v0.4.35
+   Compiling parking_lot_core v0.9.12
+   Compiling foldhash v0.2.0
+   Compiling tracing-core v0.1.37
+   Compiling scopeguard v1.2.0
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling pkg-config v0.3.34
+   Compiling libm v0.2.16
+   Compiling winnow v1.0.5
+   Compiling hashbrown v0.17.2
+   Compiling cfg_aliases v0.2.2
+   Compiling equivalent v1.0.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling libloading v0.8.9
+   Compiling memchr v2.8.4
+   Compiling lock_api v0.4.14
+   Compiling fastrand v2.5.0
+   Compiling zerocopy v0.8.66
+   Compiling slab v0.4.12
+   Compiling zmij v1.0.23
+   Compiling parking v2.2.1
+   Compiling cc v1.15.0
+   Compiling futures-core v0.3.34
+   Compiling serde_json v1.0.157
+   Compiling dlib v0.5.3
+   Compiling arrayvec v0.7.9
+   Compiling getrandom v0.4.4
+   Compiling itoa v1.0.19
+   Compiling static_assertions v1.1.0
+   Compiling num-conv v0.2.2
+   Compiling regex-syntax v0.8.12
+   Compiling num-traits v0.2.19
+   Compiling time-core v0.1.9
+   Compiling deranged v0.5.9
+   Compiling powerfmt v0.2.1
+   Compiling futures-io v0.3.34
+   Compiling event-listener v5.4.2
+   Compiling scoped-tls v1.0.1
+   Compiling endi v1.1.1
+   Compiling downcast-rs v1.2.1
+   Compiling siphasher v1.0.5
+   Compiling wayland-sys v0.31.11
+   Compiling futures-lite v2.7.0
+   Compiling wayland-client v0.31.15
+   Compiling async-io v2.7.0
+   Compiling simd-adler32 v0.3.10
+   Compiling raw-window-handle v0.6.2
+   Compiling time-macros v0.2.32
+   Compiling rustc-hash v1.1.0
+   Compiling version_check v0.9.5
+   Compiling profiling v1.0.18
+   Compiling indexmap v2.15.0
+   Compiling semver v1.0.28
+   Compiling crc32fast v1.5.6
+   Compiling event-listener-strategy v0.5.4
+   Compiling adler2 v2.0.1
+   Compiling async-task v4.8.0
+   Compiling polycool v0.4.0
+   Compiling aho-corasick v1.1.5
+   Compiling naga v30.0.2
+   Compiling concurrent-queue v2.5.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling unicode-width v0.2.3
+   Compiling ash v0.38.0+1.3.281
+   Compiling ahash v0.8.17
+   Compiling rustc_version v0.4.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling bit-vec v0.9.1
+   Compiling async-channel v2.5.0
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling quick-xml v0.41.0
+   Compiling thiserror v1.0.69
+   Compiling rustix v0.38.44
+   Compiling atomic-waker v1.1.2
+   Compiling piper v0.2.5
+   Compiling codespan-reporting v0.13.1
+   Compiling crc32c v0.6.9
+   Compiling bit-set v0.10.0
+   Compiling kurbo v0.13.2
+   Compiling async-lock v3.5.0
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling miniz_oxide v0.9.1
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling allocator-api2 v0.2.22
+   Compiling linebender_resource_handle v0.1.1
+   Compiling linux-raw-sys v0.4.15
+   Compiling khronos-egl v6.0.0
+   Compiling async-executor v1.14.1
+   Compiling blocking v1.7.0
+   Compiling async-broadcast v0.7.2
+   Compiling ordered-stream v0.2.0
+   Compiling wgpu-hal v30.0.2
+   Compiling toml_edit v0.25.22+spec-1.1.0
+   Compiling errno v0.3.15
+   Compiling hashbrown v0.16.1
+   Compiling hex v0.4.3
+   Compiling unicode-general-category v1.1.0
+   Compiling presser v0.3.1
+   Compiling fearless_simd v1.3.0
+   Compiling flate2 v1.1.11
+   Compiling signal-hook-registry v1.4.9
+   Compiling parking_lot v0.12.5
+   Compiling phf_shared v0.14.0
+   Compiling x11-dl v2.21.0
+   Compiling time v0.3.55
+   Compiling glow v0.17.0
+   Compiling cursor-icon v1.2.0
+   Compiling wayland-scanner v0.31.11
+   Compiling smithay-client-toolkit v0.19.2
+   Compiling renderdoc-sys v1.1.0
+   Compiling xkeysym v0.2.1
+   Compiling xcursor v0.3.12
+   Compiling phf_generator v0.14.0
+   Compiling euclid v0.22.14
+   Compiling ordered-float v5.5.1
+   Compiling memmap2 v0.9.12
+   Compiling wgpu-core v30.0.2
+   Compiling winit v0.30.13
+   Compiling as-raw-xcb-connection v1.0.1
+   Compiling self_cell v1.3.0
+   Compiling wayland-backend v0.3.17
+   Compiling ring v0.17.14
+   Compiling proc-macro-crate v3.5.0
+   Compiling epaint_default_fonts v0.38.1
+   Compiling zeroize v1.9.2
+   Compiling either v1.19.0
+   Compiling nohash-hasher v0.2.0
+   Compiling typenum v1.20.1
+   Compiling x11rb-protocol v0.13.2
+   Compiling regex-automata v0.4.19
+   Compiling unicode-segmentation v1.14.0
+   Compiling unicode-properties v0.1.5
+   Compiling litrs v1.1.0
+   Compiling uuid v1.29.3
+   Compiling itertools v0.15.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling getrandom v0.2.17
+   Compiling xkbcommon-dl v0.4.2
+   Compiling guillotiere v0.7.0
+   Compiling wgpu v30.0.2
+   Compiling subtle v2.6.1
+   Compiling accesskit v0.25.2
+   Compiling percent-encoding v2.3.2
+   Compiling document-features v0.2.12
+   Compiling smol_str v0.2.2
+   Compiling untrusted v0.9.0
+   Compiling unicase v2.10.0
+   Compiling dpi v0.1.2
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling pxfm v0.2.2
+   Compiling jiff-core v0.1.8
+   Compiling cpufeatures v0.3.2
+   Compiling phf_shared v0.11.3
+   Compiling rustls v0.23.49
+   Compiling futures-task v0.3.34
+   Compiling accesskit_consumer v0.39.3
+   Compiling serde_spanned v1.1.3
+   Compiling phf v0.11.3
+   Compiling hybrid-array v0.4.15
+   Compiling rustc-hash v2.1.5
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling byteorder-lite v0.1.0
+   Compiling web-time v1.1.0
+   Compiling httparse v1.10.1
+   Compiling const-oid v0.10.3
+   Compiling openssl-probe v0.2.2
+   Compiling mime_guess2 v2.3.1
+   Compiling png v0.18.1
+   Compiling rustls-native-certs v0.8.5
+   Compiling type-map v0.5.1
+   Compiling socket2 v0.6.7
+   Compiling pollster v1.0.3
+   Compiling mime v0.3.18
+   Compiling glam v0.34.3
+   Compiling block-buffer v0.12.2
+   Compiling crypto-common v0.2.2
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling kittest v0.5.0
+   Compiling jiff v0.2.46
+   Compiling enumflags2_derive v0.7.12
+   Compiling zerocopy-derive v0.8.66
+   Compiling thiserror-impl v1.0.69
+   Compiling phf_macros v0.14.0
+   Compiling synstructure v0.14.0
+   Compiling digest v0.11.3
+   Compiling phf v0.14.0
+   Compiling sha2 v0.11.3
+   Compiling serde_derive v1.0.230
+   Compiling thiserror-impl v2.0.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling tracing-attributes v0.1.32
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_repr v0.1.21
+   Compiling fearless_simd_macros v0.1.0
+   Compiling async-recursion v1.2.0
+   Compiling async-trait v0.1.92
+   Compiling futures-macro v0.3.34
+   Compiling enum-map-derive v1.0.1
+   Compiling regex v1.13.2
+   Compiling enum-map v3.1.0
+   Compiling moxcms v0.8.2
+   Compiling futures-util v0.3.34
+   Compiling zerofrom v0.1.8
+   Compiling tracing v0.1.45
+   Compiling yoke v0.8.4
+   Compiling bytemuck v1.25.2
+   Compiling naga-types v30.0.2
+   Compiling font-types v0.12.7
+   Compiling color v0.3.3
+   Compiling wgpu-types v30.0.2
+   Compiling emath v0.38.1
+   Compiling read-fonts v0.46.0
+   Compiling ecolor v0.38.1
+   Compiling peniko v0.6.1
+   Compiling polling v3.12.0
+   Compiling gethostname v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling calloop v0.13.0
+   Compiling zvariant_utils v4.2.0
+   Compiling zcheapstr v1.4.0
+   Compiling enumflags2 v0.7.12
+   Compiling hypsicare-core v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-core)
+   Compiling hypsicare-helper v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-helper)
+   Compiling async-signal v0.2.15
+   Compiling async-process v2.6.0
+   Compiling wayland-csd-frame v0.3.0
+   Compiling zvariant_derive v5.15.1
+   Compiling zvariant v5.15.1
+   Compiling image v0.25.10
+   Compiling half v2.7.1
+   Compiling wayland-protocols v0.32.13
+   Compiling calloop-wayland-source v0.3.0
+   Compiling wayland-cursor v0.31.14
+   Compiling rustls-webpki v0.103.17
+   Compiling zbus_names v4.3.5
+   Compiling vello_common v0.4.0
+   Compiling zbus_xml v5.2.1
+   Compiling hypsicare-store v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-store)
+   Compiling hypsicare-sysmgmt v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-sysmgmt)
+   Compiling hypsicare-collect v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-collect)
+   Compiling hypsicare-engines v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-engines)
+   Compiling hypsicare-health v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-health)
+   Compiling zbus_macros v5.19.0
+   Compiling zbus-lockstep v0.5.2
+   Compiling zbus-lockstep-macros v0.5.2
+   Compiling vello_cpu v0.4.0
+   Compiling hypsicare-analyze v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-analyze)
+   Compiling zbus v5.19.0
+   Compiling x11rb v0.13.2
+   Compiling gpu-allocator v0.28.0
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling wayland-protocols-plasma v0.3.12
+   Compiling hypsicare-inventory v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-inventory)
+   Compiling hypsicare-net v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-net)
+   Compiling hypsicare-mcp v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-mcp)
+   Compiling hypsicare-report v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-report)
+   Compiling hypsicare-recorder v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-recorder)
+   Compiling skrifa v0.49.0
+   Compiling harfrust v0.15.0
+   Compiling atspi-common v0.13.0
+   Compiling wgpu-naga-bridge v30.0.2
+   Compiling epaint v0.38.1
+   Compiling atspi-proxies v0.13.0
+   Compiling accesskit_atspi_common v0.21.2
+   Compiling egui v0.38.1
+   Compiling atspi v0.29.0
+   Compiling accesskit_unix v0.24.2
+   Compiling wgpu-core-deps-windows-linux-android v30.0.2
+   Compiling accesskit_winit v0.34.3
+   Compiling egui-winit v0.38.1
+   Compiling egui_extras v0.38.1
+   Compiling egui-wgpu v0.38.1
+   Compiling hypsicare-gpu v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-gpu)
+   Compiling eframe v0.38.1
+   Compiling egui_kittest v0.38.1
+   Compiling hypsicare-app v0.1.1 (/root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1/crates/hypsicare-app)
+    Finished `dist` profile [optimized] target(s) in 2m 13s
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Executing(%install): /bin/sh -e /var/tmp/rpm-tmp.0IE4mG
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ '[' /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT '!=' / ']'
++ rm -rf /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT
+++ dirname /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT
++ mkdir -p /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ mkdir /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.1
++ T=/target
++ sh packaging/install-files.sh /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT /target/dist /root/rpmbuild/BUILD/hypsicare-0.1.1-build/hypsicare-0.1.1
++ /usr/lib/rpm/check-buildroot
++ /usr/lib/rpm/redhat/brp-ldconfig
++ COMPRESS='gzip -9 -n'
++ COMPRESS_EXT=.gz
++ /usr/lib/rpm/brp-compress
++ /usr/lib/rpm/brp-strip /bin/true
++ /usr/lib/rpm/brp-strip-comment-note /bin/true /usr/bin/objdump
++ /usr/lib/rpm/redhat/brp-strip-lto /bin/true
++ /usr/lib/rpm/check-rpaths
++ /usr/lib/rpm/redhat/brp-mangle-shebangs
++ /usr/lib/rpm/brp-remove-la-files
++ /usr/lib/rpm/redhat/brp-python-rpm-in-distinfo
++ env /usr/lib/rpm/redhat/brp-python-bytecompile '' 1 0 -j32
++ /usr/lib/rpm/redhat/brp-python-hardlink
++ /usr/bin/add-det --brp -j32 /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT
+Scanned 35 directories and 22 files,
+    processed 1 inodes,
+    0 modified (0 replaced + 0 rewritten),
+    0 unsupported format, 0 errors
++ /usr/bin/linkdupes --brp /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT/usr
+Scanned 34 directories and 22 files,
+    considered 22 files, read 0 files, linked 0 files, 0 errors
+    sum of sizes of linked files: 0 bytes
+Reading /root/rpmbuild/BUILD/hypsicare-0.1.1-build/SPECPARTS/rpm-debuginfo.specpart
+Executing(%check): /bin/sh -e /var/tmp/rpm-tmp.IaS7C8
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ CFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CFLAGS
++ CXXFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Werror=format-security -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer  '
++ export CXXFLAGS
++ FFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FFLAGS
++ FCFLAGS='-O2 -flto=auto -ffat-lto-objects -fexceptions -g -grecord-gcc-switches -pipe -Wall -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3 -Wp,-D_GLIBCXX_ASSERTIONS -specs=/usr/lib/rpm/redhat/redhat-hardened-cc1 -fstack-protector-strong -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -m64 -march=x86-64 -mtune=generic -fasynchronous-unwind-tables -fstack-clash-protection -fcf-protection -mtls-dialect=gnu2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -I/usr/lib64/gfortran/modules  '
++ export FCFLAGS
++ VALAFLAGS=-g
++ export VALAFLAGS
++ RUSTFLAGS='-Copt-level=3 -Cdebuginfo=2 -Ccodegen-units=1 -Cstrip=none -Cforce-frame-pointers=yes -Clink-arg=-specs=/usr/lib/rpm/redhat/redhat-package-notes --cap-lints=warn'
++ export RUSTFLAGS
++ LDFLAGS='-Wl,-z,relro -Wl,--as-needed  -Wl,-z,pack-relative-relocs -Wl,-z,now -specs=/usr/lib/rpm/redhat/redhat-hardened-ld -specs=/usr/lib/rpm/redhat/redhat-hardened-ld-errors -specs=/usr/lib/rpm/redhat/redhat-annobin-cc1  -Wl,--build-id=sha1 -specs=/usr/lib/rpm/redhat/redhat-package-notes  '
++ export LDFLAGS
++ LT_SYS_LIBRARY_PATH=/usr/lib64:
++ export LT_SYS_LIBRARY_PATH
++ CC=gcc
++ export CC
++ CXX=g++
++ export CXX
++ cd hypsicare-0.1.1
++ desktop-file-validate /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT/usr/share/applications/org.hypsicare.Hypsicare.desktop
++ appstream-util validate-relax --nonet /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT/usr/share/metainfo/org.hypsicare.Hypsicare.metainfo.xml
+/root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT/usr/share/metainfo/org.hypsicare.Hypsicare.metainfo.xml: OK
++ /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT/usr/bin/hypsicare --version
+hypsicare 0.1.1
++ RPM_EC=0
+++ jobs -p
++ exit 0
+Processing files: hypsicare-0.1.1-1.fc45.x86_64
+Provides: application() application(org.hypsicare.Hypsicare.desktop) hypsicare = 0.1.1-1.fc45 hypsicare(x86-64) = 0.1.1-1.fc45 metainfo() metainfo(org.hypsicare.Hypsicare.metainfo.xml)
+Requires(rpmlib): rpmlib(CompressedFileNames) <= 3.0.4-1 rpmlib(FileDigests) <= 4.6.0-1 rpmlib(PartialHardlinkSets) <= 4.0.4-1 rpmlib(PayloadFilesHavePrefix) <= 4.0-1
+Requires: ld-linux-x86-64.so.2()(64bit) ld-linux-x86-64.so.2(GLIBC_2.3)(64bit) libc.so.6()(64bit) libc.so.6(GLIBC_2.10)(64bit) libc.so.6(GLIBC_2.14)(64bit) libc.so.6(GLIBC_2.15)(64bit) libc.so.6(GLIBC_2.16)(64bit) libc.so.6(GLIBC_2.17)(64bit) libc.so.6(GLIBC_2.18)(64bit) libc.so.6(GLIBC_2.2.5)(64bit) libc.so.6(GLIBC_2.25)(64bit) libc.so.6(GLIBC_2.28)(64bit) libc.so.6(GLIBC_2.29)(64bit) libc.so.6(GLIBC_2.3)(64bit) libc.so.6(GLIBC_2.3.4)(64bit) libc.so.6(GLIBC_2.30)(64bit) libc.so.6(GLIBC_2.32)(64bit) libc.so.6(GLIBC_2.33)(64bit) libc.so.6(GLIBC_2.34)(64bit) libc.so.6(GLIBC_2.39)(64bit) libc.so.6(GLIBC_2.4)(64bit) libc.so.6(GLIBC_2.9)(64bit) libgcc_s.so.1()(64bit) libgcc_s.so.1(GCC_3.0)(64bit) libgcc_s.so.1(GCC_3.3)(64bit) libgcc_s.so.1(GCC_4.2.0)(64bit) libm.so.6()(64bit) libm.so.6(GLIBC_2.2.5)(64bit) libm.so.6(GLIBC_2.27)(64bit) libm.so.6(GLIBC_2.29)(64bit) libm.so.6(GLIBC_2.35)(64bit) libm.so.6(GLIBC_2.43)(64bit) libm.so.6(GLIBC_2.44)(64bit) rtld(GNU_HASH)
+Recommends: dmidecode iw libX11 libX11-xcb libXcursor libXi libglvnd-egl libwayland-client libwayland-egl libxkbcommon libxkbcommon-x11 mesa-vulkan-drivers nvme-cli polkit smartmontools
+Suggests: fwupd
+Checking for unpackaged file(s): /usr/lib/rpm/check-files /root/rpmbuild/BUILD/hypsicare-0.1.1-build/BUILDROOT
+Wrote: /root/rpmbuild/RPMS/x86_64/hypsicare-0.1.1-1.fc45.x86_64.rpm
+Executing(rmbuild): /bin/sh -e /var/tmp/rpm-tmp.Kmafg4
++ umask 022
++ cd /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ test -d /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ /usr/bin/chmod -Rf a+rX,u+w,g-w,o-w /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ rm -rf /root/rpmbuild/BUILD/hypsicare-0.1.1-build
++ RPM_EC=0
+++ jobs -p
++ exit 0
+BUILD|glibc-floor|0.1.1|hypsicare|GLIBC_2.44
+BUILD|glibc-floor|0.1.1|hypsicared|GLIBC_2.39
+BUILD|glibc-floor|0.1.1|hypsicare-mcp|GLIBC_2.34
+BUILD|glibc-floor|0.1.1|hypsicare-helper|GLIBC_2.39
+BUILD|done|0.1.1

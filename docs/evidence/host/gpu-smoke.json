@@ -1,0 +1,289 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3080 Ti (NVIDIA 615.78.08, Vulkan)",
+  "comparable": false,
+  "gpu_compute": {
+    "coverage": {
+      "covered_bytes": 294912,
+      "inaccessible_bytes": {
+        "Unavailable": {
+          "detail": "compute test exercises ALUs and a few MiB of buffers, not VRAM capacity",
+          "kind": "NotSampled"
+        }
+      },
+      "note": "Compute test: coverage counts only its scratch buffers; use the VRAM test for memory.",
+      "requested_bytes": 294912
+    },
+    "ended": {
+      "boot_ns": 28098276415960,
+      "wall_ms": 1797841785129
+    },
+    "findings": [],
+    "mismatches": [],
+    "notes": [],
+    "run": "run-11d4add17edb36ea",
+    "scores": [
+      {
+        "higher_is_better": true,
+        "name": "integer throughput",
+        "unit": "Gop/s",
+        "value": 69.39281100657556
+      },
+      {
+        "higher_is_better": true,
+        "name": "verified executions",
+        "unit": "runs",
+        "value": 8187.0
+      },
+      {
+        "higher_is_better": true,
+        "name": "gpu busy fraction",
+        "unit": "ratio",
+        "value": 0.4084141325176509
+      }
+    ],
+    "spec": {
+      "budget": {
+        "disk_bytes": null,
+        "intensity": 0.5,
+        "memory_bytes": null,
+        "workers": null
+      },
+      "duration_limit": null,
+      "kind": "GpuCompute",
+      "name": "GPU compute (Sustained)",
+      "params": {
+        "burst_salts": 2,
+        "duration_ms": 2000,
+        "elements": 65536,
+        "matrix_n": 64,
+        "mode": "sustained",
+        "rounds": 64,
+        "salt": 1297043283,
+        "simulate_dropped_dispatch_after": null,
+        "workload": "all"
+      },
+      "stop": {
+        "max_duration": null,
+        "max_errors": null,
+        "max_temp_c": null,
+        "on_first_error": false
+      }
+    },
+    "started": {
+      "boot_ns": 28096275152606,
+      "wall_ms": 1797841783128
+    },
+    "time_to_first_error": null,
+    "verdict": "CompletedNoErrors"
+  },
+  "moose_bench_calf": {
+    "coverage": null,
+    "ended": {
+      "boot_ns": 28096261154068,
+      "wall_ms": 1797841783114
+    },
+    "findings": [],
+    "mismatches": [],
+    "notes": [
+      "Adapter: NVIDIA GeForce RTX 3080 Ti - driver NVIDIA 615.78.08 (Vulkan, DiscreteGpu)",
+      "Scene: 1280x720, 150000 strands (37500 guard + 112500 underfur, 4 segments), 4687 guide hairs, 243696 triangles, MSAA x2, 52 MiB GPU memory.",
+      "300 frames in 0.32 s. 1% low = average FPS of the slowest 1% of frames.",
+      "Integrity pass: two 480x270 renders were bit-identical (hash af11f1bed1f15ab7)."
+    ],
+    "run": "run-779cc4f6bffa5a97",
+    "scores": [
+      {
+        "higher_is_better": true,
+        "name": "Average FPS",
+        "unit": "fps",
+        "value": 949.1862926488782
+      },
+      {
+        "higher_is_better": true,
+        "name": "1% low FPS",
+        "unit": "fps",
+        "value": 667.0382811046065
+      },
+      {
+        "higher_is_better": true,
+        "name": "0.1% low FPS",
+        "unit": "fps",
+        "value": 666.3361639293577
+      },
+      {
+        "higher_is_better": false,
+        "name": "Average frame time",
+        "unit": "ms",
+        "value": 1.0535339666666665
+      },
+      {
+        "higher_is_better": false,
+        "name": "99th percentile frame time",
+        "unit": "ms",
+        "value": 1.445269
+      },
+      {
+        "higher_is_better": false,
+        "name": "Worst frame time",
+        "unit": "ms",
+        "value": 1.500744
+      },
+      {
+        "higher_is_better": true,
+        "name": "Frames rendered",
+        "unit": "frames",
+        "value": 300.0
+      },
+      {
+        "higher_is_better": false,
+        "name": "Integrity pass mismatching pixels",
+        "unit": "pixels",
+        "value": 0.0
+      }
+    ],
+    "spec": {
+      "budget": {
+        "disk_bytes": null,
+        "intensity": 0.5,
+        "memory_bytes": null,
+        "workers": null
+      },
+      "duration_limit": null,
+      "kind": "GpuMooseBench",
+      "name": "Moose Bench hardware smoke run (Calf, shortened)",
+      "params": {
+        "frames": 300,
+        "frames_in_flight": 2,
+        "gen_threads": 4,
+        "integrity_pass": true,
+        "integrity_settings": null,
+        "preset": "Calf",
+        "settings": {
+          "density": "Low",
+          "height": 720,
+          "lighting": "Basic",
+          "mesh": "High",
+          "msaa": 2,
+          "reflection": "Off",
+          "shadows": {
+            "key_and_rims": false,
+            "resolution": 1024
+          },
+          "sim": "Guard",
+          "strand_scale": 1.0,
+          "width": 1280
+        },
+        "stress": null,
+        "warmup_frames": 10
+      },
+      "stop": {
+        "max_duration": null,
+        "max_errors": null,
+        "max_temp_c": 90.0,
+        "on_first_error": false
+      }
+    },
+    "started": {
+      "boot_ns": 28093607537120,
+      "wall_ms": 1797841780460
+    },
+    "time_to_first_error": null,
+    "verdict": "CompletedNoErrors"
+  },
+  "vram": {
+    "coverage": {
+      "covered_bytes": 67108864,
+      "inaccessible_bytes": {
+        "Unavailable": {
+          "detail": "wgpu does not report adapter VRAM size; pass vram_total_bytes (NVML/sysfs) to get a ratio",
+          "kind": "Unsupported"
+        }
+      },
+      "note": "Buffers were allocated through wgpu and every allocated byte was written and verified at least once.",
+      "requested_bytes": 67108864
+    },
+    "ended": {
+      "boot_ns": 28096275134231,
+      "wall_ms": 1797841783128
+    },
+    "findings": [],
+    "mismatches": [],
+    "notes": [
+      "copy phase skipped: only one chunk was allocated",
+      "Memory held by the driver, the compositor and other processes cannot be tested from user space; tested bytes are allocation offsets, not physical addresses."
+    ],
+    "run": "run-8b20704c69dd3fb0",
+    "scores": [
+      {
+        "higher_is_better": true,
+        "name": "pattern write+verify bandwidth",
+        "unit": "GiB/s",
+        "value": 221.67433283683658
+      },
+      {
+        "higher_is_better": true,
+        "name": "GPU copy bandwidth",
+        "unit": "GiB/s",
+        "value": 21.61642433213895
+      },
+      {
+        "higher_is_better": true,
+        "name": "upload bandwidth",
+        "unit": "GiB/s",
+        "value": 8.791692314963713
+      },
+      {
+        "higher_is_better": true,
+        "name": "download bandwidth",
+        "unit": "GiB/s",
+        "value": 5.379720468002972
+      }
+    ],
+    "spec": {
+      "budget": {
+        "disk_bytes": null,
+        "intensity": 0.5,
+        "memory_bytes": null,
+        "workers": null
+      },
+      "duration_limit": null,
+      "kind": "Vram",
+      "name": "VRAM test",
+      "params": {
+        "auto_cap_bytes": 1073741824,
+        "budget_bytes": 67108864,
+        "chunk_bytes": 67108864,
+        "passes": 1,
+        "patterns": [
+          "zeros",
+          "ones",
+          "alt_aa",
+          "alt55",
+          "checkerboard",
+          "address",
+          "random",
+          "walking_ones",
+          "moving_inversions"
+        ],
+        "roundtrip_bytes": 4194304,
+        "roundtrips": 2,
+        "seed": 1297043283,
+        "simulate_alloc_failure_after_chunks": null,
+        "vram_total_bytes": null
+      },
+      "stop": {
+        "max_duration": null,
+        "max_errors": null,
+        "max_temp_c": null,
+        "on_first_error": false
+      }
+    },
+    "started": {
+      "boot_ns": 28096261173896,
+      "wall_ms": 1797841783114
+    },
+    "time_to_first_error": null,
+    "verdict": "CompletedNoErrors"
+  },
+  "warning": "SHORTENED RUNS, NOT COMPARABLE: Moose Bench 300 frames instead of 1800"
+}

@@ -1,0 +1,45 @@
+[package]
+name = "hypsicare-mcp"
+description = "MCP server: stdio bridge and optional authenticated local HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hypsicare_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hypsicare-mcp"
+path = "src/main.rs"
+
+[dependencies]
+hypsicare-core.workspace = true
+hypsicare-store.workspace = true
+hypsicare-analyze.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+rustix = { workspace = true, features = ["process", "system", "fs"] }
+# HTTP request-head parser only (MIT OR Apache-2.0). The listener, limits and routing are in `http.rs`.
+httparse = "1.10.1"
+# Constant-time comparison for the bearer token (BSD-3-Clause).
+subtle = "2.6.1"
+# OS randomness for the token and the session ids (MIT OR Apache-2.0).
+getrandom = "0.4.4"
+# SHA-256 of the HTTP token: only the hash is stored, so the token can be shown once (MIT OR Apache-2.0).
+sha2 = "0.11.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+# Consistency test only: the export must agree with what the tools return. Not a normal dependency.
+hypsicare-report.workspace = true
+# Manifest parsing in the structural tests only.
+toml.workspace = true
+
+[lints]
+workspace = true

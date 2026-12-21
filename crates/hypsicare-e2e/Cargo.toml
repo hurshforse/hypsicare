@@ -1,0 +1,29 @@
+[package]
+name = "hypsicare-e2e"
+description = "End-to-end and cross-crate release-evidence tests for Hypsicare"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hypsicare-core = { path = "../hypsicare-core" }
+
+# Everything below is exercised by the evidence suite in `tests/` only.
+[dev-dependencies]
+hypsicare-store = { path = "../hypsicare-store" }
+hypsicare-recorder = { path = "../hypsicare-recorder" }
+hypsicare-engines = { path = "../hypsicare-engines" }
+hypsicare-analyze = { path = "../hypsicare-analyze" }
+hypsicare-report = { path = "../hypsicare-report" }
+hypsicare-mcp = { path = "../hypsicare-mcp" }
+hypsicare-net = { path = "../hypsicare-net" }
+hypsicare-gpu = { path = "../hypsicare-gpu" }
+hypsicare-sysmgmt = { path = "../hypsicare-sysmgmt" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

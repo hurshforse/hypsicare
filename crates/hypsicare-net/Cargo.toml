@@ -1,0 +1,32 @@
+[package]
+name = "hypsicare-net"
+description = "Network health, guided test, throughput, connection stages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hypsicare-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# poll(2) for cancellable non-blocking connects, getuid for process-ownership checks.
+rustix = { workspace = true, features = ["event", "process"] }
+# Unprivileged ICMP (SOCK_DGRAM / IPPROTO_ICMP), socket timeouts and TTL options through a safe API. MIT OR Apache-2.0.
+socket2 = { version = "0.6.5", features = ["all"] }
+# TLS handshake probing. The `ring` provider is pure Rust+asm (no cmake / C toolchain). Apache-2.0 OR ISC OR MIT.
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+# Platform trust store (the system roots). Apache-2.0 OR ISC OR MIT.
+rustls-native-certs = "0.8.5"
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+# Test-only certificate generation (MIT OR Apache-2.0).
+rcgen = "0.14.10"
+
+[lints]
+workspace = true

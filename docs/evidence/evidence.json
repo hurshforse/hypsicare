@@ -1,0 +1,2207 @@
+{
+  "e2e_evidence": {
+    "lines": [
+      "EVIDENCE: core-workflow/verified-mismatch \u2014 gate-open injected cpu_bench run forwarded through the daemon: stored VerifiedErrors x1, 1 mismatch record(s), first at `benchmark checksum, mode single (1 threads), pass ` after Some(778) ms",
+      "EVIDENCE: core-workflow/targeted-suggestions \u2014 3 findings, suggested tests [\"cpu_stress.per_core\", \"ram.coverage\", \"ram.pattern\"], 1 offline guidance items, assessment SuspectedCause",
+      "EVIDENCE: core-workflow/previous-run \u2014 killed daemon: last sample 51 ms before kill, ending class PowerLossOrHardResetSuspected, next boot via LaterSession after 59 ms, 1 unfinished test reported Interrupted, incident WeakSignalsOnly with 4 missing items and 0 suggested tests",
+      "EVIDENCE: forced-termination/enospc-mid-frame \u2014 ENOSPC inside a frame: the append was reported as Dropped(IoError) and the writer as EventsOnly(IoError); 0 torn bytes left for the reader, 24 records readable; reopen recorded 1 gap(s): [\"writer reopened after an unterminated stop\"]",
+      "EVIDENCE: forced-termination/fsync-failure \u2014 with fdatasync failing, 3 checkpoint attempts wrote no Checkpoint record (count stayed 2); after recovery checkpoints resumed; all 20 metric records readable",
+      "EVIDENCE: forced-termination/low-disk \u2014 free space below reserve -> EventsOnly(LowDisk), below a quarter of it -> Stopped; the stopped session reopens (0 torn bytes: nothing was cut, the writer had already stopped), 2 gaps recorded, writer back to Normal after recovery; ENOSPC itself is exercised in enospc_in_the_middle_of_a_frame_...",
+      "EVIDENCE: forced-termination/kill-loop \u2014 25 SIGKILLs of the real daemon (8930 annotations acked, 2315 of them behind a Checkpoint record and read back, 17 damaged tails of which 4 cut inside the last frame, 17 reported torn/corrupt, 12 gaps on reopen), max last-sample lag 249 ms, session list consistent (25 listed)",
+      "EVIDENCE: known-answer-matrix/cpu-ram-storage-os \u2014 23 engines/kernels/patterns: clean=CompletedNoErrors, injected=VerifiedErrors with location and time-to-first-error, closed gate refuses (23 rows)",
+      "EVIDENCE: known-answer-matrix/gpu-software \u2014 GPU compute and VRAM rows on the software adapter: clean passes, injected faults detected, closed gate refuses, a refused request is not labelled active",
+      "EVIDENCE: known-answer-matrix/net-guided \u2014 clean loopback run CompletedNoErrors, lossy DNS proxy run ProblemsDetected(1) localised to net.guided.dns (DNS resolution is failing while the local link is fine)",
+      "EVIDENCE: known-answer-matrix/gate \u2014 HYPSICARE_ALLOW_FAULT_INJECTION=1 opens the gate only in a child that has it; the parent stays closed and refuses",
+      "EVIDENCE: concurrency/panicking-test \u2014 panic -> Verdict::Failed(\"test panicked: ...\") with an isolation note; neighbour completed; RSS 53 -> 85 (holding 32 MiB) -> 53 MiB; runner reusable; same session recorded all 23 test records with the Failed verdict and no damaged frames",
+      "EVIDENCE: concurrency/sensor-loss \u2014 hwmon temp1_input deleted mid-recording: 9 buckets with 45 C before, 148 missing buckets after (7 explicitly Unavailable), no zero ever stored; series stats count values only",
+      "EVIDENCE: concurrency/combined-load \u2014 CPU+RAM(32 MiB)+storage(8 MiB) ran together for 3263 ms; recorder at 250 ms took 13 samples, mean interval 250 ms, worst gap 252 ms; 36 test records forwarded, all 3 recorded CompletedNoErrors; temp file removed; daemon RSS 12 MiB",
+      "EVIDENCE: concurrency/ram-margin \u2014 5000 seeded plans: 4773 granted (all <= MemAvailable - margin and <= the request; 82 clamped, each with an explicit note), 227 refused; a 64 MiB request with 44 MiB usable runs clamped and says so; unreadable meminfo refused; budget caps the request; engine with 100 MiB available refused at once without allocating (4 KiB growth)",
+      "EVIDENCE: concurrency/stop-one-others-continue \u2014 RAM test stopped in 14 ms (RSS 55 -> 96 -> 56 MiB baseline/loaded/after); CPU and write tests ran on for 1.5 s more with their temp file intact, then stopped ([\"Interrupted\", \"Interrupted\"]); 23 records forwarded, 3 runs stored (none as a pass), recorder worst sample gap 250 ms",
+      "EVIDENCE: concurrency/stop-releases \u2014 3 tests under load stopped in 21 ms worst case ([\"ram 20ms\", \"cpu 20ms\", \"write 20ms\"]); verdicts [\"ram=Interrupted\", \"cpu=Interrupted\", \"write=Interrupted\"]; RSS 56 -> 105 -> 57 MiB (baseline/loaded/after); temp file removed",
+      "EVIDENCE: concurrency/low-disk-refusal \u2014 10 MiB free with a 64 MiB reserve -> refused (low free space: 10 MiB available, the test needs 8 MiB plus ), nothing written; size + reserve - 1 byte free -> refused, size + reserve free -> runs; simulated ENOSPC after 2 MiB -> Failed { reason: \"no space left on device after 2097152 bytes (simulat (no mismatch, temp file removed)",
+      "EVIDENCE: recorder-soak \u2014 [45s] 45 s at 250 ms with a 1 MiB cap: disk peaked at 0.79 MiB after writing 3.5 MiB; RSS 13.1 -> 13.7 MiB; sample rate 8.1/s (nominal 8); lag <= 500 ms and not growing; checkpoints <= 2000 ms old; CPU 2.3%",
+      "EVIDENCE: recorder-soak \u2014 [stall-regression] 60 s at 250 ms with a 1 MiB cap: disk peaked at 1.00 MiB after writing 3.0 MiB; RSS 12.9 -> 13.3 MiB; sample rate 8.1/s (nominal 8); lag <= 500 ms and not growing; checkpoints <= 2001 ms old; CPU 2.2%",
+      "EVIDENCE: recorder-soak/rotation-retention \u2014 24 s, 64 KiB segments, 512 KiB session cap, 1 MiB store cap: wrote 4.3 MiB in 11 sessions, up to 8 segments in one session, disk peaked at 0.79 MiB (bound 1.25 MiB), 1 sessions remain, none damaged",
+      "EVIDENCE: consistency/current-view \u2014 18 events (id, ts, severity; 8 messages modulo redaction with consistent placeholders), 44 metric buckets over 2 series, 2 tests (verdict, scores, errors), 2 incident findings agree across analysis, MCP and Markdown",
+      "EVIDENCE: consistency/session-scope \u2014 42 events (id, ts, severity; 32 messages modulo redaction with consistent placeholders), 87 metric buckets over 3 series, 3 tests (verdict, scores, errors), 3 incident findings agree across analysis, MCP and Markdown",
+      "EVIDENCE: mcp-security/current-view \u2014 11 events, all inside [1760000020000,1760000060000) and >= warning; wider requests do not widen; out-of-range window empty; un-granted metric refused; series clamped",
+      "EVIDENCE: mcp-security/expiry \u2014 grant with a 3 s expiry: call before succeeds, call after refused; audited ok,refused",
+      "EVIDENCE: mcp-security/session-scope \u2014 13 calls inside the session grant succeed; 8+1 calls on another session refused identically to a missing session; listing and search never mention it",
+      "EVIDENCE: mcp-security/hostile-logs \u2014 6 hostile lines (injection, JSON/Markdown breakers, ANSI, NUL, bidi, 1 MB line) in 16 responses (largest 294454 bytes): all well-formed, nothing outside untrusted_content wrappers, no stray stdout lines",
+      "EVIDENCE: mcp-security/http-auth \u2014 no token: 401, wrong token: 401, token in URL: 401, foreign Origin: 403, foreign Host: 403 (even with the valid token); valid request still served",
+      "EVIDENCE: mcp-security/http-grants \u2014 over HTTP: no-grant and cross-session refusals, secret sweep clean over 763042 bytes (42 paged events), revocation mid-session refused; 31 audit lines, all transport=http, 3 refusals, no secret",
+      "EVIDENCE: mcp-security/revocation \u2014 grant revoked mid-connection: next two calls refused, audit shows ok,ok,refused,refused",
+      "EVIDENCE: mcp-security/no-grant \u2014 13/13 tools refused with no grant, 13 audit lines (refused), no session id or secret in any refusal",
+      "EVIDENCE: mcp-security/secret-sweep \u2014 12 planted literals absent from 780957 response bytes over 13 tools x 2 sessions (every call succeeded) + 42 paged events + 8 free-text probes (1002 redactions, per tool in session 1: {\"compare_runs\": 0, \"get_incident_report\": 0, \"get_incident_timeline\": 159, \"get_inventory\": 5, \"get_metric_series\": 0, \"get_previous_run\": 487, \"get_sharing_scope\": 0, \"get_test_result\": 4, \"list_boots\": 2, \"list_metrics\": 0, \"list_sessions\": 0, \"list_test_results\": 0, \"search_events\": 164}) and from the audit log; invalid UTF-8 log lines cannot be stored (Event.message is a String), so none were planted",
+      "EVIDENCE: helper-boundary/class-split \u2014 per-class install names enforced (other verbs: exit 9, unknown name: exit 9, own class: needs root)",
+      "EVIDENCE: helper-boundary/unprivileged \u2014 4 privileged verbs refused without root (exit 4, one JSON line, codes [\"not_privileged\", \"not_privileged\", \"not_privileged\", \"not_privileged\"]); capabilities works; no tool executed",
+      "EVIDENCE: helper-boundary/hostile-argv \u2014 26/26 hostile argument vectors rejected before any execution (non-zero exit, no marker file written)",
+      "EVIDENCE: previous-boot/journal-not-retained \u2014 boot not listed and boot vanished while reading -> BootNotRetained (with the oldest retained time); absent / denied / failing / not-asked journals each get their own reason; the limits are written into `missing`",
+      "EVIDENCE: previous-boot/alignment \u2014 3 journal lines of boot A aligned to the last sample (offsets [-90000, -5000, 20000]), 1 foreign-boot line dropped and counted, next boot B found 310 s later",
+      "EVIDENCE: previous-boot/classification \u2014 journal quiet -> power loss suspected; Power-Off from PID 1 -> clean shutdown seen; kernel panic -> evidence of crash; forged shutdown line from a process ignored; no journal -> no claim, limits stated",
+      "EVIDENCE: previous-boot/markdown \u2014 export of an unterminated session carries a previous-run section; journal wording: - only events the recorder stored were examined; the system journal itself was not consulted here",
+      "EVIDENCE: previous-boot/store-journal \u2014 the analysis layer's own StoreJournal (no injected journal) returns 3 recorded events of boot A aligned to the last sample (offsets [-20000, -3000, 4000]), drops boot B, and states `not from the system journal`; ending class PowerLossOrHardResetSuspected",
+      "EVIDENCE: previous-boot/torn-tail \u2014 83 torn bytes at the end of boot A: analysis says `last write of the recording is incomplete` with the possible causes and cites it as a reason; Markdown export states the torn bytes and `may be missing` and lists it as missing data",
+      "EVIDENCE: crash-truth/survived-stall \u2014 RCU stall 30 s before the last sample, clean shutdown 170 min later in the journal: classified PowerLossOrHardResetSuspected (Uncertain); MCP and export do not claim Verified",
+      "EVIDENCE: crash-truth/default-incident-anchor \u2014 events-only tail after 20 min of metrics: GUI default request, MCP get_incident_report and the Markdown export all list [\"kernel-panic\", \"machine-check\"]; the report says metrics stopped early"
+    ],
+    "log": "target/evidence/logs/e2e-evidence.log",
+    "ok": true
+  },
+  "generated": "2026-12-21T09:33:18.318045249Z",
+  "git": {
+    "commit": "353b0f094ddfdf6117d561784249e64ede1d033e",
+    "uncommitted_paths": null
+  },
+  "gpu_adapters": [
+    {
+      "backend": "Vulkan",
+      "device_id": 8712,
+      "device_type": "DiscreteGpu",
+      "driver": "NVIDIA",
+      "driver_info": "615.78.08",
+      "is_software": false,
+      "max_buffer_size": 4294967295,
+      "max_storage_buffer_binding_size": 2147483644,
+      "max_texture_dimension_2d": 32768,
+      "name": "NVIDIA GeForce RTX 3080 Ti",
+      "pci_bus_id": "0000:08:00.0",
+      "subgroup_max_size": 32,
+      "subgroup_min_size": 32,
+      "vendor_id": 4318,
+      "vendor_name": "NVIDIA",
+      "vulkan_api_version": {
+        "Unavailable": {
+          "detail": "wgpu's safe API does not expose VkPhysicalDeviceProperties::apiVersion; read it from vulkaninfo or the inventory crate",
+          "kind": "Unsupported"
+        }
+      }
+    },
+    {
+      "backend": "Vulkan",
+      "device_id": 0,
+      "device_type": "Cpu",
+      "driver": "llvmpipe",
+      "driver_info": "Mesa 26.3.2 (LLVM 22.1.8)",
+      "is_software": true,
+      "max_buffer_size": 2147483647,
+      "max_storage_buffer_binding_size": 134217728,
+      "max_texture_dimension_2d": 16384,
+      "name": "llvmpipe (LLVM 22.1.8, 256 bits)",
+      "pci_bus_id": "",
+      "subgroup_max_size": 8,
+      "subgroup_min_size": 8,
+      "vendor_id": 65541,
+      "vendor_name": "Mesa (software)",
+      "vulkan_api_version": {
+        "Unavailable": {
+          "detail": "wgpu's safe API does not expose VkPhysicalDeviceProperties::apiVersion; read it from vulkaninfo or the inventory crate",
+          "kind": "Unsupported"
+        }
+      }
+    }
+  ],
+  "install": {
+    "commit": "b668aca7c2773d363288f89e46063f43d4024ac3",
+    "dirty_paths": [],
+    "distros": [
+      {
+        "checks": [
+          {
+            "detail": "packages built in the fedora container in 5.1 min",
+            "name": "build",
+            "status": "PASS"
+          },
+          {
+            "detail": "rustc 1.98.1 (48a229cea 2026-09-01), Fedora Linux 45 (Container Image), glibc ldd (GNU libc) 2.44",
+            "name": "build-toolchain",
+            "status": "INFO"
+          },
+          {
+            "detail": "binaries need glibc 2.44 or newer",
+            "name": "glibc-floor",
+            "status": "INFO"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)",
+            "name": "tarball-assembled",
+            "status": "INFO"
+          },
+          {
+            "detail": "Fedora Linux 45 (Container Image), kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44",
+            "name": "environment",
+            "status": "INFO"
+          },
+          {
+            "detail": "no hypsicare file before the install",
+            "name": "clean-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-1.fc45.x86_64.rpm installed with the native package manager",
+            "name": "install",
+            "status": "PASS"
+          },
+          {
+            "detail": "24 paths in the package database",
+            "name": "file-count",
+            "status": "INFO"
+          },
+          {
+            "detail": "4 binaries and 5 helper names are 0755 root:root",
+            "name": "binaries-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "no setuid/setgid/sticky bit anywhere in the package",
+            "name": "helper-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "no group/world-writable file",
+            "name": "not-writable-by-others",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)",
+            "name": "helper-links",
+            "status": "INFO"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.helper.policy",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.desktop",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.metainfo.xml",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:hypsicared.service",
+            "status": "PASS"
+          },
+          {
+            "detail": "hicolor 16..512 installed",
+            "name": "icons",
+            "status": "PASS"
+          },
+          {
+            "detail": "licence text in /usr/share/doc/hypsicare",
+            "name": "licence-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target",
+            "name": "man-page",
+            "status": "PASS"
+          },
+          {
+            "detail": "THIRD-PARTY-NOTICES.md installed",
+            "name": "notices-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists (3 actions)",
+            "name": "polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "ExecStart /usr/bin/hypsicared exists",
+            "name": "unit-exec",
+            "status": "PASS"
+          },
+          {
+            "detail": "no enablement link shipped",
+            "name": "unit-not-enabled",
+            "status": "PASS"
+          },
+          {
+            "detail": "all linked libraries resolve",
+            "name": "ldd",
+            "status": "PASS"
+          },
+          {
+            "detail": "installed desktop-file-validate, appstream, software Vulkan",
+            "name": "test-tools",
+            "status": "PASS"
+          },
+          {
+            "detail": "binaries need glibc 2.44 or newer; this image has 2.44",
+            "name": "glibc-vs-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file capability on any installed binary",
+            "name": "no-file-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.0",
+            "name": "daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"--version\",\"data\":{\"name\":\"hypsicare-helper\",\"version\":\"0.1.0\"},\"tool\":null,\"exit_status\":null,\"helper_version\":\"0.1.0\"}",
+            "name": "helper-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "valid",
+            "name": "desktop-file-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "\u2714 Validation was successful: pedantic: 1",
+            "name": "appstream-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, 314 metrics declared, 280 with a value, session ended cleanly",
+            "name": "daemon-once",
+            "status": "PASS"
+          },
+          {
+            "detail": "34 metrics reported as unavailable instead of a value",
+            "name": "daemon-unavailable-states",
+            "status": "PASS"
+          },
+          {
+            "detail": "initialize + tools/list over stdio, 13 tools with annotations",
+            "name": "mcp-roundtrip",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, ok:true",
+            "name": "helper-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"capabilities\",\"data\":{\"installation\":\"hypsicare-helper-dmi-read\",\"root\":true,\"tool_dirs\":[\"/usr/sbin\",\"/usr/bin\",\"/sbin\",\"/bin\"],\"tools\":{\"dm",
+            "name": "helper-class-name",
+            "status": "INFO"
+          },
+          {
+            "detail": "dmi-read name refuses smart-read (exit 9)",
+            "name": "helper-class-enforced",
+            "status": "PASS"
+          },
+          {
+            "detail": "overview rendered headless, 260930 bytes",
+            "name": "gui-screenshot",
+            "status": "PASS"
+          },
+          {
+            "detail": "session written under the old version",
+            "name": "upgrade-precreate",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.1-1.fc45.x86_64.rpm installed over 0.1.0",
+            "name": "upgrade-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.1",
+            "name": "upgrade-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.1",
+            "name": "upgrade-daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "upgrade-mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "package database says 0.1.1",
+            "name": "upgrade-db-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "5 data files (runtime/ lock files excluded) byte-identical after the upgrade",
+            "name": "upgrade-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "new version writes a session next to the old data (exit 0)",
+            "name": "upgrade-data-readable",
+            "status": "PASS"
+          },
+          {
+            "detail": "all pre-existing files still present and unchanged after the new version ran",
+            "name": "upgrade-data-preserved",
+            "status": "PASS"
+          },
+          {
+            "detail": "files dropped by the new version are gone",
+            "name": "upgrade-no-stale-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "still no setuid bit",
+            "name": "upgrade-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "package removed",
+            "name": "remove",
+            "status": "PASS"
+          },
+          {
+            "detail": "package no longer registered",
+            "name": "remove-db",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file of the package remains",
+            "name": "remove-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "no path named hypsicare remains outside user data",
+            "name": "remove-leftovers",
+            "status": "PASS"
+          },
+          {
+            "detail": "user data under HYPSICARE_HOME survived the removal",
+            "name": "remove-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root",
+            "name": "tarball-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "tarball-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "the helper and its 3 action names are one inode (4 links)",
+            "name": "tarball-helper-links",
+            "status": "PASS"
+          },
+          {
+            "detail": "0755 root:root, no special bits",
+            "name": "tarball-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists",
+            "name": "tarball-polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "every MANIFEST entry is installed",
+            "name": "tarball-manifest",
+            "status": "PASS"
+          },
+          {
+            "detail": "uninstall.sh removed every file and directory it installed",
+            "name": "tarball-uninstall",
+            "status": "PASS"
+          },
+          {
+            "detail": "complete",
+            "name": "end",
+            "status": "INFO"
+          }
+        ],
+        "family": "rpm",
+        "groups": {
+          "build": "PASS",
+          "install": "PASS",
+          "launch": "PASS",
+          "removal": "PASS",
+          "upgrade": "PASS"
+        },
+        "id": "fedora",
+        "image": "registry.fedoraproject.org/fedora:latest",
+        "image_id": "60bbdfee13df",
+        "overall": "PASS",
+        "packages_built_in": "fedora container"
+      },
+      {
+        "checks": [
+          {
+            "detail": "packages built in the debian container in 4.4 min",
+            "name": "build",
+            "status": "PASS"
+          },
+          {
+            "detail": "rustc 1.98.1 (48a229cea 2026-09-01), Debian GNU/Linux 13 (trixie), glibc ldd (Debian GLIBC 2.41-12+deb13u6) 2.41",
+            "name": "build-toolchain",
+            "status": "INFO"
+          },
+          {
+            "detail": "binaries need glibc 2.39 or newer",
+            "name": "glibc-floor",
+            "status": "INFO"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)",
+            "name": "tarball-assembled",
+            "status": "INFO"
+          },
+          {
+            "detail": "binaries need glibc 2.39; the deb declares libc6 (>= 2.39)",
+            "name": "deb-libc6-depends-0.1.0",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.0-1_amd64.deb (cargo-deb on the host around binaries built in the container)",
+            "name": "deb-assembled",
+            "status": "INFO"
+          },
+          {
+            "detail": "binaries need glibc 2.39; the deb declares libc6 (>= 2.39)",
+            "name": "deb-libc6-depends-0.1.1",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.1-1_amd64.deb (cargo-deb on the host around binaries built in the container)",
+            "name": "deb-assembled",
+            "status": "INFO"
+          },
+          {
+            "detail": "Debian GNU/Linux 13 (trixie), kernel 7.3.8-201.nobara.fc44.x86_64, ldd (Debian GLIBC 2.41-12+deb13u6) 2.41",
+            "name": "environment",
+            "status": "INFO"
+          },
+          {
+            "detail": "no hypsicare file before the install",
+            "name": "clean-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.0-1_amd64.deb installed with the native package manager",
+            "name": "install",
+            "status": "PASS"
+          },
+          {
+            "detail": "56 paths in the package database",
+            "name": "file-count",
+            "status": "INFO"
+          },
+          {
+            "detail": "4 binaries and 5 helper names are 0755 root:root",
+            "name": "binaries-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "no setuid/setgid/sticky bit anywhere in the package",
+            "name": "helper-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "no group/world-writable file",
+            "name": "not-writable-by-others",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-helper has 1 link(s) (hard links on rpm/arch, copies on deb)",
+            "name": "helper-links",
+            "status": "INFO"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.helper.policy",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.desktop",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.metainfo.xml",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:hypsicared.service",
+            "status": "PASS"
+          },
+          {
+            "detail": "hicolor 16..512 installed",
+            "name": "icons",
+            "status": "PASS"
+          },
+          {
+            "detail": "licence text in /usr/share/doc/hypsicare",
+            "name": "licence-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target",
+            "name": "man-page",
+            "status": "PASS"
+          },
+          {
+            "detail": "THIRD-PARTY-NOTICES.md installed",
+            "name": "notices-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists (3 actions)",
+            "name": "polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "ExecStart /usr/bin/hypsicared exists",
+            "name": "unit-exec",
+            "status": "PASS"
+          },
+          {
+            "detail": "no enablement link shipped",
+            "name": "unit-not-enabled",
+            "status": "PASS"
+          },
+          {
+            "detail": "all linked libraries resolve",
+            "name": "ldd",
+            "status": "PASS"
+          },
+          {
+            "detail": "installed desktop-file-validate, appstream, software Vulkan",
+            "name": "test-tools",
+            "status": "PASS"
+          },
+          {
+            "detail": "binaries need glibc 2.39 or newer; this image has 2.41",
+            "name": "glibc-vs-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file capability on any installed binary",
+            "name": "no-file-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.0",
+            "name": "daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"--version\",\"data\":{\"name\":\"hypsicare-helper\",\"version\":\"0.1.0\"},\"tool\":null,\"exit_status\":null,\"helper_version\":\"0.1.0\"}",
+            "name": "helper-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "valid",
+            "name": "desktop-file-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "? Validation was successful: pedantic: 1",
+            "name": "appstream-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, 314 metrics declared, 280 with a value, session ended cleanly",
+            "name": "daemon-once",
+            "status": "PASS"
+          },
+          {
+            "detail": "34 metrics reported as unavailable instead of a value",
+            "name": "daemon-unavailable-states",
+            "status": "PASS"
+          },
+          {
+            "detail": "initialize + tools/list over stdio, 13 tools with annotations",
+            "name": "mcp-roundtrip",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, ok:true",
+            "name": "helper-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"capabilities\",\"data\":{\"installation\":\"hypsicare-helper-dmi-read\",\"root\":true,\"tool_dirs\":[\"/usr/sbin\",\"/usr/bin\",\"/sbin\",\"/bin\"],\"tools\":{\"dm",
+            "name": "helper-class-name",
+            "status": "INFO"
+          },
+          {
+            "detail": "dmi-read name refuses smart-read (exit 9)",
+            "name": "helper-class-enforced",
+            "status": "PASS"
+          },
+          {
+            "detail": "overview rendered headless, 261145 bytes",
+            "name": "gui-screenshot",
+            "status": "PASS"
+          },
+          {
+            "detail": "session written under the old version",
+            "name": "upgrade-precreate",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.1-1_amd64.deb installed over 0.1.0",
+            "name": "upgrade-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.1",
+            "name": "upgrade-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.1",
+            "name": "upgrade-daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "upgrade-mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "package database says 0.1.1-1",
+            "name": "upgrade-db-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "5 data files (runtime/ lock files excluded) byte-identical after the upgrade",
+            "name": "upgrade-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "new version writes a session next to the old data (exit 0)",
+            "name": "upgrade-data-readable",
+            "status": "PASS"
+          },
+          {
+            "detail": "all pre-existing files still present and unchanged after the new version ran",
+            "name": "upgrade-data-preserved",
+            "status": "PASS"
+          },
+          {
+            "detail": "files dropped by the new version are gone",
+            "name": "upgrade-no-stale-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "still no setuid bit",
+            "name": "upgrade-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "package removed",
+            "name": "remove",
+            "status": "PASS"
+          },
+          {
+            "detail": "package no longer registered",
+            "name": "remove-db",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file of the package remains",
+            "name": "remove-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "no path named hypsicare remains outside user data",
+            "name": "remove-leftovers",
+            "status": "PASS"
+          },
+          {
+            "detail": "user data under HYPSICARE_HOME survived the removal",
+            "name": "remove-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root",
+            "name": "tarball-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "tarball-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "the helper and its 3 action names are one inode (4 links)",
+            "name": "tarball-helper-links",
+            "status": "PASS"
+          },
+          {
+            "detail": "0755 root:root, no special bits",
+            "name": "tarball-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists",
+            "name": "tarball-polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "every MANIFEST entry is installed",
+            "name": "tarball-manifest",
+            "status": "PASS"
+          },
+          {
+            "detail": "uninstall.sh removed every file and directory it installed",
+            "name": "tarball-uninstall",
+            "status": "PASS"
+          },
+          {
+            "detail": "complete",
+            "name": "end",
+            "status": "INFO"
+          }
+        ],
+        "family": "deb",
+        "groups": {
+          "build": "PASS",
+          "install": "PASS",
+          "launch": "PASS",
+          "removal": "PASS",
+          "upgrade": "PASS"
+        },
+        "id": "debian",
+        "image": "docker.io/library/debian:stable",
+        "image_id": "5712f4963acc",
+        "overall": "PASS",
+        "packages_built_in": "debian container"
+      },
+      {
+        "checks": [
+          {
+            "detail": "reusing the packages built in the debian container",
+            "name": "debian-build",
+            "status": "INFO"
+          },
+          {
+            "detail": "installs the packages built in the debian container (same format, glibc not newer than this image's)",
+            "name": "packages-from",
+            "status": "INFO"
+          },
+          {
+            "detail": "Ubuntu 26.04.1 LTS, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (Ubuntu GLIBC 2.43-2ubuntu2.7) 2.43",
+            "name": "environment",
+            "status": "INFO"
+          },
+          {
+            "detail": "no hypsicare file before the install",
+            "name": "clean-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.0-1_amd64.deb installed with the native package manager",
+            "name": "install",
+            "status": "PASS"
+          },
+          {
+            "detail": "56 paths in the package database",
+            "name": "file-count",
+            "status": "INFO"
+          },
+          {
+            "detail": "4 binaries and 5 helper names are 0755 root:root",
+            "name": "binaries-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "no setuid/setgid/sticky bit anywhere in the package",
+            "name": "helper-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "no group/world-writable file",
+            "name": "not-writable-by-others",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-helper has 1 link(s) (hard links on rpm/arch, copies on deb)",
+            "name": "helper-links",
+            "status": "INFO"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.helper.policy",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.desktop",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.metainfo.xml",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:hypsicared.service",
+            "status": "PASS"
+          },
+          {
+            "detail": "hicolor 16..512 installed",
+            "name": "icons",
+            "status": "PASS"
+          },
+          {
+            "detail": "licence text in /usr/share/doc/hypsicare",
+            "name": "licence-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target",
+            "name": "man-page",
+            "status": "PASS"
+          },
+          {
+            "detail": "THIRD-PARTY-NOTICES.md installed",
+            "name": "notices-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists (3 actions)",
+            "name": "polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "ExecStart /usr/bin/hypsicared exists",
+            "name": "unit-exec",
+            "status": "PASS"
+          },
+          {
+            "detail": "no enablement link shipped",
+            "name": "unit-not-enabled",
+            "status": "PASS"
+          },
+          {
+            "detail": "all linked libraries resolve",
+            "name": "ldd",
+            "status": "PASS"
+          },
+          {
+            "detail": "installed desktop-file-validate, appstream, software Vulkan",
+            "name": "test-tools",
+            "status": "PASS"
+          },
+          {
+            "detail": "binaries need glibc 2.39 or newer; this image has 2.43",
+            "name": "glibc-vs-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file capability on any installed binary",
+            "name": "no-file-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.0",
+            "name": "daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"--version\",\"data\":{\"name\":\"hypsicare-helper\",\"version\":\"0.1.0\"},\"tool\":null,\"exit_status\":null,\"helper_version\":\"0.1.0\"}",
+            "name": "helper-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "valid",
+            "name": "desktop-file-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "\u2714 Validation was successful: pedantic: 1",
+            "name": "appstream-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, 314 metrics declared, 284 with a value, session ended cleanly",
+            "name": "daemon-once",
+            "status": "PASS"
+          },
+          {
+            "detail": "30 metrics reported as unavailable instead of a value",
+            "name": "daemon-unavailable-states",
+            "status": "PASS"
+          },
+          {
+            "detail": "initialize + tools/list over stdio, 13 tools with annotations",
+            "name": "mcp-roundtrip",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, ok:true",
+            "name": "helper-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"capabilities\",\"data\":{\"installation\":\"hypsicare-helper-dmi-read\",\"root\":true,\"tool_dirs\":[\"/usr/sbin\",\"/usr/bin\",\"/sbin\",\"/bin\"],\"tools\":{\"dm",
+            "name": "helper-class-name",
+            "status": "INFO"
+          },
+          {
+            "detail": "dmi-read name refuses smart-read (exit 9)",
+            "name": "helper-class-enforced",
+            "status": "PASS"
+          },
+          {
+            "detail": "overview rendered headless, 261016 bytes",
+            "name": "gui-screenshot",
+            "status": "PASS"
+          },
+          {
+            "detail": "session written under the old version",
+            "name": "upgrade-precreate",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare_0.1.1-1_amd64.deb installed over 0.1.0",
+            "name": "upgrade-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.1",
+            "name": "upgrade-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.1",
+            "name": "upgrade-daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "upgrade-mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "package database says 0.1.1-1",
+            "name": "upgrade-db-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "5 data files (runtime/ lock files excluded) byte-identical after the upgrade",
+            "name": "upgrade-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "new version writes a session next to the old data (exit 0)",
+            "name": "upgrade-data-readable",
+            "status": "PASS"
+          },
+          {
+            "detail": "all pre-existing files still present and unchanged after the new version ran",
+            "name": "upgrade-data-preserved",
+            "status": "PASS"
+          },
+          {
+            "detail": "files dropped by the new version are gone",
+            "name": "upgrade-no-stale-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "still no setuid bit",
+            "name": "upgrade-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "package removed",
+            "name": "remove",
+            "status": "PASS"
+          },
+          {
+            "detail": "package no longer registered",
+            "name": "remove-db",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file of the package remains",
+            "name": "remove-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "no path named hypsicare remains outside user data",
+            "name": "remove-leftovers",
+            "status": "PASS"
+          },
+          {
+            "detail": "user data under HYPSICARE_HOME survived the removal",
+            "name": "remove-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root",
+            "name": "tarball-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "tarball-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "the helper and its 3 action names are one inode (4 links)",
+            "name": "tarball-helper-links",
+            "status": "PASS"
+          },
+          {
+            "detail": "0755 root:root, no special bits",
+            "name": "tarball-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists",
+            "name": "tarball-polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "every MANIFEST entry is installed",
+            "name": "tarball-manifest",
+            "status": "PASS"
+          },
+          {
+            "detail": "uninstall.sh removed every file and directory it installed",
+            "name": "tarball-uninstall",
+            "status": "PASS"
+          },
+          {
+            "detail": "complete",
+            "name": "end",
+            "status": "INFO"
+          }
+        ],
+        "family": "deb",
+        "groups": {
+          "build": "reused",
+          "install": "PASS",
+          "launch": "PASS",
+          "removal": "PASS",
+          "upgrade": "PASS"
+        },
+        "id": "ubuntu",
+        "image": "docker.io/library/ubuntu:latest",
+        "image_id": "5460c829cde1",
+        "overall": "PASS",
+        "packages_built_in": "debian container (reused)"
+      },
+      {
+        "checks": [
+          {
+            "detail": "packages built in the arch container in 4.6 min",
+            "name": "build",
+            "status": "PASS"
+          },
+          {
+            "detail": "rustc 1.98.1 (48a229cea 2026-09-01), Arch Linux, glibc ldd (GNU libc) 2.44",
+            "name": "build-toolchain",
+            "status": "INFO"
+          },
+          {
+            "detail": "binaries need glibc 2.44 or newer",
+            "name": "glibc-floor",
+            "status": "INFO"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)",
+            "name": "tarball-assembled",
+            "status": "INFO"
+          },
+          {
+            "detail": "Arch Linux, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44",
+            "name": "environment",
+            "status": "INFO"
+          },
+          {
+            "detail": "no hypsicare file before the install",
+            "name": "clean-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-1-x86_64.pkg.tar.zst installed with the native package manager",
+            "name": "install",
+            "status": "PASS"
+          },
+          {
+            "detail": "22 paths in the package database",
+            "name": "file-count",
+            "status": "INFO"
+          },
+          {
+            "detail": "4 binaries and 5 helper names are 0755 root:root",
+            "name": "binaries-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "no setuid/setgid/sticky bit anywhere in the package",
+            "name": "helper-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "no group/world-writable file",
+            "name": "not-writable-by-others",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)",
+            "name": "helper-links",
+            "status": "INFO"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.helper.policy",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.desktop",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.metainfo.xml",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:hypsicared.service",
+            "status": "PASS"
+          },
+          {
+            "detail": "hicolor 16..512 installed",
+            "name": "icons",
+            "status": "PASS"
+          },
+          {
+            "detail": "licence text in /usr/share/doc/hypsicare",
+            "name": "licence-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target",
+            "name": "man-page",
+            "status": "PASS"
+          },
+          {
+            "detail": "THIRD-PARTY-NOTICES.md installed",
+            "name": "notices-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists (3 actions)",
+            "name": "polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "ExecStart /usr/bin/hypsicared exists",
+            "name": "unit-exec",
+            "status": "PASS"
+          },
+          {
+            "detail": "no enablement link shipped",
+            "name": "unit-not-enabled",
+            "status": "PASS"
+          },
+          {
+            "detail": "all linked libraries resolve",
+            "name": "ldd",
+            "status": "PASS"
+          },
+          {
+            "detail": "installed desktop-file-validate, appstream, software Vulkan",
+            "name": "test-tools",
+            "status": "PASS"
+          },
+          {
+            "detail": "binaries need glibc 2.44 or newer; this image has 2.44",
+            "name": "glibc-vs-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file capability on any installed binary",
+            "name": "no-file-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.0",
+            "name": "daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"--version\",\"data\":{\"name\":\"hypsicare-helper\",\"version\":\"0.1.0\"},\"tool\":null,\"exit_status\":null,\"helper_version\":\"0.1.0\"}",
+            "name": "helper-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "valid",
+            "name": "desktop-file-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "\u2714 Validation was successful: pedantic: 1",
+            "name": "appstream-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, 314 metrics declared, 284 with a value, session ended cleanly",
+            "name": "daemon-once",
+            "status": "PASS"
+          },
+          {
+            "detail": "30 metrics reported as unavailable instead of a value",
+            "name": "daemon-unavailable-states",
+            "status": "PASS"
+          },
+          {
+            "detail": "initialize + tools/list over stdio, 13 tools with annotations",
+            "name": "mcp-roundtrip",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, ok:true",
+            "name": "helper-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"capabilities\",\"data\":{\"installation\":\"hypsicare-helper-dmi-read\",\"root\":true,\"tool_dirs\":[\"/usr/sbin\",\"/usr/bin\",\"/sbin\",\"/bin\"],\"tools\":{\"dm",
+            "name": "helper-class-name",
+            "status": "INFO"
+          },
+          {
+            "detail": "dmi-read name refuses smart-read (exit 9)",
+            "name": "helper-class-enforced",
+            "status": "PASS"
+          },
+          {
+            "detail": "overview rendered headless, 260801 bytes",
+            "name": "gui-screenshot",
+            "status": "PASS"
+          },
+          {
+            "detail": "session written under the old version",
+            "name": "upgrade-precreate",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.1-1-x86_64.pkg.tar.zst installed over 0.1.0",
+            "name": "upgrade-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.1",
+            "name": "upgrade-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.1",
+            "name": "upgrade-daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "upgrade-mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "package database says 0.1.1",
+            "name": "upgrade-db-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "5 data files (runtime/ lock files excluded) byte-identical after the upgrade",
+            "name": "upgrade-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "new version writes a session next to the old data (exit 0)",
+            "name": "upgrade-data-readable",
+            "status": "PASS"
+          },
+          {
+            "detail": "all pre-existing files still present and unchanged after the new version ran",
+            "name": "upgrade-data-preserved",
+            "status": "PASS"
+          },
+          {
+            "detail": "files dropped by the new version are gone",
+            "name": "upgrade-no-stale-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "still no setuid bit",
+            "name": "upgrade-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "package removed",
+            "name": "remove",
+            "status": "PASS"
+          },
+          {
+            "detail": "package no longer registered",
+            "name": "remove-db",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file of the package remains",
+            "name": "remove-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "no path named hypsicare remains outside user data",
+            "name": "remove-leftovers",
+            "status": "PASS"
+          },
+          {
+            "detail": "user data under HYPSICARE_HOME survived the removal",
+            "name": "remove-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root",
+            "name": "tarball-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "tarball-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "the helper and its 3 action names are one inode (4 links)",
+            "name": "tarball-helper-links",
+            "status": "PASS"
+          },
+          {
+            "detail": "0755 root:root, no special bits",
+            "name": "tarball-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists",
+            "name": "tarball-polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "every MANIFEST entry is installed",
+            "name": "tarball-manifest",
+            "status": "PASS"
+          },
+          {
+            "detail": "uninstall.sh removed every file and directory it installed",
+            "name": "tarball-uninstall",
+            "status": "PASS"
+          },
+          {
+            "detail": "complete",
+            "name": "end",
+            "status": "INFO"
+          }
+        ],
+        "family": "arch",
+        "groups": {
+          "build": "PASS",
+          "install": "PASS",
+          "launch": "PASS",
+          "removal": "PASS",
+          "upgrade": "PASS"
+        },
+        "id": "arch",
+        "image": "docker.io/archlinux/archlinux:latest",
+        "image_id": "bb27bd49b4aa",
+        "overall": "PASS",
+        "packages_built_in": "arch container"
+      },
+      {
+        "checks": [
+          {
+            "detail": "reusing the packages built in the arch container",
+            "name": "arch-build",
+            "status": "INFO"
+          },
+          {
+            "detail": "installs the packages built in the arch container (same format, glibc not newer than this image's)",
+            "name": "packages-from",
+            "status": "INFO"
+          },
+          {
+            "detail": "CachyOS, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44",
+            "name": "environment",
+            "status": "INFO"
+          },
+          {
+            "detail": "no hypsicare file before the install",
+            "name": "clean-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-1-x86_64.pkg.tar.zst installed with the native package manager",
+            "name": "install",
+            "status": "PASS"
+          },
+          {
+            "detail": "22 paths in the package database",
+            "name": "file-count",
+            "status": "INFO"
+          },
+          {
+            "detail": "4 binaries and 5 helper names are 0755 root:root",
+            "name": "binaries-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "no setuid/setgid/sticky bit anywhere in the package",
+            "name": "helper-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "no group/world-writable file",
+            "name": "not-writable-by-others",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)",
+            "name": "helper-links",
+            "status": "INFO"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.helper.policy",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.desktop",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:org.hypsicare.Hypsicare.metainfo.xml",
+            "status": "PASS"
+          },
+          {
+            "detail": "644 root:root",
+            "name": "file:hypsicared.service",
+            "status": "PASS"
+          },
+          {
+            "detail": "hicolor 16..512 installed",
+            "name": "icons",
+            "status": "PASS"
+          },
+          {
+            "detail": "licence text in /usr/share/doc/hypsicare",
+            "name": "licence-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "/usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target",
+            "name": "man-page",
+            "status": "PASS"
+          },
+          {
+            "detail": "THIRD-PARTY-NOTICES.md installed",
+            "name": "notices-doc",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists (3 actions)",
+            "name": "polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "ExecStart /usr/bin/hypsicared exists",
+            "name": "unit-exec",
+            "status": "PASS"
+          },
+          {
+            "detail": "no enablement link shipped",
+            "name": "unit-not-enabled",
+            "status": "PASS"
+          },
+          {
+            "detail": "all linked libraries resolve",
+            "name": "ldd",
+            "status": "PASS"
+          },
+          {
+            "detail": "installed desktop-file-validate, appstream, software Vulkan",
+            "name": "test-tools",
+            "status": "PASS"
+          },
+          {
+            "detail": "binaries need glibc 2.44 or newer; this image has 2.44",
+            "name": "glibc-vs-image",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file capability on any installed binary",
+            "name": "no-file-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.0",
+            "name": "daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"--version\",\"data\":{\"name\":\"hypsicare-helper\",\"version\":\"0.1.0\"},\"tool\":null,\"exit_status\":null,\"helper_version\":\"0.1.0\"}",
+            "name": "helper-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "valid",
+            "name": "desktop-file-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "\u2714 Validation was successful: pedantic: 1",
+            "name": "appstream-validate",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, 314 metrics declared, 280 with a value, session ended cleanly",
+            "name": "daemon-once",
+            "status": "PASS"
+          },
+          {
+            "detail": "34 metrics reported as unavailable instead of a value",
+            "name": "daemon-unavailable-states",
+            "status": "PASS"
+          },
+          {
+            "detail": "initialize + tools/list over stdio, 13 tools with annotations",
+            "name": "mcp-roundtrip",
+            "status": "PASS"
+          },
+          {
+            "detail": "exit 0, ok:true",
+            "name": "helper-capabilities",
+            "status": "PASS"
+          },
+          {
+            "detail": "{\"ok\":true,\"verb\":\"capabilities\",\"data\":{\"installation\":\"hypsicare-helper-dmi-read\",\"root\":true,\"tool_dirs\":[\"/usr/sbin\",\"/usr/bin\",\"/sbin\",\"/bin\"],\"tools\":{\"dm",
+            "name": "helper-class-name",
+            "status": "INFO"
+          },
+          {
+            "detail": "dmi-read name refuses smart-read (exit 9)",
+            "name": "helper-class-enforced",
+            "status": "PASS"
+          },
+          {
+            "detail": "overview rendered headless, 260852 bytes",
+            "name": "gui-screenshot",
+            "status": "PASS"
+          },
+          {
+            "detail": "session written under the old version",
+            "name": "upgrade-precreate",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.1-1-x86_64.pkg.tar.zst installed over 0.1.0",
+            "name": "upgrade-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.1",
+            "name": "upgrade-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicared 0.1.1",
+            "name": "upgrade-daemon-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)",
+            "name": "upgrade-mcp-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "package database says 0.1.1",
+            "name": "upgrade-db-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "5 data files (runtime/ lock files excluded) byte-identical after the upgrade",
+            "name": "upgrade-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "new version writes a session next to the old data (exit 0)",
+            "name": "upgrade-data-readable",
+            "status": "PASS"
+          },
+          {
+            "detail": "all pre-existing files still present and unchanged after the new version ran",
+            "name": "upgrade-data-preserved",
+            "status": "PASS"
+          },
+          {
+            "detail": "files dropped by the new version are gone",
+            "name": "upgrade-no-stale-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "still no setuid bit",
+            "name": "upgrade-not-setuid",
+            "status": "PASS"
+          },
+          {
+            "detail": "package removed",
+            "name": "remove",
+            "status": "PASS"
+          },
+          {
+            "detail": "package no longer registered",
+            "name": "remove-db",
+            "status": "PASS"
+          },
+          {
+            "detail": "no file of the package remains",
+            "name": "remove-files",
+            "status": "PASS"
+          },
+          {
+            "detail": "no path named hypsicare remains outside user data",
+            "name": "remove-leftovers",
+            "status": "PASS"
+          },
+          {
+            "detail": "user data under HYPSICARE_HOME survived the removal",
+            "name": "remove-user-data",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root",
+            "name": "tarball-install",
+            "status": "PASS"
+          },
+          {
+            "detail": "hypsicare 0.1.0",
+            "name": "tarball-gui-version",
+            "status": "PASS"
+          },
+          {
+            "detail": "the helper and its 3 action names are one inode (4 links)",
+            "name": "tarball-helper-links",
+            "status": "PASS"
+          },
+          {
+            "detail": "0755 root:root, no special bits",
+            "name": "tarball-modes",
+            "status": "PASS"
+          },
+          {
+            "detail": "every exec.path in the policy exists",
+            "name": "tarball-polkit-paths",
+            "status": "PASS"
+          },
+          {
+            "detail": "every MANIFEST entry is installed",
+            "name": "tarball-manifest",
+            "status": "PASS"
+          },
+          {
+            "detail": "uninstall.sh removed every file and directory it installed",
+            "name": "tarball-uninstall",
+            "status": "PASS"
+          },
+          {
+            "detail": "complete",
+            "name": "end",
+            "status": "INFO"
+          }
+        ],
+        "family": "arch",
+        "groups": {
+          "build": "reused",
+          "install": "PASS",
+          "launch": "PASS",
+          "removal": "PASS",
+          "upgrade": "PASS"
+        },
+        "id": "cachyos",
+        "image": "docker.io/cachyos/cachyos:latest",
+        "image_id": "4d666fb1e755",
+        "overall": "PASS",
+        "packages_built_in": "arch container (reused)"
+      }
+    ],
+    "from": "0.1.0",
+    "generated": "2026-12-21T08:48:56.962094003Z",
+    "to": "0.1.1"
+  },
+  "screenshots": [
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-overview-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/overview-dark.png",
+      "secs": 0.500560234,
+      "sha256": "a2dc592ee3dd2fe526a38244484f7fd18e344607b5d227d19c926c9f1afc6883",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "overview"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-processes-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/processes-dark.png",
+      "secs": 0.400549586,
+      "sha256": "d63ff4b7063ab28eef57c9d9ed37a24e533cddb60380b78ac896eab3b61a1e89",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "processes"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-hardware-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/hardware-dark.png",
+      "secs": 0.400603939,
+      "sha256": "17df8ff45564dc0dc574a247811e98974cf09730d029de48537764f852a92515",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "hardware"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-stability-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/stability-dark.png",
+      "secs": 0.400601956,
+      "sha256": "1330aaaa77973b2e55b76b59525cea266be17ea127672def364c23c60a751166",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "stability"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-moose_bench-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/moose_bench-dark.png",
+      "secs": 0.400635639,
+      "sha256": "741d4aa3ef74d9948bad9d3095afd5872da7b342b02d25feddf8085ce412902c",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "moose_bench"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-results-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/results-dark.png",
+      "secs": 0.40056259,
+      "sha256": "1a95721694ec3f2cddcfcf416f44ee84778797282ef83f0cbc14c16407a4bb61",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "results"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-storage-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/storage-dark.png",
+      "secs": 0.400645538,
+      "sha256": "64107db45e68b54f3f4f47d6e9584432898f4537883dfedddff9055e46ab6208",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "storage"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-board-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/board-dark.png",
+      "secs": 0.400645117,
+      "sha256": "c17db8322732c4d512b34ee47c5ad35e5f4eaab0e7024e1bdbd43c0f7c81498e",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "board"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-devices-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/devices-dark.png",
+      "secs": 0.400600523,
+      "sha256": "af76130c1b0ecef7d4da974eeac1649adc8039644c113eedf8a8bb997bdf7e68",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "devices"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-services-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/services-dark.png",
+      "secs": 0.500714306,
+      "sha256": "6185c615ba762ba9ed7f010a3b97f102db5d62096df9bccaa0cddb98fde971c7",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "services"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-events-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/events-dark.png",
+      "secs": 0.500699188,
+      "sha256": "a353bbf7ea6aa94adef2b9e62b254dba2242b692f90899a1561b4dbad73928d9",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "events"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-os_stability-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/os_stability-dark.png",
+      "secs": 0.400619498,
+      "sha256": "a92ddea4f3b3c813fdeaa64fe78add083ea99ab1c73390c7fbe0ecfb55f533b8",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "os_stability"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-network-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/network-dark.png",
+      "secs": 0.400626452,
+      "sha256": "a2dd2b1dc69458ce319cb79bd30f18b068832b13e6dc60504f3cbbbfcd895ec7",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "network"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-timeline-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/timeline-dark.png",
+      "secs": 0.400650968,
+      "sha256": "4dab660bcc593c31b45243475883759b577065e8d25031b3a5d345ce914b598f",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "timeline"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-previous_run-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/previous_run-dark.png",
+      "secs": 0.400685083,
+      "sha256": "76987718943d543d23c63f4c43157de40453808526f43b3b87f326b64d6234be",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "previous_run"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-incident-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/incident-dark.png",
+      "secs": 0.400667289,
+      "sha256": "f3e65ce2f341e543c219fdeb0fafe11b1a2bb7252acaa97f9e88bcc7ae51e6b0",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "incident"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-ai_access-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/ai_access-dark.png",
+      "secs": 0.400621292,
+      "sha256": "9ac59c658f732f039fd1eb48d975c64d88033594886136cb259b135ac23e8c87",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "ai_access"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-export-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/export-dark.png",
+      "secs": 0.400617264,
+      "sha256": "f2cfa3532a2e332ccca3ecda41698fb3569888a1295aa4f7910b85d4f71f0c99",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "export"
+    },
+    {
+      "error": null,
+      "exit": 0,
+      "log": "target/evidence/logs/shot-settings-dark.log",
+      "ok": true,
+      "png": "target/evidence/shots/settings-dark.png",
+      "secs": 0.400666808,
+      "sha256": "b171e6bd55187fa3527c0989c22878011feeb0eeaa2c470921d6747c0019fe0e",
+      "size": "1280x720",
+      "theme": "dark",
+      "view": "settings"
+    }
+  ],
+  "steps": [
+    {
+      "log": "target/evidence/logs/fmt.log",
+      "name": "fmt",
+      "note": "",
+      "secs": 2.3017713410000002,
+      "status": "pass"
+    },
+    {
+      "log": "target/evidence/logs/clippy.log",
+      "name": "clippy",
+      "note": "",
+      "secs": 11.908209518,
+      "status": "pass"
+    },
+    {
+      "log": "target/evidence/logs/test.log",
+      "name": "test",
+      "note": "",
+      "secs": 763.418289201,
+      "status": "pass"
+    },
+    {
+      "log": "target/evidence/logs/deny.log",
+      "name": "deny",
+      "note": "",
+      "secs": 1.100911021,
+      "status": "pass"
+    },
+    {
+      "log": "target/evidence/logs/packaging.log",
+      "name": "packaging-files",
+      "note": "",
+      "secs": 0.0,
+      "status": "pass"
+    },
+    {
+      "log": "target/evidence/logs/release-build.log",
+      "name": "release-build",
+      "note": "",
+      "secs": 0.300437905,
+      "status": "pass"
+    }
+  ],
+  "tests": {
+    "per_package": {
+      "hypsicare-analyze": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 131
+      },
+      "hypsicare-app": {
+        "failed": 0,
+        "ignored": 5,
+        "passed": 697
+      },
+      "hypsicare-collect": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 117
+      },
+      "hypsicare-collect+hypsicare-inventory": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 19
+      },
+      "hypsicare-core": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 215
+      },
+      "hypsicare-e2e": {
+        "failed": 0,
+        "ignored": 3,
+        "passed": 49
+      },
+      "hypsicare-engines": {
+        "failed": 0,
+        "ignored": 6,
+        "passed": 161
+      },
+      "hypsicare-engines+hypsicare-helper": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 7
+      },
+      "hypsicare-gpu": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 113
+      },
+      "hypsicare-health": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 76
+      },
+      "hypsicare-helper": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 52
+      },
+      "hypsicare-inventory": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 71
+      },
+      "hypsicare-inventory+hypsicare-app": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 13
+      },
+      "hypsicare-mcp": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 90
+      },
+      "hypsicare-net": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 166
+      },
+      "hypsicare-recorder": {
+        "failed": 0,
+        "ignored": 1,
+        "passed": 91
+      },
+      "hypsicare-recorder+hypsicare-mcp": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 22
+      },
+      "hypsicare-report": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 59
+      },
+      "hypsicare-report+hypsicare-mcp": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 19
+      },
+      "hypsicare-report+hypsicare-mcp+hypsicare-app": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 39
+      },
+      "hypsicare-store": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 71
+      },
+      "hypsicare-sysmgmt": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 195
+      },
+      "xtask": {
+        "failed": 0,
+        "ignored": 0,
+        "passed": 17
+      }
+    },
+    "total": {
+      "failed": 0,
+      "ignored": 15,
+      "passed": 2490
+    }
+  },
+  "version": "0.1.0",
+  "versions": {
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "cargo_deny": "cargo-deny 0.22.3",
+    "cpu": "AMD Ryzen 9 3950X 16-Core Processor",
+    "distro": "Nobara",
+    "kernel": "7.3.8-201.nobara.fc44.x86_64",
+    "mem_total_kib": 32770724,
+    "podman": "podman version 5.8.9",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  }
+}

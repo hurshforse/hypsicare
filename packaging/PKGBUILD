@@ -1,0 +1,47 @@
+# Maintainer: The Hypsicare contributors
+# Builds from the source tarball (git archive plus packaging/). For an offline build point CARGO_HOME at a
+# directory whose config.toml replaces crates-io with a `cargo vendor` tree. makepkg refuses to run as root.
+#   HYP_VERSION=0.1.0 makepkg -f
+pkgname=hypsicare
+pkgver=${HYP_VERSION:-0.1.0}
+pkgrel=1
+pkgdesc='Diagnostics and stability suite for Linux'
+arch=(x86_64 aarch64)
+url='https://github.com/hurshforse/hypsicare'
+license=(GPL-3.0-or-later)
+depends=(glibc gcc-libs vulkan-icd-loader)
+makedepends=(rust gcc pkgconf zstd)
+optdepends=(
+    'polkit: privileged drive and memory reads through pkexec'
+    'smartmontools: drive SMART health'
+    'nvme-cli: NVMe health'
+    'iw: Wi-Fi details'
+    'dmidecode: memory module details'
+    'fwupd: firmware update status'
+    'vulkan-swrast: software Vulkan for headless screenshots'
+    'libxkbcommon: keyboard input on X11 and Wayland'
+    'libxkbcommon-x11: keyboard input on X11'
+    'wayland: Wayland support (includes libwayland-egl)'
+    'libglvnd: EGL, used when no Vulkan adapter is available'
+    'libx11: X11 support (includes libX11-xcb)'
+    'libxcursor: mouse cursors on X11'
+    'libxi: input devices on X11'
+)
+options=(!debug !lto)
+source=("hypsicare-$pkgver.tar.zst")
+sha256sums=(SKIP)
+
+build() {
+    cd "hypsicare-$pkgver"
+    sh packaging/build-release.sh "$PWD"
+}
+
+check() {
+    cd "hypsicare-$pkgver"
+    "${CARGO_TARGET_DIR:-$PWD/target}/dist/hypsicare" --version
+}
+
+package() {
+    cd "hypsicare-$pkgver"
+    sh packaging/install-files.sh "$pkgdir" "${CARGO_TARGET_DIR:-$PWD/target}/dist" "$PWD"
+}

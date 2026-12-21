@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Hypsicare
+GenericName=System diagnostics and stability suite
+Comment=Monitor, diagnose and stress-test your Linux machine
+Exec=hypsicare
+Icon=org.hypsicare.Hypsicare
+Terminal=false
+Categories=System;Monitor;
+Keywords=diagnostics;stability;monitor;benchmark;hardware;sensors;
+StartupNotify=true
+StartupWMClass=org.hypsicare.Hypsicare

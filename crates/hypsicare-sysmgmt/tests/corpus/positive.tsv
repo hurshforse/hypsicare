@@ -1,0 +1,213 @@
+# class<TAB>process<TAB>message : every line must classify to (at least) the class.
+oom-kill	kernel	Out of memory: Killed process 4242 (chrome) total-vm:16482648kB, anon-rss:7340032kB, file-rss:0kB, shmem-rss:12288kB, UID:1000 pgtables:15200kB oom_score_adj:300
+oom-kill	kernel	Out of memory: Kill process 1881 (java) score 912 or sacrifice child
+oom-kill	kernel	Memory cgroup out of memory: Killed process 20311 (node) total-vm:2048000kB, anon-rss:1048576kB, file-rss:3400kB, shmem-rss:0kB, UID:1000 pgtables:3000kB oom_score_adj:0
+oom-kill	kernel	firefox invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=200
+oom-kill	kernel	oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/session-2.scope,task=cc1plus,pid=88123,uid=1000
+oom-kill	kernel	oom_reaper: reaped process 4242 (chrome), now anon-rss:0kB, file-rss:0kB, shmem-rss:12288kB
+oom-kill	kernel	Killed process 777 (stress-ng) total-vm:262144kB, anon-rss:200000kB, file-rss:100kB, shmem-rss:0kB, UID:0 pgtables:600kB oom_score_adj:1000
+oom-kill	systemd-oomd	Killed /user.slice/user-1000.slice/user@1000.service/app.slice/app-firefox-1234.scope due to memory pressure for /user.slice/user-1000.slice/user@1000.service being 62.35% > 50.00% for > 20s with reclaim activity
+oom-kill	earlyoom	sending SIGTERM to process 3321 uid 1000 "firefox": oom_score 701, VmRSS 4012 MiB, cmdline /usr/lib64/firefox/firefox
+oom-kill	systemd	app-gnome-cc1plus-5555.scope: A process of this unit has been killed by the OOM killer.
+oom-kill,unit-failed	systemd	build.service: Failed with result 'oom-kill'.
+kernel-oops,oom-kill	kernel	Kernel panic - not syncing: Out of memory and no killable processes...
+gpu-reset	kernel	NVRM: Xid (PCI:0000:01:00): 79, pid=1234, name=Xorg, GPU has fallen off the bus.
+gpu-reset	kernel	NVRM: Xid (PCI:0000:0a:00): 13, pid=3011, name=blender, Graphics SM Warp Exception on (GPC 0, TPC 1, SM 0): Out Of Range Address
+gpu-reset	kernel	NVRM: Xid (PCI:0000:01:00): 31, pid=2201, name=chrome, Ch 00000012, intr 10000000. MMU Fault: ENGINE GRAPHICS GPCCLIENT_T1_0 faulted @ 0x7f12_34560000. Fault is of type FAULT_PDE ACCESS_TYPE_READ
+gpu-reset	kernel	NVRM: GPU 0000:01:00.0: GPU has fallen off the bus.
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: ring gfx_0.0.0 timeout, signaled seq=1893021, emitted seq=1893023
+gpu-reset	kernel	[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=3, emitted seq=4
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: GPU reset begin!
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: GPU reset(2) succeeded!
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: MODE1 reset
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: VRAM is lost due to GPU reset!
+gpu-reset	kernel	amdgpu 0000:0c:00.0: amdgpu: ring sdma0 timeout, signaled seq=10, emitted seq=11
+gpu-reset	kernel	i915 0000:00:02.0: [drm] GPU HANG: ecode 9:1:85dffffb, in Xorg [1493]
+gpu-reset	kernel	i915 0000:00:02.0: [drm] Resetting chip for stopped heartbeat on rcs0
+gpu-reset	kernel	i915 0000:00:02.0: [drm] Resetting rcs0 for hang on rcs0
+gpu-reset	kernel	xe 0000:03:00.0: [drm] GT0: Engine reset: engine_class=rcs, logical_mask: 0x1, guc_id=2
+gpu-reset	kernel	xe 0000:03:00.0: [drm] Timedout job: seqno=4138, lrc_seqno=4138, guc_id=2, flags=0x0
+gpu-reset	kernel	nouveau 0000:01:00.0: fifo: channel 4 killed!
+gpu-reset	kernel	[drm:drm_atomic_helper_wait_for_flip_done] *ERROR* [CRTC:67:crtc-0] flip_done timed out
+gpu-reset	kernel	[drm:drm_atomic_helper_commit_cleanup_done] *ERROR* [CRTC:82:crtc-1] hw_done timed out
+storage-timeout	kernel	nvme nvme0: I/O 123 QID 4 timeout, aborting
+storage-timeout	kernel	nvme nvme0: I/O 5 (Read) QID 1 timeout, reset controller
+storage-timeout	kernel	nvme nvme0: controller is down; will reset: CSTS=0xffffffff, PCI_STATUS=0xffff
+storage-timeout	kernel	nvme nvme0: Device not ready; aborting reset, CSTS=0x1
+storage-timeout	kernel	nvme nvme1: Abort status: 0x371
+storage-timeout	kernel	nvme nvme0: Removing after probe failure status: -19
+storage-timeout	kernel	ata3.00: exception Emask 0x0 SAct 0x70000 SErr 0x0 action 0x6 frozen
+storage-timeout	kernel	ata3.00: failed command: READ FPDMA QUEUED
+storage-timeout	kernel	ata3: hard resetting link
+storage-timeout	kernel	ata3: soft resetting link
+storage-timeout	kernel	ata4: COMRESET failed (errno=-32)
+storage-timeout	kernel	ata2.00: qc timeout after 5000 msecs (cmd 0xec)
+storage-timeout	kernel	ata3: limiting SATA link speed to 3.0 Gbps
+storage-timeout	kernel	ata3.00: status: { DRDY ERR }
+storage-timeout	kernel	ata3.00: error: { UNC }
+storage-timeout	kernel	sd 2:0:0:0: [sda] tag#12 FAILED Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK cmd_age=0s
+storage-timeout	kernel	sd 0:0:0:0: timing out command, waiting for SCSI error handler
+storage-timeout	kernel	sd 6:0:0:0: [sdb] tag#3 task abort on host 6, ffff9a8e8b5b4c00
+storage-timeout	kernel	scsi host6: SCSI bus reset
+storage-timeout	kernel	usb-storage 2-1:1.0: reset SuperSpeed USB device number 4 using xhci_hcd
+storage-io-error	kernel	blk_update_request: I/O error, dev sda, sector 123456789 op 0x0:(READ) flags 0x80700 phys_seg 4 prio class 2
+storage-io-error	kernel	I/O error, dev nvme0n1, sector 5013504 op 0x1:(WRITE) flags 0x8800 phys_seg 1 prio class 2
+storage-io-error	kernel	Buffer I/O error on dev sda1, logical block 4096, async page read
+storage-io-error	kernel	end_request: I/O error, dev sdb, sector 8
+storage-io-error	kernel	md/raid1:md0: Disk failure on sdb1, disabling device.
+storage-io-error	kernel	blk_update_request: critical medium error, dev sdc, sector 2048 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2
+filesystem-error	kernel	EXT4-fs error (device sda2): ext4_find_entry:1455: inode #2: comm systemd: reading directory lblock 0
+filesystem-error	kernel	EXT4-fs (sda2): Remounting filesystem read-only
+filesystem-error	kernel	EXT4-fs warning (device nvme0n1p3): ext4_end_bio:343: I/O error 10 writing to inode 1835012 starting block 7340032)
+filesystem-error	kernel	Aborting journal on device sda2-8.
+filesystem-error	kernel	XFS (dm-0): Metadata corruption detected at xfs_buf_ioend+0x51/0x2a0 [xfs], xfs_inode block 0x8f2a0 xfs_inode_buf_verify
+filesystem-error	kernel	XFS (dm-0): Filesystem has been shut down due to log error (0x2).
+filesystem-error	kernel	XFS (sda1): Internal error xfs_trans_cancel at line 1097 of file fs/xfs/xfs_trans.c.
+filesystem-error	kernel	BTRFS error (device nvme0n1p2): bdev /dev/nvme0n1p2 errs: wr 0, rd 0, flush 0, corrupt 3, gen 0
+filesystem-error	kernel	BTRFS critical (device nvme0n1p2): corrupt leaf: root=5 block=123456 slot=3, invalid key objectid
+filesystem-error	kernel	BTRFS: error (device sda3) in btrfs_commit_transaction:2431: errno=-5 IO failure (Error while writing out transaction)
+filesystem-error	kernel	JBD2: Detected IO errors while flushing file data on sda1-8
+thermal	kernel	CPU3: Core temperature above threshold, cpu clock throttled (total events = 6874)
+thermal	kernel	CPU0: Package temperature above threshold, cpu clock throttled (total events = 12)
+thermal	kernel	mce: CPU7: Package temperature above threshold, cpu clock throttled (total events = 3)
+thermal	kernel	thermal thermal_zone0: critical temperature reached (105 C), shutting down
+thermal	kernel	thermal_zone3: critical temperature reached (110 C)
+thermal	kernel	amdgpu 0000:0c:00.0: amdgpu: GPU thermal throttling engaged
+thermal	thermald	Critical threshold reached on zone 3, shutting down
+thermal	kernel	nvidia 0000:01:00.0: NVRM: thermal slowdown active
+mce	kernel	mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 5: bea0000000000108
+mce	kernel	mce: [Hardware Error]: Machine check events logged
+mce	kernel	[Hardware Error]: Corrected error, no action required.
+mce	kernel	[Hardware Error]: CPU:0 (19:21:2) MC0_STATUS[-|CE|MiscV|AddrV|-|-|SyndV|CECC|-|-|-]: 0x9c2040000000011b
+mce	kernel	[Hardware Error]: event severity: corrected
+mce	kernel	mce: Uncorrected hardware memory error in user-access at 3f2a1000
+mce	kernel	MCE: Killing mysqld:3012 due to hardware memory corruption fault at 7f1234567000
+mce	kernel	mce: CMCI storm detected: switching to poll mode
+mce	kernel	Memory failure: 0x3f2a1: recovery action for dirty LRU page: Recovered
+kernel-oops,mce	kernel	Kernel panic - not syncing: Fatal machine check
+mce	kernel	mce: CPU 3: Machine Check Exception: 4 Bank 0: be00000000800400
+pcie-aer	kernel	pcieport 0000:00:1c.4: AER: Corrected error message received from 0000:05:00.0
+pcie-aer	kernel	nvme 0000:01:00.0: PCIe Bus Error: severity=Corrected, type=Physical Layer, (Receiver ID)
+pcie-aer	kernel	pcieport 0000:00:01.1: AER: Uncorrected (Non-Fatal) error received: 0000:00:01.1
+pcie-aer	kernel	pcieport 0000:00:01.1: AER: Uncorrected (Fatal) error received: 0000:01:00.0
+pcie-aer	kernel	pci 0000:03:00.0: AER: can't recover (no error_detected callback)
+pcie-aer	kernel	pcieport 0000:00:1c.0: AER: Root Port link has been reset (0)
+pcie-aer	kernel	pcieport 0000:00:1c.0: AER: device recovery successful
+pcie-aer	kernel	pcieport 0000:00:03.1: DPC: containment event, status:0x1f01 source:0x0000
+pcie-aer	kernel	igc 0000:05:00.0: PCIe Bus Error: severity=Uncorrected (Non-Fatal), type=Transaction Layer, (Requester ID)
+mce,pcie-aer	kernel	[Hardware Error]: section_type: PCIe error
+pcie-aer	kernel	pcieport 0000:00:1c.4: AER: Multiple Corrected error message received from 0000:05:00.0
+edac	kernel	EDAC MC0: 1 CE memory read error on CPU_SrcID#0_Ha#0_Chan#1_DIMM#0 (channel:1 slot:0 page:0x12345 offset:0x0 grain:32 syndrome:0x0 - area:DRAM err_code:0001:0090 socket:0 ha:0 channel_mask:2 rank:0)
+edac	kernel	EDAC MC1: 2 UE memory read error on mc#1csrow#2channel#0 (csrow:2 channel:0 page:0x1 offset:0x0 grain:8)
+edac	kernel	EDAC sbridge MC0: HANDLING MCE MEMORY ERROR
+edac	kernel	EDAC amd64 MC0: 1 CE ecc error on DIMM_A1
+edac	kernel	EDAC MC0: 1 CE memory scrubbing error on CPU_SrcID#0_Ha#0_Chan#0_DIMM#1 (channel:0 slot:1 page:0x0 offset:0x0 grain:32 syndrome:0x0)
+edac	kernel	EDAC PCI0: Detected Parity Error on 0000:00:1c.0 CE
+lockup	kernel	watchdog: BUG: soft lockup - CPU#3 stuck for 26s! [kworker/3:1:1234]
+lockup	kernel	BUG: soft lockup - CPU#0 stuck for 22s! [swapper/0:0]
+lockup	kernel	NMI watchdog: Watchdog detected hard LOCKUP on cpu 4
+lockup	kernel	watchdog: Watchdog detected hard LOCKUP on cpu 2
+lockup	kernel	rcu: INFO: rcu_sched self-detected stall on CPU
+lockup	kernel	rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+lockup	kernel	rcu: rcu_preempt kthread starved for 21003 jiffies! g123 f0x0 RCU_GP_WAIT_FQS(5) ->state=0x0 ->cpu=7
+lockup	kernel	INFO: task kworker/u16:2:1234 blocked for more than 122 seconds.
+lockup	kernel	"echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+kernel-oops,lockup	kernel	Kernel panic - not syncing: hung_task: blocked tasks
+lockup	kernel	BUG: workqueue lockup - pool cpus=5 node=0 flags=0x0 nice=0 stuck for 33s!
+kernel-warn	kernel	------------[ cut here ]------------
+kernel-warn	kernel	WARNING: CPU: 5 PID: 1234 at drivers/gpu/drm/amd/display/dc/core/dc.c:3234 dc_commit_state+0x1b4/0x5d0 [amdgpu]
+kernel-warn	kernel	WARNING: CPU: 0 PID: 1 at kernel/rcu/tree.c:1234 rcu_note_context_switch+0x2/0x4
+kernel-warn	kernel	WARNING: possible circular locking dependency detected
+kernel-warn	kernel	WARNING: suspicious RCU usage
+kernel-warn	kernel	BUG: unable to handle page fault for address: ffffffffc0a12345
+kernel-warn	kernel	BUG: kernel NULL pointer dereference, address: 0000000000000008
+kernel-warn	kernel	kernel BUG at mm/slub.c:432!
+kernel-warn	kernel	BUG: scheduling while atomic: swapper/1/0/0x00010000
+kernel-warn	kernel	BUG: Bad page state in process cc1  pfn:12345
+kernel-oops	kernel	Oops: 0002 [#1] PREEMPT SMP NOPTI
+kernel-oops	kernel	Oops: 0000 [#2] SMP
+kernel-oops	kernel	general protection fault, probably for non-canonical address 0xdead000000000122: 0000 [#1] PREEMPT SMP NOPTI
+kernel-oops	kernel	invalid opcode: 0000 [#1] PREEMPT SMP NOPTI
+kernel-oops	kernel	Kernel panic - not syncing: Attempted to kill init! exitcode=0x0000000b
+kernel-oops	kernel	---[ end Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0) ]---
+kernel-oops	kernel	Kernel panic - not syncing: Fatal exception in interrupt
+crash	kernel	firefox[4321]: segfault at 0 ip 00007f3a1c2b1234 sp 00007ffc12345678 error 4 in libxul.so[7f3a1b000000+5000000]
+crash	kernel	traps: myapp[991] general protection fault ip:7f1e2d3c4b5a sp:7ffd8c1a2b30 error:0 in libc.so.6[7f1e2d300000+155000]
+crash	kernel	traps: gimp-2.10[3020] trap int3 ip:7f8c1a2b3c4d sp:7ffe0a1b2c3d error:0 in libglib-2.0.so.0.7800.2[7f8c1a000000+8f000]
+crash	systemd-coredump	Process 5678 (foo) of user 1000 dumped core.
+crash	systemd-coredump	Process 91234 (gnome-shell) of user 1000 terminated abnormally with signal 11/SEGV, processing...
+crash	systemd	foo.service: Main process exited, code=dumped, status=11/SEGV
+crash	bash	./a.out: Segmentation fault (core dumped)
+crash	audit	ANOM_ABEND auid=1000 uid=1000 gid=1000 ses=2 pid=5555 comm="foo" exe="/usr/bin/foo" sig=11 res=1
+unit-failed	systemd	foo.service: Failed with result 'exit-code'.
+unit-failed	systemd	bar.service: Failed with result 'timeout'.
+unit-failed	systemd	Failed to start Foo Daemon.
+unit-failed	systemd	Failed to mount /boot/efi.
+unit-failed	systemd	Dependency failed for Local File Systems.
+unit-failed	systemd	baz.service: Main process exited, code=exited, status=203/EXEC
+unit-failed	systemd	qux.service: Failed to run 'start' task: No such file or directory
+unit-failed	systemd	qux.service: Failed at step EXEC spawning /usr/bin/qux: No such file or directory
+unit-failed	systemd	rapid.service: Start request repeated too quickly.
+unit-failed	systemd	Timed out waiting for device /dev/disk/by-uuid/1234-ABCD.
+unit-failed	systemd	multi-user.target: Job multi-user.target/start failed with result 'dependency'.
+unit-failed	systemd	Unit foo.service entered failed state.
+net-link-down	kernel	e1000e: eth0 NIC Link is Down
+net-link-down	kernel	r8169 0000:03:00.0 enp3s0: Link is Down
+net-link-down	kernel	igc 0000:05:00.0 enp5s0: NIC Link is Down
+net-link-down	systemd-networkd	enp5s0: Lost carrier
+net-link-down	NetworkManager	<info>  [1700000000.1234] device (enp3s0): carrier: link disconnected
+net-link-down	kernel	wlp3s0: deauthenticating from aa:bb:cc:dd:ee:ff by local choice (Reason: 3=DEAUTH_LEAVING)
+net-link-down	kernel	NETDEV WATCHDOG: enp3s0 (r8169): transmit queue 0 timed out
+net-link-up	kernel	r8169 0000:03:00.0 enp3s0: Link is Up - 1Gbps/Full - flow control rx/tx
+net-link-up	kernel	igc 0000:05:00.0 enp5s0: NIC Link is Up 2500 Mbps Full Duplex, Flow Control: RX/TX
+net-link-up	systemd-networkd	enp5s0: Gained carrier
+net-link-up	kernel	IPv6: ADDRCONF(NETDEV_CHANGE): enp5s0: link becomes ready
+driver-reset	kernel	iwlwifi 0000:03:00.0: Microcode SW error detected. Restarting 0x0.
+driver-reset	kernel	iwlwifi 0000:03:00.0: Start IWL Error Log Dump:
+driver-reset	kernel	ath10k_pci 0000:02:00.0: firmware crashed! (guid 4d9a1b2c-1111-2222-3333-aabbccddeeff)
+driver-reset	kernel	mt7921e 0000:03:00.0: chip reset
+driver-reset	kernel	e1000e 0000:00:1f.6 eth0: Detected Hardware Unit Hang:
+driver-reset	kernel	xhci_hcd 0000:03:00.0: xHCI host controller not responding, assume dead
+driver-reset	kernel	xhci_hcd 0000:03:00.0: HC died; cleaning up
+driver-reset	kernel	usb 3-2: reset full-speed USB device number 4 using xhci_hcd
+driver-reset	kernel	Bluetooth: hci0: command 0x0c03 tx timeout
+driver-reset	kernel	snd_hda_intel 0000:00:1f.3: azx_get_response timeout, switching to polling mode
+firmware-load-failure	kernel	iwlwifi 0000:03:00.0: Direct firmware load for iwlwifi-ty-a0-gf-a0-86.ucode failed with error -2
+firmware-load-failure	kernel	amdgpu 0000:0c:00.0: Direct firmware load for amdgpu/psp_14_0_0_toc.bin failed with error -2
+firmware-load-failure	kernel	i915 0000:00:02.0: [drm] *ERROR* GuC firmware i915/tgl_guc_70.1.1.bin: fetch failed with error -2
+firmware-load-failure	kernel	r8169 0000:03:00.0: Unable to load firmware rtl_nic/rtl8168h-2.fw (-2)
+firmware-load-failure	kernel	firmware: failed to load rtl_nic/rtl8125b-2.fw (-2)
+firmware-load-failure	kernel	iwlwifi 0000:03:00.0: no suitable firmware found!
+firmware-load-failure	kernel	ath11k_pci 0000:05:00.0: failed to fetch board data for bus=pci,vendor=17cb,device=1103 from ath11k/QCA6390/hw2.0/board-2.bin
+firmware-load-failure	kernel	rtw89_8852ae 0000:03:00.0: Falling back to sysfs fallback for: rtw89/rtw8852a_fw-1.bin
+firmware-load-failure	update-initramfs	W: Possible missing firmware /lib/firmware/i915/kbl_dmc_ver1_04.bin for module i915
+usb-disconnect	kernel	usb 1-2: USB disconnect, device number 5
+usb-disconnect	kernel	usb 1-1: device descriptor read/64, error -71
+usb-disconnect	kernel	usb 1-1: device not accepting address 4, error -71
+usb-disconnect	kernel	usb usb1-port2: unable to enumerate USB device
+usb-disconnect	kernel	usb 2-3: can't set config #1, error -71
+usb-disconnect	kernel	usb usb3-port1: over-current condition
+module-load-failure	modprobe	modprobe: ERROR: could not insert 'nvidia': No such device
+module-load-failure	systemd-modules-load	Failed to insert module 'foo_bar': No such file or directory
+module-load-failure	kernel	rtl8812au: Unknown symbol cfg80211_get_station (err -2)
+module-load-failure	kernel	vboxdrv: disagrees about version of symbol module_layout
+module-load-failure	kernel	nvidia: version magic '6.8.0-45-generic SMP preempt mod_unload modversions' should be '6.8.0-48-generic SMP preempt mod_unload modversions'
+module-load-failure	kernel	Lockdown: modprobe: unsigned module loading is restricted; see man kernel_lockdown.7
+module-load-failure	modprobe	modprobe: FATAL: Module nvidia_uvm not found in directory /lib/modules/6.8.0-48-generic
+kernel-taint	kernel	nvidia: module verification failed: signature and/or required key missing - tainting kernel
+kernel-taint	kernel	vboxdrv: loading out-of-tree module taints kernel.
+kernel-taint	kernel	Disabling lock debugging due to kernel taint
+watchdog	systemd	foo.service: Watchdog timeout (limit 3min)!
+watchdog	kernel	clocksource: timekeeping watchdog on CPU3: Marking clocksource 'tsc' as unstable because the skew is too large:
+watchdog	kernel	watchdog: watchdog0: watchdog did not stop!
+watchdog	systemd	Failed to reset hardware watchdog: Input/output error
+storage-io-error	kernel	critical medium error, dev sda, sector 123456 op 0x0:(READ) flags 0x80700 phys_seg 4 prio class 2
+storage-io-error	kernel	timeout error, dev sdc, sector 2048 op 0x1:(WRITE) flags 0x0 phys_seg 1 prio class 2
+storage-io-error	kernel	print_req_error: critical medium error, dev sdb, sector 1234
+storage-io-error	kernel	critical target error, dev sdd, sector 77 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0
+storage-io-error	kernel	recoverable transport error, dev sde, sector 9000 op 0x1:(WRITE) flags 0x4000 phys_seg 2 prio class 2
+storage-io-error	kernel	nvme0n1: Read(0x2) @ LBA 1234, 8 blocks, Unrecovered Read Error (sct 0x2 / sc 0x81) DNR
+storage-io-error	kernel	nvme0n1: I/O Cmd(0x2) @ LBA 3907029167, 8 blocks, I/O Error (sct 0x2 / sc 0x81) DNR
+storage-io-error	kernel	sd 2:0:0:0: [sda] tag#5 Sense Key : Medium Error [current]
+storage-io-error	kernel	sd 6:0:0:0: [sdb] Sense Key : Hardware Error [current]
+gpu-reset	kernel	[drm:amdgpu_dm_atomic_commit_tail [amdgpu]] *ERROR* Waiting for fences timed out!

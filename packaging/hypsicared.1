@@ -1,0 +1,118 @@
+.TH HYPSICARED 1 "December 2026" "Hypsicare" "User Commands"
+.SH NAME
+hypsicared \- the Hypsicare background recorder
+.SH SYNOPSIS
+.B hypsicared
+.RI [ run ]
+.RI [ OPTIONS ]
+.br
+.B hypsicared status
+.RB [ \-\-json ]
+.br
+.B hypsicared stop
+.SH DESCRIPTION
+.B hypsicared
+records what the machine is doing (CPU, memory, sensors, drives, network, GPU and processes, plus
+journal and kernel events, service state changes and hardware inventory snapshots) into a Hypsicare
+session that the
+.B hypsicare
+application and the
+.B hypsicare\-mcp
+server read.
+Samples that cannot be read are stored as missing, never as zero.
+.PP
+Without a subcommand,
+.B run
+is assumed and the recorder runs in the foreground.
+.B status
+shows the state of a running recorder and
+.B stop
+ends its session cleanly and stops it.
+The packaged systemd user unit
+.I hypsicared.service
+runs
+.B hypsicared run
+and is never enabled by the package.
+.SH OPTIONS
+Options of
+.BR run :
+.TP
+.B \-\-detach
+Start in the background (own session, output to the state log) and return.
+.TP
+.BI \-\-config " PATH"
+Read settings from this TOML file instead of the [recorder] table of config.toml in the configuration directory.
+.TP
+.BI \-\-interval " DUR"
+Sampling interval, 250ms to 10s (for example 500ms, 2s, or a number of milliseconds).
+.TP
+.BI \-\-checkpoint " SECS"
+Durable checkpoint period in seconds (default 5).
+.TP
+.BI \-\-collectors " LIST"
+Comma separated list of collectors: cpu, memory, hwmon, disk, net, gpu, process.
+.TP
+.BI \-\-event\-severity " S"
+Record events at least this severe (default notice). Tagged events always pass.
+.TP
+.B \-\-no\-events
+Do not follow journald or the kernel log.
+.TP
+.B \-\-no\-services
+Do not track service state changes.
+.TP
+.B \-\-no\-inventory
+Do not take inventory snapshots.
+.TP
+.B \-\-net\-monitor
+Also run the network monitor (passive unless \-\-net\-probes is given).
+.TP
+.B \-\-net\-probes
+Let the network monitor probe the gateway and the DNS resolver.
+.TP
+.B \-\-no\-record
+Start idle and wait for a request to start recording.
+.TP
+.B \-\-once
+Take one sample batch and one inventory, write a session and exit.
+.TP
+.BI \-\-sysroot " PATH"
+Read /proc, /sys and /etc from this directory instead of / (for testing).
+.PP
+Options of
+.BR status :
+.TP
+.B \-\-json
+Print the status as JSON.
+.PP
+General options:
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print the usage text.
+.SH EXIT STATUS
+For
+.BR run :
+.TP
+.B 0
+Stopped as asked.
+.TP
+.B 1
+Failed.
+.TP
+.B 2
+Usage error.
+.TP
+.B 3
+Another recorder is already running.
+.TP
+.B 4
+Stopped with problems.
+.SH ENVIRONMENT
+.TP
+.B HYPSICARE_HOME
+Relocates every directory the recorder uses (used by tests). Otherwise the XDG locations apply.
+.SH SEE ALSO
+.BR systemd.unit (5)

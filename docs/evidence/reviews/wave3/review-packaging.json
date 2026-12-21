@@ -1,0 +1,86 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "xtask/src/verify.rs",
+   "title": "A distro whose test never ran is reported as overall PASS (SKIPPED image, or test() erroring)",
+   "detail": "In test() (lines 272-275), a failed image pull pushes `image|SKIPPED` and bails. run() discards that error with `let _ = test(...)` (line 562). Take Ubuntu or CachyOS with a builder that was already built in the same run: the checks are `<src>-build` INFO, `packages-from` INFO and `image` SKIPPED. That is 3 entries, so `checks.len() < 3` at line 389 is false. There is no FAIL or GAP, so overall = \"PASS\". When the distro is run alone, the copied `<src>-build` PASS and `<src>-glibc-floor` add entries, and the result is the same. group() treats SKIPPED like PASS, and `image` is inside the build-group predicate (line 378), so the build column also reads PASS. The install, launch, upgrade and removal columns read \"no data\". run() counts only FAIL (line 583), so the command exits 0. Example: `verify-install cachyos` with the CachyOS image unavailable gives the row `cachyos | PASS | no data | no data | no data | no data | **PASS**`. The task explicitly makes CachyOS conditional on the image existing, so this is a realistic path. A second path has the same result: if util::run_logged in test() returns Err (podman cannot spawn, log I/O error), the `?` at line 304 returns before the `test-run` FAIL push, the error is discarded, and nothing is recorded.",
+   "suggested_fix": "Make overall PASS require that the install-test `end` result is present, and treat SKIPPED as SKIPPED (never PASS) in both group() and overall. Record a FAIL or SKIPPED check whenever test() returns Err, instead of `let _ =`."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/Cargo.toml",
+   "title": "Host-built release deb declares libc6 (>= 2.39) but needs GLIBC_2.43; apt installs it and the GUI then fails to start",
+   "detail": "The deb at target/dist/0.1.0/hypsicare_0.1.0-1_amd64.deb (listed in docs/evidence/build/SHA256SUMS as a release artefact) has `Depends: libc6 (>= 2.39), libgcc-s1, libvulkan1`. Its binaries need libm GLIBC_2.43 (the host rpm's auto-requires show libm.so.6(GLIBC_2.43)). Reproduced in rootless podman on docker.io/library/debian:stable (glibc 2.41): `apt-get install -y ./hypsicare_0.1.0-1_amd64.deb` succeeds (exit 0, `install ok installed 0.1.0-1`), then `hypsicare --version` fails with \"/lib/x86_64-linux-gnu/libm.so.6: version `GLIBC_2.43' not found (required by hypsicare)\" (exit 1). dist.rs:279-285 only prints a WARNING. verify.rs has a FAIL check for exactly this mismatch, but only for the container-built deb. The implementer's report calls these artefacts \"not portable\". That is true, but the package metadata states the opposite, so dpkg cannot protect the user.",
+   "suggested_fix": "In dist, when glibc_floor(bindir) > DEB_LIBC_FLOOR, either fail, or write the measured floor into the deb's Depends (e.g. via a cargo-deb `--deb-version`/metadata override, or by patching the control file in the snapshot). Alternatively, do not publish host-built rpm/deb/tarball as release artefacts at all, and keep only the container-built ones."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/Cargo.toml",
+   "title": "Host rpm (cargo-generate-rpm) differs from the tested spec rpm: unowned directories left after removal, copies instead of hard links, fewer Recommends",
+   "detail": "The host rpm target/dist/0.1.0/hypsicare-0.1.0-1.x86_64.rpm owns no directories (`rpm -qlvp` lists files only). In fedora:latest, `dnf install` then `dnf remove -y hypsicare` leaves an empty /usr/libexec/hypsicare (reproduced). Its helper names are 5 independent copies (link count 1), which contradicts BUILD.txt \"hard links on rpm/arch\". Its Recommends omit libxkbcommon, libwayland-client and libX11, and it has no fwupd Suggests, unlike packaging/hypsicare.spec. Its LICENSE and notices are marked doc=true, so a tsflags=nodocs install drops the notices; the spec deliberately uses %license for this reason. verify-install never installs this rpm, so none of these differences are covered by the PASS table.",
+   "suggested_fix": "Either stop shipping the cargo-generate-rpm output, or bring its metadata in line with the spec (directory ownership, recommends, licence files not as doc) and include it in an install test."
+  },
+  {
+   "severity": "minor",
+   "file": "xtask/src/snapshot.rs",
+   "title": "Snapshots overlay the working tree's packaging/ (including uncommitted and untracked files), so packages are not strictly built from git archive HEAD",
+   "detail": "snapshot::make runs `git archive HEAD`, then copy_dir(root/packaging -> snapshot/packaging) over it. It also copies the working-tree THIRD-PARTY-NOTICES.md, and the working-tree metadata block when HEAD lacks one. Nothing checks or records whether packaging/ is dirty. dist, repro and verify-install would therefore silently package uncommitted spec, PKGBUILD, install-files.sh or unit changes. repro would still report bit-identical, because both builds get the same overlay. The current artefacts are unaffected: packaging/ is clean at HEAD, and I compared the tarball binaries with the repro hashes and they match (d2024773..., a029c806..., a7d762da..., 4a0e264e...). The spec requires builds from committed sources, and BUILD.txt says not to build from a dirty tree, but the tooling does not enforce it.",
+   "suggested_fix": "Refuse to run (or record a `dirty` flag in repro.json, results.json and SHA256SUMS provenance) when `git status --porcelain packaging crates/hypsicare-app/Cargo.toml` is non-empty. Record the HEAD commit hash in repro.json."
+  },
+  {
+   "severity": "minor",
+   "file": "packaging/verify/install-test.sh",
+   "title": "gui-screenshot GAP classifier matches any output containing \"adapter\"",
+   "detail": "Line 166 classifies a failed screenshot as GAP when the output matches 'no software\\|no suitable\\|adapter'. Any real regression that panics with \"adapter\" anywhere in the message (adapter selection, request_adapter errors, etc.) is then recorded as an environment GAP, not a FAIL, even when the test-tools step has just installed lavapipe successfully. I checked the current CachyOS GAP and it is honest. In a cachyos:latest container, vulkaninfo shows lavapipe failing to load (\"libdisplay-info.so.3: cannot open shared object file\", then \"Found no drivers!\"). This persists after `pacman -S libdisplay-info` and after `pacman -Syu`, so it is a CachyOS repository issue, not the package.",
+   "suggested_fix": "Decide GAP by checking for a software adapter independently (e.g. `vulkaninfo --summary` showing llvmpipe/lavapipe, or an explicit exit code from hypsicare for \"no adapter\"). When a software ICD is present, a screenshot failure should be FAIL."
+  },
+  {
+   "severity": "minor",
+   "file": "packaging/hypsicared.service",
+   "title": "Unit points to a man page that no package ships",
+   "detail": "`Documentation=man:hypsicared(1)`, but none of the tarball, rpm (host or Fedora), deb or Arch listings contains anything under /usr/share/man. `systemctl --user help hypsicared` will fail, and `systemd-analyze verify` will warn.",
+   "suggested_fix": "Ship a hypsicared.1 man page, or replace this with a Documentation= URL or file:///usr/share/doc/hypsicare/... entry."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/Cargo.toml",
+   "title": "Recommends and optdepends omit X11 libraries the GUI dlopens",
+   "detail": "`strings` on the shipped hypsicare binary shows that it dlopens libxkbcommon-x11.so.0, libXcursor.so.1, libXi.so.6, libX11-xcb.so.1, libEGL.so.1 and libwayland-egl.so.1, in addition to libxkbcommon, libwayland-client and libX11. The deb Recommends, the spec Recommends and the PKGBUILD optdepends list only libxkbcommon, libwayland-client and libX11. On a minimal X11 install with Recommends honoured, the keyboard and cursor libraries for X11 may be missing. No windowed launch is tested, so this is not covered.",
+   "suggested_fix": "Add libxkbcommon-x11-0/libxkbcommon-x11, libxcursor1/libXcursor, libxi6/libXi and libx11-xcb1/libX11-xcb to Recommends and optdepends."
+  },
+  {
+   "severity": "minor",
+   "file": "xtask/src/verify.rs",
+   "title": "Stale module doc still says the containers are CPU-limited",
+   "detail": "Line 3 says \"Containers are rootless and limited in CPU and memory\". After the requested CPU-limit lift, only memory is limited (BUILD_MEM 10g, TEST_MEM 4g, no --cpus). BUILD.txt was updated; this comment was not. The CPU-limit lift itself is implemented correctly. The rebuilt Debian run logged \"no cpu limit, 32 jobs, memory 10g\", and both podman commands are well-formed.",
+   "suggested_fix": "Update the comment to \"limited in memory\"."
+  },
+  {
+   "severity": "minor",
+   "file": "xtask/src/notices.rs",
+   "title": "Some xtask steps write outside target/",
+   "detail": "notices::run writes the tracked file packaging/THIRD-PARTY-NOTICES.md, and dist, repro and verify-install call it automatically whenever that file is missing. check.rs:104 and the evidence e2e step use tempfile::tempdir(), which creates directories in /tmp. sample-report writes docs/samples by design. None of this is harmful, but it conflicts with the requirement that the scripts touch nothing outside target/. Container steps also create podman images (localhost/hypsicare-pkg-build-*) in the user's podman storage.",
+   "suggested_fix": "Have dist, repro and verify bail if the notices file is missing instead of regenerating it into the source tree. Use tempfile::tempdir_in(repo_target()) for HYPSICARE_HOME."
+  },
+  {
+   "severity": "minor",
+   "file": "packaging/hypsicare.spec",
+   "title": "%check ignores the AppStream validation result",
+   "detail": "`appstream-util validate-relax --nonet ... || :` discards failures. desktop-file-validate is enforced, and the container test runs appstreamcli validate as a real PASS/FAIL, so the practical impact is small. Separately, install-test.sh's `ldd` check passes if ldd itself errors, because it only looks for 'not found'. Also, its setuid check uses `find ... 2>/dev/null` and does not look at file capabilities (getcap).",
+   "suggested_fix": "Drop `|| :`, or switch to appstreamcli validate --no-net in %check. Add a getcap check alongside the -perm /6000 check."
+  }
+ ],
+ "spec_gaps": [
+  "The generic tarball (install.sh/uninstall.sh) is never installed in any container; only native packages are verified. I exercised it with DESTDIR as a non-root user. Install, hard links (5 links, 0755) and uninstall all work. It refuses to run without root or DESTDIR. uninstall removes only MANIFEST entries and only rmdirs empty directories. A real root install to /usr was not tested.",
+  "None of the host-built top-level artefacts (rpm, deb, tarball in target/dist/0.1.0/) are install-tested, yet they appear in docs/evidence/build/SHA256SUMS next to the tested container-built ones.",
+  "Ubuntu and CachyOS install packages built in the Debian and Arch containers. The packages-from note claims 'glibc not newer than this image's', but this is not checked for the target image.",
+  "A windowed (non-headless) GUI launch is never exercised. The screenshot path uses an offscreen egui_kittest renderer, so the dlopen'd X11/Wayland/xkbcommon libraries are untested. The shipped GUI binary also links egui_kittest, a test-harness crate.",
+  "The epaint_default_fonts OFL-1.1 and Ubuntu-font-1.0 exception is still marked 'PENDING MAINTAINER DECISION' in deny.toml and has not been signed off. The notices do include the UFL.txt, OFL.txt and emoji-icon-font texts. All other licences are GPL-3.0-or-later compatible (self_cell is usable as Apache-2.0). I compared the notices crate list against `cargo tree -e normal` for the four binaries, and every crate is listed. The notices are a superset: they include extra crates (glutin, egui_glow, ...) that come from workspace-wide feature unification.",
+  "repro.json records no commit hash. Its source_date_epoch 1797782496 is commit 66db1e4, not HEAD a678961 (1797783025). The repro ran on the same host, user and CARGO_HOME in two directories, which says nothing about cross-machine reproducibility. Base images are unpinned (:latest/:stable), so the container results are not repeatable over time.",
+  "Polkit consistency was verified by exec.path only. The app and health code build `pkexec /usr/libexec/hypsicare/hypsicare-helper-{drive-read,drive-selftest,dmi-read} <verb>`, and all three paths are in the policy. Action ids are not referenced in code because pkexec selects them by path. The service-control action has no caller in the GUI. A real pkexec/polkit prompt was never exercised in any container.",
+  "The deb has no md5sums control member, and its Description synopsis comes from the crate ('Hypsicare GUI (egui/eframe on wgpu)'), which does not describe the whole package.",
+  "The Debian re-run overwrote target/evidence/install/ with a one-row table and refreshed target/containers/debian and target/dist/0.1.0/debian. I restored the previous target/evidence/install from a backup. The re-run's own evidence is in <scratch> The rebuilt Debian deb is byte-identical (d2be95df...), so the earlier dist output is unchanged."
+ ],
+ "overall": "I re-ran Debian end to end with `cargo run -p xtask -- verify-install debian` (rootless podman, fresh build and test containers). It gave PASS, with all 54 checks the same status as the recorded run. The rebuilt deb is byte-identical to the published one (sha256 d2be95df...), so the Debian row of the table is confirmed.\n\nThe implementer's other main claims also hold on inspection:\n- **CPU limit:** it is lifted (\"no cpu limit, 32 jobs, memory 10g\").\n- **No setuid helper:** every package format has a 0755 root:root helper with no setuid bit.\n- **Package contents:** the files and modes are correct in the tarball, rpm, deb and Arch packages.\n- **Polkit paths:** the paths match the pkexec argv in hypsicare-app and hypsicare-health.\n- **Validation and enablement:** the desktop file and metainfo validate, and the unit is never enabled (no maintainer scripts, no wants links).\n- **Reproducibility:** the binaries are bit-identical, and they match the binaries in the tarball.\n- **Notices:** THIRD-PARTY-NOTICES lists every shipped crate.\n- **Install test script:** it has no `|| true`.\n- **CachyOS screenshot:** the GAP is genuine. Lavapipe cannot load libdisplay-info.so.3 in that image.\n\nTwo real defects:\n1. verify.rs can mark a distro overall PASS, and exit 0, when its install test never ran, for example when the image is unavailable or test() errors.\n2. The host-built release deb declares libc6 (>= 2.39) but needs GLIBC_2.43. On Debian stable it installs cleanly, then `hypsicare` fails to start (reproduced).\n\nThe rest are minor:\n- The untested host rpm differs from the spec rpm and leaves /usr/libexec/hypsicare behind after removal.\n- Snapshots overlay the uncommitted packaging/ directory.\n- The screenshot GAP check is too broad.\n- The unit names a man page that no package ships.\n- The X11 libraries the GUI loads at runtime are missing from Recommends.\n- A comment in verify.rs still says the CPU is limited.\n- Some xtask steps write outside target/.\n\nNo repository files were modified."
+}

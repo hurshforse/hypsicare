@@ -1,0 +1,1 @@
+BOOT_IMAGE=/vmlinuz root=/dev/nvme0n1p2 quiet amdgpu.ppfeaturemask=0xfff7ffff

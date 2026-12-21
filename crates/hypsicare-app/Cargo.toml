@@ -1,0 +1,91 @@
+[package]
+name = "hypsicare-app"
+description = "Hypsicare GUI (egui/eframe on wgpu)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hypsicare_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hypsicare"
+path = "src/main.rs"
+
+[dependencies]
+hypsicare-core.workspace = true
+hypsicare-store.workspace = true
+hypsicare-collect.workspace = true
+hypsicare-inventory.workspace = true
+hypsicare-sysmgmt.workspace = true
+hypsicare-health.workspace = true
+hypsicare-engines.workspace = true
+hypsicare-gpu.workspace = true
+hypsicare-net.workspace = true
+hypsicare-analyze.workspace = true
+hypsicare-recorder.workspace = true
+hypsicare-report.workspace = true
+# The sharing file, audit log, token store and config text are the MCP crate's own: the GUI is the only writer of sharing.json.
+hypsicare-mcp = { path = "../hypsicare-mcp" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+toml.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+# Headless rendering (`--screenshot`, no window) goes through the kittest harness with its wgpu renderer.
+egui_kittest = { workspace = true, features = ["wgpu"] }
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
+
+# --- packaging metadata (owned by xtask/packaging; sources are under ../../packaging) -------------------
+# The RPM spec (packaging/hypsicare.spec) and the PKGBUILD install the same layout through
+# packaging/install-files.sh; `cargo xtask dist` checks that every format ships the same file list.
+
+[package.metadata.deb]
+name = "hypsicare"
+maintainer = "The Hypsicare contributors <noreply@example.invalid>"
+copyright = "The Hypsicare contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Hypsicare records what a machine is doing, finds out why it misbehaves and tests whether it is stable: a live monitor, hardware and driver inventory, drive and network health, stress and GPU benchmark tests, a background recorder (hypsicared) and an MCP server (hypsicare-mcp). Data that cannot be read is shown as missing, never as a zero or a pass. Administrator actions go through polkit via a small helper in /usr/libexec/hypsicare."
+section = "utils"
+priority = "optional"
+depends = "libc6 (>= 2.39), libgcc-s1, libvulkan1"
+recommends = "mesa-vulkan-drivers, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, policykit-1 | polkitd, smartmontools, nvme-cli, iw, dmidecode"
+suggests = "fwupd"
+assets = [
+    ["target/release/hypsicare", "usr/bin/hypsicare", "755"],
+    ["target/release/hypsicared", "usr/bin/hypsicared", "755"],
+    ["target/release/hypsicare-mcp", "usr/bin/hypsicare-mcp", "755"],
+    ["target/release/hypsicare-helper", "usr/libexec/hypsicare/hypsicare-helper", "755"],
+    ["target/release/hypsicare-helper", "usr/libexec/hypsicare/hypsicare-helper-drive-read", "755"],
+    ["target/release/hypsicare-helper", "usr/libexec/hypsicare/hypsicare-helper-drive-selftest", "755"],
+    ["target/release/hypsicare-helper", "usr/libexec/hypsicare/hypsicare-helper-dmi-read", "755"],
+    ["../hypsicare-helper/data/org.hypsicare.helper.policy", "usr/share/polkit-1/actions/", "644"],
+    ["../../packaging/org.hypsicare.Hypsicare.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/org.hypsicare.Hypsicare.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/hypsicared.service", "usr/lib/systemd/user/", "644"],
+    ["../../packaging/hypsicared.1", "usr/share/man/man1/hypsicared.1", "644"],
+    ["../../packaging/THIRD-PARTY-NOTICES.md", "usr/share/doc/hypsicare/", "644"],
+    ["../../assets/logo/hypsicare-16.png", "usr/share/icons/hicolor/16x16/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-24.png", "usr/share/icons/hicolor/24x24/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-32.png", "usr/share/icons/hicolor/32x32/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-48.png", "usr/share/icons/hicolor/48x48/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-64.png", "usr/share/icons/hicolor/64x64/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-128.png", "usr/share/icons/hicolor/128x128/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-256.png", "usr/share/icons/hicolor/256x256/apps/org.hypsicare.Hypsicare.png", "644"],
+    ["../../assets/logo/hypsicare-512.png", "usr/share/icons/hicolor/512x512/apps/org.hypsicare.Hypsicare.png", "644"],
+]

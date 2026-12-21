@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!--
+  Hypsicare privileged helper: polkit actions, one per verb class.
+
+  Packaging installs this file as /usr/share/polkit-1/actions/org.hypsicare.helper.policy and installs the
+  helper binary once as /usr/libexec/hypsicare/hypsicare-helper plus one hard link (or copy) per class under
+  the names below. pkexec picks the action from the exact path it is asked to run, and the binary restricts
+  itself to the verbs of the class named by its own file name, so each action authorises only its class.
+  Running the plain binary through pkexec falls under org.freedesktop.policykit.exec (also auth_admin).
+
+  The Hypsicare GUI always shows the exact verb and arguments and asks the user before invoking pkexec.
+  Because a same-user process can run pkexec on these paths itself, every <message> also carries pkexec's
+  $(command_line) variable, so the authentication prompt names the exact command (verb and arguments) that
+  will run as root, independent of what any GUI claims.
+-->
+<policyconfig>
+  <vendor>Hypsicare</vendor>
+
+  <action id="org.hypsicare.helper.drive-read">
+    <description>Read drive health data (SMART)</description>
+    <message>Authentication is required to read SMART health data from your drives with Hypsicare. Command: $(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/hypsicare/hypsicare-helper-drive-read</annotate>
+  </action>
+
+  <action id="org.hypsicare.helper.drive-selftest">
+    <description>Start or abort a drive self-test</description>
+    <message>Authentication is required to start or abort a SMART self-test on a drive with Hypsicare. The test keeps the drive busy while it runs. Command: $(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/hypsicare/hypsicare-helper-drive-selftest</annotate>
+  </action>
+
+  <action id="org.hypsicare.helper.dmi-read">
+    <description>Read memory module details (SMBIOS)</description>
+    <message>Authentication is required to read SMBIOS memory information with Hypsicare. Command: $(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/hypsicare/hypsicare-helper-dmi-read</annotate>
+  </action>
+
+</policyconfig>

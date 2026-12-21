@@ -1,0 +1,148 @@
+{
+ "overall": "I reviewed the Hypsicare GUI (crates/hypsicare-app at HEAD 798d925) and would not release it until findings 1\u20135 are fixed. Most of the code holds up well, but those five points break promises the design and architecture docs make.\n\n**Method.**\n- I read the shell (app.rs, frame.rs, nav.rs, state.rs, services/*, widgets/confirm.rs, widgets/chips.rs).\n- I read the views that change the system or put load on it at the level of provider, actions and confirm flow: Stability and its model, Storage, Services, Devices, Network guided/throughput/forward, Settings recorder and login unit, AI access, Export and scope.rs.\n- I skimmed the remaining views.\n- I rendered 114 screenshots headless with `--screenshot`, all saved in <repo>/target/ui-review/:\n  - all 19 views in demo mode, dark and light, at 1280x720;\n  - the minimum size 1100x700 in both themes;\n  - 1920x1080 in dark;\n  - real mode, dark, at 1280x720.\n- Contact sheets are sheet-dark.png, sheet-light.png, sheet-min-dark.png, sheet-min-light.png, sheet-real-dark.png and sheet-hd-dark.png in that folder.\n- I ran `cargo test -p hypsicare-app --no-fail-fast -- --test-threads=2` with DISPLAY and WAYLAND_DISPLAY unset and a temporary HYPSICARE_HOME. The command exited 0 and every test binary reported 0 failed; the unit-test binary passed 349 tests.\n- I changed no repository files.\n\n**What holds up.**\n- **Confirm dialogs:** they show exact argv, say whether a password prompt follows, and a second request cancels the first.\n- **Verdict wording:** it follows UI_DESIGN \u00a73 in chips.rs.\n- **Storage:** it is careful (helper argv, pkexec exit codes, self-test confirm, read-only footer).\n- **Devices:** the update check uses `dnf --cacheonly`, so opening the view sends no network traffic.\n- **RAM engine:** it enforces the safety margin.\n- **Real Stability provider:** it seeds no demo results.\n- **Labelling:** demo data is labelled in every view.\n\n**Main problems.**\n1. With the default \"Start recording too\", the TestStarted record is lost to a race with the recorder start. This silently defeats ARCHITECTURE \u00a75's guarantee that a crash mid-test leaves an unfinished test in the recording.\n2. The Network guided and throughput tests bypass the shared test runner, so \"Stop all\" and the running-tests chip cannot see them.\n3. Several missing values render as plausible values: the recorder pill shows \"0 B\", and Export's preview says \"including ones recorded later\" for a one-time export.\n4. Some evidence links point at the wrong data: Overview's \"Show on timeline\" always uses the CPU metric.\n5. At the 1100x700 minimum window size, several views clip or overlap.\n\n**Not finished in real mode.**\n- Hardware's \"Unlock\u2026\" button (it is enabled in demo, which hides this).\n- Devices \"Apply\".\n- Rail badges before a view is visited.\n- Overview ranges longer than 24 h, which the design says should read from the recording.\n- Licence notices are never found in installed packages.\n\n**Tests.** Only `view_previous_run.rs::the_real_journal_adapter_is_not_used_by_the_tests` cannot fail. The other assertion-free tests are deliberate no-panic or `wait_for` tests.",
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-app/src/views/stability.rs",
+   "title": "With the default \"Start recording too\", TestStarted is very likely lost, so a crash mid-test leaves no unfinished test in the recording",
+   "detail": "How it happens:\n- `start_recording_too` defaults to true (stability.rs:104).\n- `launch` (stability.rs:430-436) queues AppAction::StartRecording, which becomes a job that may first spawn hypsicared via ensure_daemon (ready_timeout). In the same frame it calls `tests.start_all`, a separate quick job.\n- On the next frames ForwardingTests::drain (services/recorder.rs:1040-1049) forwards Started, Progress and so on.\n- The daemon's forward_test_record (hypsicare-recorder/src/recorder.rs:701-705) answers NotRecording while no session is open, or the connection fails because the daemon is not up yet.\n- forward_loop (services/recorder.rs:691-706) counts the failure and drops the record; it never retries.\n\nResult: the recording begins with TestProgress and TestFinished but no TestStarted. Previous run's \"Unfinished tests\" depends on TestStarted without TestFinished, which is exactly the ARCHITECTURE \u00a75 guarantee (\"GUI forwards TestStarted before load begins\").\n\nRelated: the runner is built with `record_sink: None` (testctl.rs:259), so records are forwarded only from the UI-thread `pump`. TestStarted is therefore stamped `Timestamp::now()` at drain time (recorder.rs:991), after load has begun, and is never sent if frames stop (UI hung or minimized).\n\nRepro: recorder idle, tick CPU in Stability, Start, confirm. Then read the new session: there is no TestStarted for the run. The network results' forward line similarly says \"Result sent to the recording's timeline\" whenever the record was merely queued.",
+   "suggested_fix": "Start tests only after the start-recording command has succeeded (chain them in one job), or keep the records the daemon refuses as NotRecording and replay them once recording begins. Forward records from the runner thread through RunnerConfig::record_sink, so TestStarted is queued before the workers start."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/network/guided.rs",
+   "title": "Network guided and throughput tests bypass the test runner: no tests chip entry, Stop all/Ctrl+. cannot stop them, results arrive late",
+   "detail": "- guided.rs:321 and throughput.rs:203 run the tests as plain `jobs` Async work, not through TestControl. So `services.tests.running()` never lists them, and the top-bar chip, \"Stop all\" and Ctrl+. (app.rs:215) cannot reach them. UI_DESIGN \u00a74 requires that \"Stop all is always one click\".\n- The throughput test generates real internet load and data-cap usage.\n- NetworkView::on_hide (network.rs:169-172) deliberately keeps the run going.\n- Results are collected only in NetworkView::ui (network.rs:182-183). A test that finishes while the user is on another view stays unadopted until they come back: no toast, no Results row, no badge, and no recorder records.\n- TestStarted is sent only at the end, inside adopt_test_result, so a crash mid-test leaves nothing in the recording.\n\nRepro (demo, with NetworkView::demo_with_delay): start a guided test, switch to Overview, press Ctrl+. \u2014 the test keeps running and is not shown in the chip.",
+   "suggested_fix": "Run the guided and throughput tests as prebuilt DiagnosticTests through `tests.start_prebuilt`, the way the OS responsiveness probe already does, or register them with TestsClient so they are listed, stoppable and adopted from `Services::pump` whatever view is shown."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/services/recorder.rs",
+   "title": "Recorder pill shows \"0 B\" when the session size is unavailable",
+   "detail": "`status_from` (recorder.rs:739) sets `bytes: s.session_bytes.value().copied().unwrap_or(0)`. When the daemon reports session_bytes as Unavailable (for example, a stat failure), the pill reads \"Recording 00:12:00 \u00b7 0 B \u00b7 saved 3 s ago\" and the menu says \"0 B written\" (frame.rs:162). This violates ARCHITECTURE \u00a71.2 (\"No unwrap_or(0)\u2026 missing data is never a zero\") and UI_DESIGN principle 2.",
+   "suggested_fix": "Make RecorderStatus::Recording.bytes a Reading<u64>, and render the size part of the pill as \"size unknown\" (with the reason in the tooltip) when it is missing."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/overview.rs",
+   "title": "Overview \"Show on timeline\" always links to cpu.total.util, whichever card is expanded",
+   "detail": "In the detail graph (overview.rs:643-647), the selection's \"Show on timeline\" button opens `EvidenceTarget::Metric { metric: MetricId::new(\"cpu.total.util\"), range: sel }` for GPU, Memory, VRAM, Disk and Network cards alike. Brushing a spike on the Network detail and clicking the link opens the Timeline on CPU utilisation. This breaks UI_DESIGN principle 3 (\"Evidence is linkable\"): the link points at the wrong evidence.",
+   "suggested_fix": "Pass the metric of the card's set (for example the card's spark_metric or the first enabled series of `set`)."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/settings/provider.rs",
+   "title": "About/licences never finds the third-party notices in installed packages",
+   "detail": "`find_notices` (provider.rs:514-532) looks for `THIRD_PARTY_NOTICES.txt` next to the binary, in ../share/doc/hypsicare/ and in /usr/share/doc/hypsicare/. Every package format ships `THIRD-PARTY-NOTICES.md`:\n- crates/hypsicare-app/Cargo.toml deb and rpm assets;\n- packaging/install-files.sh:41-42;\n- packaging/hypsicare.spec:72;\n- packaging/verify/install-test.sh:104.\n\nSo an installed build always shows NO_NOTICES (about.rs:18), which also names the wrong file. This is a licensing-visible defect for a GPL release, since the About page is where licences are shown.",
+   "suggested_fix": "Look for THIRD-PARTY-NOTICES.md in /usr/share/doc/hypsicare/ and next to the binary, fix the NO_NOTICES wording, and add a test that uses the packaged file name."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/stability/model.rs",
+   "title": "No thermal stop by default, and GPU/VRAM tests can never have one",
+   "detail": "- `Globals::default` has `temp_limit_c: None` (model.rs:317). The default Quick check runs all logical CPUs plus 25 % of available RAM with mlock, and \"Sustained \u00b7 1 h\" runs for an hour, with no temperature stop unless the user ticks the box.\n- gpu_spec and vram_spec (model.rs:578, 593) strip any temperature limit (`temp_limit_c: None`), and storage does the same (563). EngineTests launches GPU tests outside the runner's temperature probe (testctl.rs:272-277), and the only probe that exists is the CPU hwmon reader (testctl.rs:64).\n- The UI shows a single global \"Temperature limit\" with a CPU sensor reading. Nothing on screen says it does not apply to GPU compute or VRAM, which can run sustained for up to 24 h.\n- The hunt list explicitly names \"default parameters that could cook hardware without limits\". Firmware throttling is the only guard.",
+   "suggested_fix": "Default the temperature limit on (for example 90 \u00b0C, or the sensor's critical value minus a margin) for CPU and RAM. Add a GPU temperature probe (gpu.N.temp from the histories or NVML/hwmon) to the GPU launcher. Label the limit with the components it actually covers."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/frame.rs",
+   "title": "Top-bar search (Ctrl+F) does nothing on 18 of 19 views",
+   "detail": "`state.search` is written by search_box (frame.rs:244-258) and read only by Processes (processes.rs:422-496, 786). Services, Devices and Events have their own search fields, and every other view ignores the global box. UI_DESIGN \u00a74 shows a global `\u2315 search` and Ctrl+F focuses it, so typing there on Overview, Events, Services and similar views silently has no effect. The integration report already found this for Services' unit hand-off.",
+   "suggested_fix": "Either route the global text to each view's filter (Events text filter, Services/Devices search, Timeline), or hide the box on views that do not use it and make Ctrl+F focus the view's own search field."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/hardware/provider.rs",
+   "title": "Real-vs-demo gap: Hardware \"Unlock\u2026\" (DMI/SPD) works in demo but is not implemented in real mode",
+   "detail": "- RealHardware's `unlock` returns Err(unsupported) and `can_unlock` returns false (provider.rs:141-149). The demo provider returns can_unlock = true (provider.rs:270-272), so demo screenshots and tests show a working Unlock button that real users never get.\n- Other provider methods that are not really implemented in real mode:\n  - DevicesProvider::apply and apply_blocker (devices.rs:95-104): \"Apply\u2026\" is always disabled.\n  - The per-process network column (processes/provider.rs:28, NETWORK_REASON).\n  - TimeGraph and Overview ranges longer than 24 h do not read from the recording (overview.rs:396 caption; UI_DESIGN \u00a75 says they should).\n  - Rail badges for Services, Devices and OS stability are set only while those views are running (services.rs:640-647, devices.rs:604-607, os_stability.rs:316).",
+   "suggested_fix": "Wire `hypsicare-helper-dmi-read` through pkexec exactly as Storage's unlock does (argv validation, pkexec exit-code mapping), or make the demo mirror the real capability so demos do not show a feature the product lacks."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/network/forward.rs",
+   "title": "\"Result sent to the recording's timeline\" is shown when the record was only queued, including while not recording",
+   "detail": "- `send` (forward.rs:23-26) stores `adopt_test_result`'s Result.\n- RealRecorder::test_record (recorder.rs:951-977) returns Ok as soon as the record is queued, whatever the recorder state.\n- The daemon then refuses it with NotRecording, and the forwarder counts it as failed (recorder.rs:701-704) without telling anyone.\n- forward.rs:39-44 then prints \"Result sent to the recording's timeline and kept in Results.\" even when the recorder is idle.\n\nThis is an honesty violation: it claims data was recorded that was not.",
+   "suggested_fix": "Check the cached RecorderStatus first: when not recording, say \"not recorded: the recorder is not recording\". Otherwise word it as \"queued for the recording\" and surface forward failures (forward_stats and last_forward_error already exist)."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/services/mod.rs",
+   "title": "3-worker shared job pool runs multi-minute blocking work (network tests, pkexec prompts), starving view loads and recorder commands",
+   "detail": "- `Jobs::new(3)` (services/mod.rs:169) is shared by every view.\n- Long blocking jobs on that pool:\n  - net-guided: up to 300 s plus 30 s;\n  - net-throughput;\n  - storage-unlock and storage-selftest: pkexec waits up to HELPER_TIMEOUT 180 s while the password dialog is open (storage/provider.rs:32);\n  - services-action: systemctl waits on polkit;\n  - settings-login: 15 s;\n  - export-write and the AI dry run.\n- With a guided test and a throughput test running and one password dialog open, all 3 workers are blocked. Recorder start/stop toggles (Services::command), settings saves and every view's load then sit queued. Views show \"Reading\u2026\" indefinitely, and Ctrl+R appears to do nothing.",
+   "suggested_fix": "Run tests on the test runner and pkexec/systemctl actions on dedicated threads, or give long-running work its own pool so the query pool stays responsive."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/export.rs",
+   "title": "Filesystem stat calls on the UI thread every frame",
+   "detail": "- destination_card calls `d.is_dir()` for Documents and Downloads every frame (export.rs:652).\n- poll() calls `Folders::base()`, which calls `is_dir()` (export.rs:88), on the UI thread when the folders job completes.\n- `missing_dirs` is fine because it runs in the job.\n\nOn a home directory on hung NFS or sshfs, the frame blocks. This violates UI_DESIGN principle 4 and ARCHITECTURE \u00a78 (\"the UI thread does no I/O\").",
+   "suggested_fix": "Resolve existence inside the export-folders job (store `Option<PathBuf>` only for folders that exist) and never stat from ui()."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/scope.rs",
+   "title": "Export preview says \"including ones recorded later\" for a one-time export",
+   "detail": "scope_sentence (scope.rs:205) returns \"everything retained: every stored recording, including ones recorded later\" for Scope::All. That wording is right for an AI grant, but Export shows it in its preview (visible in export-min-light.png: \"Demo data: everything retained: every stored recording, including ones recorded later\"). An export is a snapshot and never includes later recordings, so the preview misdescribes what will be written.",
+   "suggested_fix": "Give Export its own sentence (\"every recording stored now\") and keep the \"recorded later\" wording for grants."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/overview.rs",
+   "title": "A brush on Overview's live graph becomes the Export/AI \"current view\" range for an unrelated recording",
+   "detail": "- Brushing the Overview detail graph sets `state.time_selection` (overview.rs:628). Navigation never clears it.\n- `Collected::from_state` (scope.rs:86) uses it as the range. With no session selected, `pick_session` falls back to the newest recording (Basis::Newest, scope.rs:110).\n- So Export opens in \"Selected\" mode, and an AI \"current view\" grant covers that time window of whatever recording is newest, plus all events (the filter defaults to none). The user was looking at live in-memory data, not that recording; the grant scope does not match what was on screen.",
+   "suggested_fix": "Keep Overview's brush local, or tag time_selection with the source (live versus session) and ignore live selections when building sharing and export scopes."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/frame.rs",
+   "title": "\"Add note\u2026\" posts the literal text \"Note\" with no way to type anything",
+   "detail": "The recorder pill menu (frame.rs:171-174) sends `AppAction::Annotate(\"Note\".to_string())`. The ellipsis suggests a dialog, but the timeline just gets an annotation saying \"Note\". UI_DESIGN \u00a74: \"add a note to the timeline\".",
+   "suggested_fix": "Open a small text-entry modal (length-limited and sanitised) before annotating."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/network.rs",
+   "title": "Layout breaks at the minimum window size (1100x700)",
+   "detail": "From target/ui-review/*-min-*.png:\n- Network: the interface cards overlap (the enp5s0 card's border runs into wlp3s0, and wlp3s0's \"390.0 Mb\" is cut off by the wlan0 card).\n- Storage: the device table and its card overflow the right edge (\"660.3 GiB of 930.0\" is clipped and the card border is missing).\n- Moose Bench: the HUD strip is clipped under the settings column (\"of 12.0 G\"), and the header (\"API \u2298 un\u2026\") and the demo caption are truncated.\n- Devices: the Version and State columns are cut off.\n- Board: the right-hand mapping chips are cut off.\n\nAt 1280x720 with the previous-run banner shown, the rail's last item (Settings) is scrolled out of view (storage-dark.png).\n\nUI_DESIGN \u00a72 requires the 1100x700 minimum to remain usable.",
+   "suggested_fix": "Use egui's column layout with wrap (horizontal_wrapped or ui.columns with a minimum card width) for the interface cards, constrain the table widths to available_width, and give the rail's Settings item a fixed bottom panel."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/tests/view_previous_run.rs",
+   "title": "A test that cannot fail",
+   "detail": "`the_real_journal_adapter_is_not_used_by_the_tests` (view_previous_run.rs:343-348) only constructs `PreviousRunView::with_journal(...)` and asserts nothing, so it passes whatever the code does. (The other assertion-free tests I found are deliberate no-panic tests or use a `wait_for` that panics.)",
+   "suggested_fix": "Remove it, or assert that no `journalctl` process was spawned (for example through a counting JournalSource)."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/stability.rs",
+   "title": "The storage target check can be stale when Start is pressed",
+   "detail": "- `target_problem` is evaluated on `self.last_check` (stability.rs:1313-1316) without comparing `c.path` and `c.mode` to the plan's current target.\n- `on_hide` cancels the check job (1278-1280).\n- Sequence: path A checked OK \u2192 change to path B \u2192 Start \u2192 navigate away (the B check is cancelled) \u2192 come back. `awaiting_check` then resolves against A's result and the confirm opens for B without B having been checked. The confirm still shows B's exact path, so impact is limited.",
+   "suggested_fix": "Accept a check only when `c.path == plan path && c.mode == plan mode`; otherwise restart it."
+  }
+ ],
+ "spec_gaps": [
+  "Frame \u00a74: the rail has no separator line before Settings; RailGroup::Settings draws an empty heading (frame.rs:287).",
+  "Frame \u00a74: rail badges for Services, Devices and OS stability appear only after the view has been visited and is running; no background refresh exists.",
+  "Frame \u00a74: the recorder pill's 'add a note' has no text entry (literal \"Note\").",
+  "Frame \u00a74: the global search box is wired only to Processes.",
+  "Frame \u00a74: the Unreachable pill offers no direct 'Start recording' or retry action (only the Ctrl+R hint).",
+  "Overview \u00a75: 'longer ranges read from the recording' is not implemented; ranges are limited to in-memory histories (24 h, 1-min averages beyond about 50 min).",
+  "Overview \u00a75: a second range selector duplicates the top-bar range control (overview.rs:387) instead of one shared control.",
+  "Processes \u00a75: per-process network is always 'unsupported' (needs eBPF or root); related events in the side panel load as a job but are limited.",
+  "Hardware \u00a75: 'Unlock' (dmidecode/SPD via the helper) is not wired in real mode; the GPU Driver block's 'package and available update' and 'last driver reset' are unsupported in places (sections.rs:560).",
+  "Stability \u00a75: the temperature limit covers only the CPU (none for GPU or VRAM) and is off by default; 'Start recording too' does not guarantee the tests are recorded (race).",
+  "Stability \u00a75: synchronized graphs exist, but the lane elapsed clock counts from the first progress event the UI saw, not the run start.",
+  "Moose Bench \u00a75: headless and screenshot paths show only a labelled placeholder still; there is no live-render verification in CI.",
+  "Storage \u00a75: self-test history and progress polling run every 10 s only while the view is visible.",
+  "Devices \u00a75: 'Apply' for proposed changes is always disabled in real mode (the helper has no verb).",
+  "Services \u00a75: covered; no gaps found beyond the badge-before-visit gap.",
+  "Network \u00a75: the guided and throughput tests are not in the tests chip and not covered by Stop all; per-process bandwidth is a state label only.",
+  "Timeline \u00a75: there is no live in-memory timeline without a recording ('works identically on the live session' holds only while recording); evidence links with session None open the newest recording even if it does not cover the range.",
+  "Previous run \u00a75: the 'Unfinished tests' section depends on TestStarted records, which the default Start path can lose.",
+  "AI access \u00a75: 'current view' means the export selection, not the view on screen; single events cannot be granted (they widen to the range and filter); the remote token and tunnel flow is print-only and untested.",
+  "Export \u00a75: there is no folder chooser dialog (`[Choose folder\u2026]` in the spec), only a text field plus shortcuts; the preview wording misdescribes 'Everything retained'.",
+  "Settings \u00a75: About/licences cannot find the shipped notices file (wrong name); the unit \u00b0C/\u00b0F, repaint cap, tests and privacy sections exist.",
+  "First run \u00a76: the capability summary lists metrics as 'waiting' until the first samples arrive, rather than as detected or unavailable with a reason."
+ ]
+}

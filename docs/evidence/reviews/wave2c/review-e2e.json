@@ -1,0 +1,138 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-mcp",
+   "title": "PRODUCT BUG (confirmed): get_incident_report and compare_runs return raw inventory values in change diffs",
+   "detail": "I reproduced this with `cargo test -p hypsicare-e2e --test e2e_07_mcp_security -- --ignored`. The test `inventory_changes_between_sessions_are_redacted` fails with leaked [\"SNPLANT12345X\",\"PlantedWifiNet\"].\n- Cause: hypsicare-analyze `inventory::Change` has `{path, kind, old, new}`. hypsicare-mcp's shield (src/shield.rs) redacts by value only, so it never sees that `path` is `bios.serial_number` or `identity.ssid`.\n- hypsicare-report redacts the same data correctly through `Scrub::change_value(&c.path, v)` (src/analysis.rs:134).\n- `compare_runs` also embeds `Option<Vec<Change>>` (analyze src/compare.rs:292), so comparing two recordings with different inventories leaks the same way. The S7 sweeps never call compare_runs across sessions, so they cannot catch this.\n- This is an exfiltration path on the AI-facing surface.",
+   "suggested_fix": "In MCP, redact Change.old/new using the field names in `path`, the same way hypsicare-report does. Extend the S7 sweep with compare_runs from s1 to s2 and with get_incident_report(s2), then remove the #[ignore]."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-mcp",
+   "title": "PRODUCT BUG (confirmed): the password in `--user name:password` and a bare `serial X` are not redacted",
+   "detail": "The ignored test `credentials_in_basic_auth_form_and_free_text_serials_are_redacted` fails with leaked [\"SNPLANT12345X\",\"hunter2planted\"].\n- Input event `curl --user plantuser:hunter2planted ...`: the user part is redacted but the password after the colon survives.\n- Input event `drive reports serial SNPLANT12345X failing`: the serial is not redacted, even though the same serial is in the session's inventory.",
+   "suggested_fix": "Add a `user:pass` credential rule after --user and -u, and add serials and SSIDs learned from inventory records to the literal pass (as hostnames are learned)."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-recorder",
+   "title": "PRODUCT BUG (confirmed): annotations made through the daemon are invisible to the analysis",
+   "detail": "- `recorder.rs:731` builds annotations with `recorder_event(...)`, which sets `EventOrigin::new(\"recorder\", \"annotation:N\")` (writer.rs:536-538).\n- hypsicare-analyze `timeline::is_annotation` requires `origin.kind == ANNOTATION_ORIGIN_KIND` (\"annotation\"). incident/mod.rs:490 and compare.rs:228 apply the same check.\n- I reproduced it: the ignored test fails with \"the timeline has no annotation mark: []\".\n- The GUI demo data (app views/results/demo.rs:177, views/timeline/demo.rs:1162) uses origin kind \"annotation\", which hides the bug in the GUI.\n- Effect: the timeline annotation lane, the incident report's `what_changed.annotations` and compare annotations are always empty for real user notes.",
+   "suggested_fix": "Choose one origin kind (for example \"annotation\" in the recorder) and add a core constant both crates use."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-mcp",
+   "title": "PRODUCT BUG (confirmed): get_previous_run fails on a session that contains one 1 MB log line",
+   "detail": "I reproduced it with the ignored test `get_previous_run_survives_a_one_megabyte_log_line`.\n- After a long run (the ignored batch took 82 s), the server answers `{\"isError\":true, text:\"the result exceeds the size limit; narrow the request\"}`.\n- Other tools truncate the long line. This one embeds it, so a single hostile log line makes the previous-run view unusable over MCP.\n- Nothing is disclosed, but the feature is denied.",
+   "suggested_fix": "Truncate event messages in the previous-run payload (the final-window events and the journal events) the same way search_events does."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-e2e/tests/e2e_02_forced_termination.rs",
+   "title": "S2 'checkpointed data survives SIGKILL' assertion is vacuous",
+   "detail": "- The kill delay is `run_ms = rng.range(60, 1400)`, measured from just after the first annotation is acknowledged.\n- `old_enough` counts acknowledgements made at least 1600 ms before the kill. It is therefore always 0, and `notes.len() >= old_enough` (line 177) can never fail.\n- More fundamentally, the store writes each frame directly with write(2) (writer.rs:596). A checkpoint is fdatasync plus a Checkpoint record plus a sidecar refresh (writer.rs:1046-1069). SIGKILL leaves page-cache data intact, so disabling checkpoints or fsync would keep S1 and S2 green.\n- The only checkpoint check in the suite is S5's reading of the daemon's self-reported status.\n- So 'all checkpointed data readable' is not evidenced.",
+   "suggested_fix": "Sometimes make run_ms longer than the checkpoint period. Assert from the store: find the last surviving `Record::Checkpoint` and require that every annotation acknowledged before it is readable. Also assert that a checkpoint exists within the checkpoint period before the kill."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-e2e/tests/e2e_08_helper_boundary.rs",
+   "title": "Hostile-argv test accepts exit 4 (not root), so a broken argument validator stays green",
+   "detail": "Line 153 accepts exit codes 2-4 or 5.\n- The helper runs in the order parse, class check, root check (lib.rs:177).\n- If parse_args stopped rejecting `sda;touch X` or `../../etc/passwd`, the request would reach the root check, exit 4, and pass the test.\n- The PATH marker cannot detect anything either: the helper resolves tools only from fixed system directories and never spawns without root.\n- I ran the built helper over the whole table: every hostile vector exits 2 or 3 today, and a valid `smart-read sda` exits 4.",
+   "suggested_fix": "Assert code is 2 or 3 (usage or bad device/unit) and that error.code is not not_privileged. Keep a positive control that the valid argv exits 4."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-e2e/tests/e2e_08_helper_boundary.rs",
+   "title": "Flaky: ETXTBSY when executing the freshly copied helper while sibling tests fork",
+   "detail": "In run 2 (nice -n 19 taskset -c 0-3), `an_installation_restricted_to_one_class_refuses_the_other_verbs_before_even_asking_for_root` failed at line 48 with `Os { code: 26, ExecutableFileBusy, \"Text file busy\" }`.\n- Cause: `std::fs::copy` holds a writable fd to the copy. A concurrent test thread in the same process forks to spawn the helper, and the child inherits that fd until it execs. Exec of the copy then fails.\n- This is the classic Rust fork/exec race. Runs 1 and 3 passed.",
+   "suggested_fix": "Make the copy in a child process (for example `cp`), or retry exec on ETXTBSY, or serialize all helper spawns in this binary behind `serial()`."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-e2e/tests/e2e_05_recorder_soak.rs",
+   "title": "Soak disk bound cannot fail; sample-rate floor is nearly breached under load",
+   "detail": "Disk bound:\n- `worst_disk <= cap + 3 MiB` allows 4 MiB, but the 45 s run only writes about 3.6-3.9 MiB in total (OVERHEAD lines from my runs).\n- So a recorder with no per-session cap or rotation would pass. Only the session-count retention check (line 182) has teeth.\n\nSample rate:\n- The steady-rate floor is 0.6 x 8 = 4.8/s.\n- Under nice/taskset (run 2) the measured minimum was 4.86/s, a margin of about 1%. This assertion will flake on a busier host.",
+   "suggested_fix": "Bound disk relative to the cap with a small slack (for example cap + one segment). Either shrink the cap or write more so that produced is at least 5 x the tolerance. Base rate checks on mean and median over longer windows, or widen the per-window floor while keeping the mean check."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-e2e/tests",
+   "title": "Mutation gap: a recorder that drops TestMismatch records stays green",
+   "detail": "No scenario forwards a mismatch through the daemon:\n- S3 runs engines directly, against NullSink or CollectingSink.\n- S1 and S4 forward only clean or interrupted runs.\n- S6 and S7 use synthetic stores written by SessionWriter.\n- If hypsicared silently discarded TestMismatch, or recorded VerifiedErrors without the mismatch, no test would fail.",
+   "suggested_fix": "In S1 or S4, forward one gate-open injected run (for example cpu_bench BitFlip) through RecorderClient. Assert the stored session shows VerifiedErrors, error_count >= 1, and the mismatch location."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt",
+   "title": "PRODUCT BUG (confirmed): os_responsiveness probe never fills TestResult.mismatches",
+   "detail": "stability/probe.rs:458-462 counts the mismatch and calls `sink.mismatch(...)` only. The returned TestResult has VerifiedErrors but an empty `mismatches`, unlike every other engine. Consumers that read TestResult directly see no location. S3 prints this as a `NOTE |` and passes the row using the sink's copy, so the matrix shows OK for an inconsistent engine.",
+   "suggested_fix": "Push the mismatch into the result too, and make the S3 row fail (not just print a NOTE) when result.mismatches is empty."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu",
+   "title": "PRODUCT BUG (confirmed): a refused injection is labelled FAULT INJECTION ACTIVE",
+   "detail": "In compute.rs:330-336 and vram.rs:294-300, when `FaultInjection::from_params` returns Err (gate closed), the code returns `(None, true)`. `injection_configured` is therefore true and `mark_result` adds \"FAULT INJECTION ACTIVE\" (compute.rs:498) to a run that injected nothing. S3 only prints this as a NOTE.",
+   "suggested_fix": "Track 'refused' separately from 'configured'. Use a note such as 'fault injection refused'. Make the S3 row fail on the wrong note."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/e2e_04_concurrency_failure.rs",
+   "title": "Panicking-test RSS check cannot detect a leak of the memory it holds",
+   "detail": "Boom holds 8 MiB (line 212), but the check is `after <= baseline + 12 MiB` (line 250). If the panicking worker leaked its 8 MiB buffer, the test would still pass.\n\nIn the storage test, the 66 MiB free case (64 MiB reserve, 8 MiB requested) accepts CompletedNoErrors without checking how much was written (line 361). An engine that ignored the reserve whenever free > reserve would pass. It is refused today, but the assertion would not notice a regression.",
+   "suggested_fix": "Hold more (for example 32 MiB) or tighten the tolerance below the held size. For storage, require refusal or bytes_written <= free - reserve."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/e2e_02_forced_termination.rs",
+   "title": "Truncation damage never asserts that torn bytes are reported; the ENOSPC path is not exercised",
+   "detail": "For `Damage::Truncate`, nothing is asserted when torn_bytes == 0 (lines 184-189), and `torn_reported` is never asserted to be > 0. A reader that silently dropped a torn tail would pass every truncation iteration.\n\nIn the low-disk test, the writer is already Stopped when `set_budget(40)` is applied, so no write ever hits ENOSPC. The evidence line itself prints 'torn 0 bytes'. The 'ENOSPC mid-frame -> torn tail reported' claim is unproven.",
+   "suggested_fix": "Truncate to a non-frame boundary (for example a cut inside the last frame) and assert torn_bytes > 0. Inject ENOSPC while the writer is still Normal or EventsOnly."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/e2e_01_core_workflow.rs",
+   "title": "Tautologies and wide tolerances in the core-workflow test",
+   "detail": "- Line 214 `inventory.is_none() || inventory.is_some()` is always true.\n- Line 230 accepts any suggestions.\n- The lag tolerance (line 161) is -300..=2000 ms, against the criterion 'within one checkpoint period' of 1 s.\n- 'Missing samples/gaps are listed' is only checked as `missing_samples.expected_interval_ms == 250` plus a non-empty missing list. The gap list is never inspected.",
+   "suggested_fix": "Delete the tautology. Assert lag <= checkpoint period + interval. Assert the missing-samples tail or gap entry that covers the kill-to-next-boot interval."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/e2e_07_mcp_security.rs",
+   "title": "Secret sweep does not require the swept calls to succeed",
+   "detail": "`planted_secrets_never_appear_in_any_response_byte_or_in_the_audit_log` passes every response to `check()` without asserting `!is_error`. A tool that started failing (for example get_inventory) would make the sweep vacuous for the fields it carries. Only the aggregate `redactions > 0` is asserted. The HTTP sweep has the same gap.",
+   "suggested_fix": "Assert r.ok() for every swept call (with the documented size-limit exception), and assert a per-tool redaction count > 0 for the tools that carry planted fields."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/common/mod.rs",
+   "title": "Binaries are built inside each test process; runtime is unbounded and dominated by the build",
+   "detail": "`bin_dir()` runs `cargo build -p hypsicare-recorder -p hypsicare-mcp -p hypsicare-helper` from inside each test binary, with a 600 s lock wait.\n- On this contended host, run 2 under nice/taskset took 16m18s. e2e_01 alone took 456 s, and the first daemon spawn in e2e_02 took 116 s, both in the nested build.\n- Run 1 took 7m14 including compile. Run 3 took 4m30.\n- The '< ~4 min' budget is met only when nothing needs rebuilding, and per-test timings then include compile time.",
+   "suggested_fix": "Build the bins once before the suite (an xtask step or a documented prerequisite) and have bin_dir only verify their presence and freshness, failing loudly if they are stale."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-e2e/tests/e2e_03_known_answer_matrix.rs",
+   "title": "Child-only tests count as passes; one child keeps WAYLAND_DISPLAY",
+   "detail": "- `gpu_rows_child` and `env_gate_child` return early in a normal run, so they report 'ok' without doing anything. They inflate the reported 36 passes.\n- Under `--ignored` without HYPSICARE_SOAK=1, the 10-minute soak also reports ok (it returns early).\n- `the_environment_variable_opens_the_gate_only_inside_the_child_that_has_it` removes DISPLAY but not WAYLAND_DISPLAY from its child (line 609), which goes against ARCHITECTURE \u00a79.",
+   "suggested_fix": "Mark the child entry points #[ignore] and run them with --ignored --exact. Make the soak panic, not return, when the env var is missing. Add env_remove(\"WAYLAND_DISPLAY\")."
+  }
+ ],
+ "spec_gaps": [
+  "S4: the assignment says to stop ONE test mid-run while the others continue under recorder sampling. The test stops all three at once, with no recorder running, so 'others continue after one is stopped' is not evidenced.",
+  "S4: no check that a clamped RAM plan carries an explicit note ('refused or clamped with an explicit note'). plan_memory Ok results are checked only for size.",
+  "S4: uses 3 worker threads, against the ARCHITECTURE \u00a79 limit of 2 or fewer (disclosed). This contract conflict needs a decision, not silence.",
+  "S6: event ids are not compared across GUI, MCP and Markdown. Consistency of redaction placeholders, which the assignment requires, is not checked at all. Event message text is not compared.",
+  "S6: the CurrentView scope comparison skips incident findings.",
+  "S1/S2: checkpoint durability is not evidenced. SIGKILL cannot distinguish fsync'd data from page-cache data, and the only 'checkpointed' assertion is vacuous.",
+  "S5: the 0.1 s interval is impossible (the daemon's minimum is 250 ms), and segment-size rotation is not exercised (disclosed). The 10-minute soak was never run.",
+  "S7: invalid UTF-8 log lines are not covered (not storable, since Event.message is a String). This is acceptable but should be stated in the evidence.",
+  "S7: compare_runs across two sessions with different inventories is not in any sweep. That is exactly where the confirmed inventory-diff leak also lives.",
+  "S8: hostile argv only proves that something refuses unprivileged, not argument validation, because exit 4 is accepted. Privileged execution is untested (acceptable, never root).",
+  "S9: the journal is injected in-process (StaticJournal). The daemon's or analysis' real journal-reading path with a hermetic source is not exercised end to end.",
+  "Implementer's bug 7 (list_boots last_ms equal to wall clock) is REFUTED as a product bug. Rec::abandon() calls SessionWriter::checkpoint(), which writes Record::Checkpoint{ts: Timestamp::now()}. The store index's last_ts includes Checkpoint records (index.rs:243-245), so a synthetic 2025 session ends with a record stamped with the real 2026 clock. This is a fixture artifact. Bug 8 (16 vs 13 tools) is a doc nit already recorded in docs/evidence/reviews/wave2b."
+ ],
+ "overall": "I ran the suite three times with CARGO_TARGET_DIR=target/agents/e2e-review on a heavily contended host (a podman rpmbuild and another agent's cargo test were running). Run 1 passed in 7m14 including compile. Run 2, under `nice -n 19 taskset -c 0-3`, took 16m18 and had one FAILURE: an ETXTBSY race in e2e_08's class-split test. Run 3 passed in 4m30. Most of the wall time is the cargo build that runs inside the test processes.\n\nBugs re-verified with `--ignored`:\n- Confirmed: implementer bugs 1 (annotation origin kind), 2 (MCP inventory-diff leak, which also reaches compare_runs), 3 (basic-auth password and bare serial not redacted) and 4 (get_previous_run size-limit failure on a 1 MB line).\n- Confirmed by code reading: bugs 5 (responsiveness probe does not fill TestResult.mismatches) and 6 (refused GPU injection labelled active).\n- Refuted: bug 7 is a fixture artifact. Bug 8 is a known doc nit.\n\nThe suite is real and much of it has teeth:\n- S3 fails if an engine ignores injection.\n- S7 fails if MCP ignores revocation, grant scope or most redaction categories.\n- S1 and S4 fail if the recorder drops test records.\n- S9 is solid.\n\nSeveral headline claims are not actually proven:\n- S2's checkpoint-survival assertion is vacuous: old_enough is always 0, and SIGKILL cannot detect a missing fsync.\n- S8's hostile-argv test would pass with a broken validator, because it accepts exit 4.\n- S5's disk bound cannot fail (4 MiB tolerance against 3.6-3.9 MiB written), and its sample-rate floor came within 1% of failing under load.\n- No path forwards a mismatch through the daemon.\n- S4 does not test stopping one test while others continue.\n- S6 skips event ids and placeholder consistency.\n\nFix the vacuous assertions and the ETXTBSY flake before this suite is quoted as release evidence. The MCP inventory-diff leak is a release blocker."
+}

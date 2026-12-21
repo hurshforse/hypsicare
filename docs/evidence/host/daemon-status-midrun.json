@@ -1,0 +1,216 @@
+{
+  "version": "0.1.0",
+  "pid": 1623778,
+  "started": {
+    "wall_ms": 1797841753241,
+    "boot_ns": 28066387999643
+  },
+  "state": "Recording",
+  "settings": {
+    "recorder": {
+      "metrics_interval_ms": 1000,
+      "checkpoint_interval_secs": 5,
+      "record_events": true,
+      "record_metrics": true,
+      "max_session_bytes": 536870912,
+      "max_total_bytes": 4294967296,
+      "retention_days": 30,
+      "min_free_bytes": 1073741824
+    },
+    "collectors": [
+      "cpu",
+      "memory",
+      "hwmon",
+      "disk",
+      "net",
+      "gpu"
+    ],
+    "net_monitor": false,
+    "net_monitor_probes": false,
+    "event_rate": {
+      "per_sec": 100.0,
+      "burst": 400,
+      "summary_interval_ms": 5000
+    },
+    "event_min_severity": "Notice",
+    "service_poll_secs": 15,
+    "inventory_check_secs": 60
+  },
+  "session": {
+    "id": "20261221T082913Z-6ec8f331",
+    "started": {
+      "wall_ms": 1797841753241,
+      "boot_ns": 28066388157603
+    },
+    "boot_id": {
+      "Value": "27073ffdcaed47faa9096600e57b1327"
+    },
+    "writer_mode": "Normal",
+    "session_bytes": {
+      "Value": 232248
+    },
+    "checkpoints": {
+      "Value": 2
+    },
+    "last_checkpoint": {
+      "Value": {
+        "wall_ms": 1797841758243,
+        "boot_ns": 28071390853082
+      }
+    },
+    "last_sample": {
+      "Value": {
+        "wall_ms": 1797841759262,
+        "boot_ns": 28072409681122
+      }
+    },
+    "records_by_kind": [
+      [
+        "event",
+        1
+      ],
+      [
+        "inventory",
+        1
+      ],
+      [
+        "metrics",
+        42
+      ]
+    ],
+    "records_dropped": {
+      "Value": 0
+    },
+    "records_buffered": {
+      "Value": 0
+    },
+    "gaps_recorded": 0,
+    "degradations": []
+  },
+  "previous_session": null,
+  "overhead": {
+    "cpu_percent": {
+      "Value": 2.9923535273897435
+    },
+    "cpu_seconds_total": {
+      "Value": 1.748354312
+    },
+    "rss_bytes": {
+      "Value": 55586816
+    },
+    "bytes_per_sec": {
+      "Value": 10718.299184007852
+    },
+    "records_per_sec": {
+      "Value": 6.999542201941823
+    },
+    "write_latency_p99_ms": {
+      "Value": 0.020818999999999997
+    },
+    "last_fsync_ms": {
+      "Value": 0.048722
+    }
+  },
+  "queue": {
+    "depth": {
+      "Value": 0
+    },
+    "capacity": {
+      "Value": 1024
+    },
+    "lagged_sends": {
+      "Value": 0
+    },
+    "collector_lagged_sends": 0,
+    "events_suppressed": 0,
+    "records_lost": 0
+  },
+  "collectors": [
+    {
+      "name": "cpu",
+      "cycles": 7,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 1.4107830000000001,
+      "mean_ms": 1.485559,
+      "max_ms": 1.620752
+    },
+    {
+      "name": "memory",
+      "cycles": 8,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 0.142751,
+      "mean_ms": 0.173795,
+      "max_ms": 0.18303699999999998
+    },
+    {
+      "name": "hwmon",
+      "cycles": 7,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 2.0968340000000003,
+      "mean_ms": 2.161584,
+      "max_ms": 2.277205
+    },
+    {
+      "name": "disk",
+      "cycles": 7,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 0.508934,
+      "mean_ms": 0.465608,
+      "max_ms": 0.512662
+    },
+    {
+      "name": "net",
+      "cycles": 7,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 0.587604,
+      "mean_ms": 0.5983339999999999,
+      "max_ms": 0.6635070000000001
+    },
+    {
+      "name": "gpu",
+      "cycles": 7,
+      "panics": 0,
+      "overruns": 0,
+      "last_ms": 13.28226,
+      "mean_ms": 18.910272,
+      "max_ms": 84.23661
+    }
+  ],
+  "event_sources": [
+    {
+      "name": "journal",
+      "following": true,
+      "unavailable": null,
+      "recorded": 0,
+      "suppressed": 0,
+      "filtered": 8,
+      "missed": 0
+    },
+    {
+      "name": "kmsg",
+      "following": false,
+      "unavailable": "permission denied (/dev/kmsg)",
+      "recorded": 0,
+      "suppressed": 0,
+      "filtered": 0,
+      "missed": 0
+    }
+  ],
+  "inventory": {
+    "snapshots": 1,
+    "last": {
+      "Value": {
+        "wall_ms": 1797841753242,
+        "boot_ns": 28066389007313
+      }
+    },
+    "last_error": null
+  },
+  "collectors_unavailable": [],
+  "notes": []
+}

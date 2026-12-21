@@ -1,0 +1,130 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hypsicare-core",
+    "crates/hypsicare-store",
+    "crates/hypsicare-collect",
+    "crates/hypsicare-inventory",
+    "crates/hypsicare-sysmgmt",
+    "crates/hypsicare-health",
+    "crates/hypsicare-engines",
+    "crates/hypsicare-gpu",
+    "crates/hypsicare-net",
+    "crates/hypsicare-recorder",
+    "crates/hypsicare-analyze",
+    "crates/hypsicare-report",
+    "crates/hypsicare-mcp",
+    "crates/hypsicare-helper",
+    "crates/hypsicare-app",
+    "crates/hypsicare-e2e",
+    "xtask",
+]
+default-members = [
+    "crates/hypsicare-core",
+    "crates/hypsicare-store",
+    "crates/hypsicare-collect",
+    "crates/hypsicare-inventory",
+    "crates/hypsicare-sysmgmt",
+    "crates/hypsicare-health",
+    "crates/hypsicare-engines",
+    "crates/hypsicare-gpu",
+    "crates/hypsicare-net",
+    "crates/hypsicare-recorder",
+    "crates/hypsicare-analyze",
+    "crates/hypsicare-report",
+    "crates/hypsicare-mcp",
+    "crates/hypsicare-helper",
+    "crates/hypsicare-app",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/hurshforse/hypsicare"
+authors = ["The Hypsicare contributors"]
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+# Rule 2 of the contract: no silent defaults on sensor paths.
+unwrap_used = "warn"
+mem_forget = "warn"
+print_stderr = "allow"
+
+[workspace.dependencies]
+# --- intra-workspace -------------------------------------------------------
+hypsicare-core = { path = "crates/hypsicare-core" }
+hypsicare-store = { path = "crates/hypsicare-store" }
+hypsicare-collect = { path = "crates/hypsicare-collect" }
+hypsicare-inventory = { path = "crates/hypsicare-inventory" }
+hypsicare-sysmgmt = { path = "crates/hypsicare-sysmgmt" }
+hypsicare-health = { path = "crates/hypsicare-health" }
+hypsicare-engines = { path = "crates/hypsicare-engines" }
+hypsicare-gpu = { path = "crates/hypsicare-gpu" }
+hypsicare-net = { path = "crates/hypsicare-net" }
+hypsicare-recorder = { path = "crates/hypsicare-recorder" }
+hypsicare-analyze = { path = "crates/hypsicare-analyze" }
+hypsicare-report = { path = "crates/hypsicare-report" }
+
+# --- shared third-party ----------------------------------------------------
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+crossbeam-channel = "0.5.17"
+# 0.12 until eframe/wgpu/winit move to 0.13: one version in the tree (0.13 would duplicate parking_lot, lock_api, parking_lot_core).
+parking_lot = "0.12.5"
+tracing = "0.1.45"
+tempfile = "3.27.0"
+rustix = { version = "1.1.6", features = ["std"] }
+# `libc` 1.0 is still alpha; stay on the stable 0.2 line.
+libc = "0.2.191"
+# CRC-32C (Castagnoli) with hardware acceleration; used by the store framing.
+crc32c = "0.6.9"
+# `time` over `chrono`: smaller, no implicit local-timezone/ `localtime_r` surface, and we only
+# need UTC civil conversion + formatting. Local time is never used for recorded data.
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
+toml = "1.2.3"
+regex = "1.13.2"
+
+# --- GUI / rendering (all four egui crates MUST resolve to one egui version) ---
+eframe = { version = "0.38.1", default-features = false, features = [
+    "wgpu", "wayland", "x11", "accesskit", "default_fonts",
+] }
+egui = "0.38.1"
+egui_plot = "0.39.0"
+egui_extras = "0.38.1"
+egui_kittest = "0.38.1"
+# wgpu: exact version eframe's wgpu backend resolves to (verified with `cargo tree`).
+wgpu = "30.0.2"
+glam = "0.34.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+pollster = "1.0.3"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# --- testing ---------------------------------------------------------------
+proptest = "1.12.0"
+
+# Development and test builds keep line tables (usable backtraces) but no full debug info:
+# full debug info made every test binary of the GUI several hundred MB and filled build disks.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"

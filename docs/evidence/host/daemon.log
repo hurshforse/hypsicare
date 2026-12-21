@@ -1,0 +1,2 @@
+2026-12-21T08:29:13.241Z INFO  hypsicare_recorder::cli: recorder started version="0.1.0" pid=1623778
+2026-12-21T08:29:33.325Z INFO  hypsicare_recorder::cli: recorder stopped report=ShutdownReport { session: Some(SessionId("20261221T082913Z-6ec8f331")), reason: CleanStop, session_end_written: true, problems: [] }

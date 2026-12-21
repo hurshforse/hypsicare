@@ -1,0 +1,86 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-gpu/src/vram.rs",
+   "title": "The VRAM test reports CompletedNoErrors with full coverage when most memory was never verified (early stop or empty pattern list)",
+   "detail": "There are two failure paths, both reproduced on lavapipe with a temporary probe that has since been deleted.\n\nPath 1: an early stop is treated as success.\n- When `should_stop()` fires (duration_limit, stop.max_duration, on_first_error or max_errors), `pattern_phase`/`copy_phase` return `Ok(())` and `phases()` breaks out.\n- The verdict then becomes `(Ok(()), 0) => CompletedNoErrors`.\n- `covered_bytes` is always `allocated`, and the coverage note still says \"every byte was written and verified at least once\".\n- Probe: `budget_bytes`=16 MiB, `chunk_bytes`=1 MiB, `patterns`=[\"address\"], `roundtrips`=0, `inject_fault` {after_ops:5, BitFlip}.\n  - Without a limit: `VerifiedErrors{count:1}`, `covered`=16 MiB.\n  - With `spec.duration_limit = 1ns`: `CompletedNoErrors`, `covered`=16777216. The injected corruption in chunk 5 was never checked, and the result still carries \"FAULT INJECTION ACTIVE\".\n\nPath 2: an empty pattern list on a single chunk is treated as full coverage.\n- Probe: `budget_bytes`=32 MiB, `chunk_bytes`=32 MiB, `patterns`=[], `roundtrips`=0, `inject_fault` after_ops 0.\n- Result: `CompletedNoErrors`, `covered_bytes`=33554432 with the \"every byte ... verified\" note.\n- The copy phase is skipped (one chunk), and the texture phase verifies at most 16 MiB of chunk 0.\n- The injector never fired, yet the run passes with \"FAULT INJECTION ACTIVE\".\n\nThis is the \"verdict CompletedNoErrors when the test did not really verify anything\" contract violation.",
+   "suggested_fix": "Count the bytes actually verified (per pattern pass and per chunk) and report those as covered_bytes, with a note when the run stopped early. Reject an empty pattern list in params. Do not treat a stop condition other than an expected duration-limit completion as CompletedNoErrors unless every chunk was verified at least once. When an injector is configured but `has_fired()` is false, fail the run or add a note."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-gpu/src/vram.rs",
+   "title": "Malformed VRAM/compute params silently fall back to defaults (a 1 GiB auto budget) instead of failing",
+   "detail": "`VramTest::new` does `serde_json::from_value::<VramParams>(spec.params.clone()).unwrap_or_default()` (vram.rs:257). `GpuComputeTest::new` does the same (compute.rs:265).\n- A single bad field discards the whole struct. A probe confirmed `{\"budget_bytes\": \"8MiB\"}` fails to parse, so the run falls back to `budget_bytes=None` and `auto_cap_bytes=1 GiB` with all patterns.\n- A user who asked for 8 MiB gets an automatic 1 GiB VRAM test, and nothing in the result says their parameters were ignored.\n- For compute, a malformed `mode` silently becomes Burst with default sizes.\n- MooseBench does this correctly: setup_error leads to Failed, and a test proves it (`malformed_params_fail_instead_of_defaulting`).\n- ARCHITECTURE \u00a71.2 forbids a Default that yields a plausible result, and the review brief lists \"panics/defaults on malformed input\".",
+   "suggested_fix": "Mirror MooseBench: on a deserialisation error set setup_error = \"invalid VRAM parameters: ...\" and end Failed. Add a test for each engine."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-gpu/src/bench.rs",
+   "title": "A device loss or GPU error during the integrity pass still yields CompletedNoErrors",
+   "detail": "- In `MooseBench::execute`, the fault snapshot (`faults.snapshot()`, about line 686) and the device-lost and uncaptured-error to Failed mapping (about lines 706-715) run before the integrity pass.\n- The integrity-pass error arm `Err(e) => out.notes.push(format!(\"Integrity pass could not run: {e}\"))` (about line 773) only adds a note. Fault indicators are not re-checked afterwards.\n- So if the device is lost (`GpuError::DeviceLost` from `wait_submission`), or a validation or OOM error is raised while the integrity renderers are built or run, the verdict stays CompletedNoErrors.\n- The frame loop treats the same event as Failed (\"the GPU device was lost during the run\"). A GPU that dies at the end of a benchmark would be reported as passing.\n- I established this from the code; it was not reproduced, because the device cannot be destroyed mid-pass through the public API.",
+   "suggested_fix": "After the integrity pass, take a new `faults.snapshot()` and apply the same device_lost/uncaptured to Failed mapping. Map `Err(GpuError::DeviceLost(_))` from the integrity pass to Failed."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-gpu/src/compute.rs",
+   "title": "The compute test's CPU reference is unbounded and cannot be cancelled",
+   "detail": "- `build_jobs` computes `cpu_matmul(n)` (n is clamped only to 4096, so up to about 6.9e10 multiply-adds) and `cpu_hash`/`cpu_modmul` over `elements` (clamped only to the storage-binding limit, up to about 2^29 words on desktop GPUs, with rounds unbounded).\n- This runs single-threaded before the first `cancel.is_cancelled()` check, and it allocates a host Vec plus a GPU buffer of the same size for every salt and kind.\n- Probe: `{mode:burst, workload:mat_mul, matrix_n:384, burst_salts:1}` with a token cancelled before `run()` took 1.13 s (debug) before returning Interrupted.\n- Cost scales as n^3, so `matrix_n=4096` would run for minutes to tens of minutes with cancel ignored. Default parameters are fine.\n- This violates ARCHITECTURE \u00a71.6 (poll the CancelToken at least every 100 ms).\n- The same pattern, with less impact, is in MooseBench setup: `MooseAssets::build` (High mesh for every preset) takes no token, and coat generation polls only between 1M-root chunks.",
+   "suggested_fix": "Check cancel before and inside reference generation (per row or per chunk), or compute the reference in parallel chunks with cancel checks. Cap `matrix_n`, `elements*rounds` and `burst_salts` to sane bounds and note the clamping. Pass a CancelToken into MooseAssets::build/build_moose_meshes."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/src/compute.rs",
+   "title": "Sustained compute reuses the output buffer without poisoning, so dropped writes on later iterations go undetected",
+   "detail": "- `out_buf` is shared by all jobs and never cleared between iterations.\n- In sustained mode with a single workload (for example `workload: hash`), every iteration writes the identical expected data.\n- If a later dispatch silently does not execute or drops its writes (a GPU, memory or driver fault), `verifier.compare` still finds the previous iteration's correct values and passes.\n- \"Verified executions\" then overstates what was checked.\n- The VRAM texture phase poisons its buffer for exactly this reason (\"so a failed copy back cannot pass by accident\"); compute does not.\n- With `workload: all` the other kinds overwrite most of the buffer, which masks the problem for most words.",
+   "suggested_fix": "Before each dispatch, clear or poison `out_buf` over `job.count` words (for example with encoder.clear_buffer, or by filling with the complement of expected), or vary the salt per iteration and keep a per-salt expected buffer."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/src/bench.rs",
+   "title": "Huge idle_seconds in stress params panics the worker thread",
+   "detail": "- In `frame_loop`, `Duration::from_secs_f64((t.idle_seconds - phase_start.elapsed().as_secs_f64()).max(0.01))` panics when the value is too large.\n- Probe: stress config with `LoadTransitions{load_seconds:0.05, idle_seconds:1e20}` and duration_limit 800 ms.\n- It panicked with \"cannot convert float seconds to Duration: value is either too big or NaN\".\n- The params come from a deserialised TestSpec, so this is a panic on malformed input.\n- A very large `load_seconds` is harmless; `idle_seconds` is not.",
+   "suggested_fix": "Validate LoadTransitions in `new()` (finite, 0 < x <= some cap such as 24 h), or use `Duration::try_from_secs_f64` and clamp the result."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/src/vram.rs",
+   "title": "Copy-phase mismatch locations name the source chunk, but the bad bytes are in the destination",
+   "detail": "- `copy_phase` verifies the destination chunk d through `view = Chunk{ buffer: chunks[d], base_word: chunks[c].base_word }`.\n- `record()` maps `global_word` back with `rposition(c.base_word <= global_word)`, so it reports \"chunk {c} byte offset ...\".\n- The memory that held the wrong value is chunk d, or the copy path. A user chasing a VRAM fault is pointed at the wrong allocation.\n- Also, the label \"moving inversions\" overstates what runs. Each walk is a single parallel dispatch, so there is no ascending or descending address order (the `descending` flag only remaps thread to word). It is an inversion test, not a march.\n- The bandwidth factor `touched = 5` undercounts. It is fill (1) + 2 flips (read+write, 4) + check (1) = 6 passes over the chunk.",
+   "suggested_fix": "Pass the destination index into record() for the copy phase, and say \"copy {c}->{d}: destination chunk {d} offset ...\". Rename or document the pattern as a parallel inversion test, and use touched = 6."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/tests/moose_render.rs",
+   "title": "A zero-sized target is not refused: the test named for it checks only the oversized case, and a 0-width integrity pass trivially 'matches'",
+   "detail": "- `zero_sized_or_oversized_targets_are_refused_cleanly` sets only `width = 1_000_000`.\n- Probe with `width = 0`: `MooseRenderer::new` succeeds (`tex()` clamps to 1x1), and `read_output` returns a 0-byte frame.\n- Probe with a MooseBench whose `integrity_settings.width = 0`: the result is `CompletedNoErrors`, with the integrity note claiming two renders were \"bit-identical\". Zero pixels were compared.\n- Any user-supplied QualitySettings with width or height 0 therefore yields a vacuous integrity pass. The main benchmark would time a 1x1 render while reporting the requested resolution.",
+   "suggested_fix": "Reject width/height/shadow resolution of 0 (and msaa not in {1,2,4,8}) in MooseRenderer::new with GpuError::Unsupported/Validation, and extend the test to cover zero."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/src/bench.rs",
+   "title": "The p99 frame time equals the worst frame for runs of 100 frames or fewer, and stress drain frames go untimed",
+   "detail": "- `p99_idx = ceil(n*0.01) - 1` on the slowest-first list gives index 0 (the worst frame) for any n <= 100. The unit test `frame_stats_known_answers` asserts p99 == worst.\n- It is labelled \"99th percentile frame time\". For short runs it is not a percentile, and it duplicates `Worst frame time`.\n- Separately, in stress with transitions, frames drained when entering idle increment `done` but their times are not pushed to `times`. \"Frames rendered\" then exceeds the number of frames in the statistics.",
+   "suggested_fix": "Use a nearest-rank percentile on ascending order (index ceil(0.99*n)-1). Push the drained frames' times, or exclude them from the 'Frames rendered' score."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-gpu/src/testutil.rs",
+   "title": "Routine GPU tests exceed the 2-worker budget by default",
+   "detail": "- lavapipe uses one thread per core unless LP_NUM_THREADS is set. testutil only prints a warning.\n- So `cargo test --workspace` (the mandated CI command) breaks ARCHITECTURE \u00a79 (at most 2 worker threads).\n- The bench integration tests each take about 3 s (the suite finished in 21 s for 7 tests with LP_NUM_THREADS=2), against the guideline of about 2 s.\n- The implementer flagged both and requested a workspace `.cargo/config.toml` `[env]` entry; they are not resolved inside the crate.",
+   "suggested_fix": "Add `[env] LP_NUM_THREADS = \"2\"` to the workspace .cargo/config.toml (coordinator action), or shrink the integrity and test frames further."
+  }
+ ],
+ "spec_gaps": [
+  "The VRAM test's Coverage does not reflect the bytes actually verified. It always reports covered_bytes = allocated, even after an early stop or with an empty pattern list.",
+  "Stress mode does not record GPU utilisation, temperature, clocks, power, VRAM or driver reset events itself. It only forwards an external `GpuTelemetry` trait, and this crate provides no implementation of it (concept \u00a79, assignment item 6).",
+  "The Vulkan API version is always Unavailable. I confirmed that wgpu-types 30.0.2 AdapterInfo has no such field, so this is a wgpu limitation, but the assignment item is unmet.",
+  "Antlers deviate from the concept. They are scaled 0.68 about the burr to reach about 1.75 m spread, so tine lengths and palm size no longer match \u00a73. At 0\u00b0 and 180\u00b0 the palm reads as a spiky disc or hat (I viewed moose_000.png). From behind (moose_090.png) the antlers do read as held out sideways.",
+  "There is a bare-skin disc around the eyes that the concept does not have.",
+  "SHADERS.md is at crates/hypsicare-gpu/SHADERS.md, but ARCHITECTURE \u00a71.1 says docs/SHADERS.md. The contract and the code disagree, and the change did not fix either one. All 8 WGSL files are mentioned in SHADERS.md.",
+  "Extreme density (16M strands) and the Monarch preset were never run. The 3 GiB budget is only checked analytically.",
+  "Routine tests do not enforce the 2-thread lavapipe limit (LP_NUM_THREADS), and bench tests run about 3 s each, against the guideline of about 2 s.",
+  "Cancellation is not polled every 100 ms during CPU-side setup: the compute reference generation, MooseAssets::build meshing, and coat generation between 1M-root chunks."
+ ],
+ "overall": "The implementer's verification claims hold: all 68 tests pass with LP_NUM_THREADS=2, the presets match the concept table, the compute/VRAM known-answer and injection tests work, and the frame-time maths (completion-to-completion, 1%/0.1% lows as tail means) is sound. The diagnostic-logic weaknesses are in the VRAM and compute engines and in how bench verdicts are finished. The worst one, reproduced: VRAM returns CompletedNoErrors with full claimed coverage after a stop condition or an empty pattern list, while an injected corruption goes unchecked. Malformed VRAM and compute params silently become a 1 GiB default run. A device loss during the integrity pass is swallowed into CompletedNoErrors. The compute CPU reference ignores cancellation and is effectively unbounded. Smaller issues: a panic on huge idle_seconds, the wrong chunk named in copy-phase mismatches, no poisoning between sustained compute iterations, a vacuous zero-size integrity pass, and p99 equal to worst for short runs. No unsafe code (forbid(unsafe_code)), no surface or window creation, and no licence problems: the dependencies are all workspace MIT/Apache crates. Temporary probe file crates/hypsicare-gpu/tests/zz_review_probe.rs was created and removed; no repository files remain changed by this review."
+}

@@ -1,0 +1,39 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "pre_release": false,
+    "svn_revision": "5530",
+    "platform_info": "x86_64-linux-6.12.0",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "-n",
+      "standby",
+      "/dev/sdc"
+    ],
+    "exit_status": 1,
+    "messages": [
+      {
+        "string": "/dev/sdc: Unknown USB bridge [0x0bda:0x9210 (0x2101)]",
+        "severity": "error"
+      },
+      {
+        "string": "Please specify device type with the -d option.",
+        "severity": "error"
+      }
+    ]
+  },
+  "local_time": {
+    "time_t": 1797700000,
+    "asctime": "Fri Dec 18 12:26:40 2026 UTC"
+  }
+}

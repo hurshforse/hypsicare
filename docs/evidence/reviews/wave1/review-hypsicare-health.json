@@ -1,0 +1,74 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-health/src/smart/smartctl.rs",
+   "title": "NVMe self-test result 4 ('aborted by Format NVM') is counted as a failed self-test, which produces a false self_test_failed finding",
+   "detail": "nvme_selftest_result (line 247-255) treats only 1|2|3|8|9 as aborts. Anything else other than 0 and 0xF becomes Failed. In the NVMe Device Self-test Result field, 4h means the test was aborted because a Format NVM command was processed. Only 5h, 6h and 7h are real failures. Ah-Eh are reserved, and they are also classed as Failed. Reproduced with a temporary probe test (since removed): smartctl JSON whose nvme_self_test_log.table has an entry with self_test_result.value=4 parsed to SelfTestResult::Failed(\"Aborted: Format NVM command\"). assess_drive then emitted health.nvme0n1.self_test_failed at Severity::Warning. No corpus fixture uses status 4, so the tests cannot catch this. For ATA the code already says an abort 'says nothing about the media'. Here the NVMe path reports a drive self-test failure that never happened.",
+   "suggested_fix": "Map 1,2,3,4,8,9 to Aborted and 5,6,7 to Failed. Map reserved values (0xA-0xE) to Unknown, not Failed. Add a fixture entry with value 4."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-health/src/board/mod.rs",
+   "title": "correlate_events attaches harmless boot and driver-load messages as the 'last matching kernel event' evidence for error findings",
+   "detail": "correlate_events (lines 105-141) matches by plain substring: lower.contains(\"edac\"), \"aer:\" or \"machine check\"/\"mce:\". It does not check that the message reports an error, and it does not check the error class. Common boot lines therefore become LastSeen. board_findings then copies that LastSeen into Evidence: the description gets \"; last matching kernel event at <ts>\" and evidence.events gets the event's origin. Reproduced with a probe on a fixture holding mc0 ce_count=2, AER RxErr=3 on 0000:00:01.1 and MCE=1, given four messages: 'EDAC MC0: Giving out device to module amd64_edac controller F19h: DRAM ECC enabled.', 'pcieport 0000:00:01.1: AER: enabled with IRQ 28', 'mce: CPU0: Thermal monitoring enabled (TM1)' and 'MCE: In-kernel MCE decoding enabled.'. Each of those messages was cited as the evidence event for board.edac.mc0.ce, board.aer.0000_00_01_1.correctable and board.mce.exceptions. The kinds are mixed as well: the existing test events_fill_last_seen attaches a CE message ('EDAC MC0: 1 CE again') to the edac.mc0.ue finding. One AER last_seen covers correctable, nonfatal and fatal alike. This breaks the contract that every finding must trace back to the event that supports it, and it gives an error time that is really the boot time.",
+   "suggested_fix": "Require error wording before setting last_seen: EDAC 'CE'/'UE' with a count, AER 'Corrected error'/'Uncorrected (Non-Fatal|Fatal)', MCE '[Hardware Error]'. Prefer classifier tags over substrings. Keep a separate last_seen for CE and UE, and one per AER severity."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-health/src/smart/smartctl.rs",
+   "title": "NVMe temperature thresholds printed by smartctl are not parsed, so a temperature over the critical limit is reported as a Warning against a mislabelled limit",
+   "detail": "The parser reads only temperature.{op_limit_max, op_limit_min, limit_max, lifetime_*}. The local smartctl 7.5 binary contains the JSON keys 'nvme_composite_temperature_threshold' (warning/critical) and 'critical_limit_max', and smartctl uses them for WCTEMP/CCTEMP. Neither key is read, so critical_c stays Unsupported on the main smartctl path. id-ctrl is merged only on the nvme-cli fallback. Probe: smartctl NVMe JSON with temperature.current=90, op_limit_max=84, critical_limit_max=85 and nvme_composite_temperature_threshold {warning:84, critical:85}. The result was critical_c unavailable and a single finding: '90 C is at or above the drive-reported recommended operating maximum (84 C)' at Severity::Warning. That limit is the NVMe warning composite threshold, not a 'recommended operating maximum'. The critical-limit Error is never produced. The only mitigation is FindingContext.hwmon, and examples/storage.rs does not pass it (it uses FindingContext::default()).",
+   "suggested_fix": "For NVMe, set warning_c from nvme_composite_temperature_threshold.warning or op_limit_max, and critical_c from .critical or critical_limit_max. Label them as NVMe WCTEMP/CCTEMP. Add both keys to the nvme fixtures."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-health/src/storage/classify.rs",
+   "title": "An NVMe namespace under native multipath is classified as Virtual (Verified), so the disk drops out of physical-disk handling; nvme_controller_of also guesses the controller from the namespace name",
+   "detail": "In classify, the 'virtual' path check (line 80) runs before the nvme* name check (line 83). With CONFIG_NVME_MULTIPATH=y, which this machine's kernel has (nvme_core multipath=Y), the kernel creates a head node at /sys/devices/virtual/nvme-subsystem/nvme-subsysN/nvmeXnY for drives whose controller sets the CMIC multi-controller bit (dual-port and enterprise drives), and on kernels that force multipath on. The probe classify(\"nvme0n1\", Some(\"/sys/devices/virtual/nvme-subsystem/nvme-subsys0/nvme0n1\"), SSD, None) returned DeviceClass::Virtual, VirtualKind::Other. The drive is then excluded wherever class.is_physical() filters, including the example's health loop. In that layout the namespace number X is the subsystem instance, not the controller instance. nvme_controller_of(name) is purely name-based and is used for the hwmon temperature lookup (access.rs:296) and for event matching (events.rs:103), so it can pick the wrong nvmeN. The fixture uses only the PCI layout (tests/storage_map.rs:19), so the tests cannot catch this. It does not affect single-controller consumer drives on default settings.",
+   "suggested_fix": "Check the nvme* name, or the nvme-subsystem path component, before the generic 'virtual' rule. Resolve the controller from sysfs (the head's nvmeXcYnZ path devices or /sys/block/<ns>/device), not from the name."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-health/src/board/findings.rs",
+   "title": "EDAC corrected-error finding is marked Repeated when the previous count was 0",
+   "detail": "Line 111: `if prev_c.is_some() { Novelty::Repeated } else { Novelty::New }`. The finding is Repeated whenever the controller appeared in the previous snapshot, even if its CE count was 0 then and the finding did not fire. Probe: previous mc0 ce=0, current ce=5 produced board.edac.mc0.ce with novelty=Repeated (severity Warning). The UE branch (line 97) and the AER branch correctly require a previous count above 0. Errors appearing for the first time are labelled as old, which undercuts the New/Repeated distinction that analysis depends on.",
+   "suggested_fix": "Use prev_c.and_then(|p| n(&p.ce_count)).is_some_and(|p| p > 0), as the UE branch does."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-health/src/smart/selftest.rs",
+   "title": "SelfTestRequest derives Deserialize, which skips the validation in new()",
+   "detail": "The fields are private and new() rejects bad names and SelfTestKind::Other, but #[derive(Deserialize)] builds the struct without those checks. Probe: deserializing {\"device\":\"-x\",\"kind\":\"Other\"} gave helper_invocation().argv == [] (the 'always Some' comment is wrong) and privileged_tool_argv == [\"smartctl\",\"-X\",\"/dev/-x\"]. Deserializing {\"device\":\"../../etc\",\"kind\":\"Short\"} gave the argv [pkexec, hypsicare-helper, smart-selftest, ../../etc, short]. The helper is supposed to validate again, but this type is documented as the validated request object the app executes.",
+   "suggested_fix": "Use #[serde(try_from = \"RawSelfTestRequest\")] to route deserialization through new(), or drop Deserialize."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-health/src/events.rs",
+   "title": "select() says it handles 'kernel/hardware text only' but matches events from any source; events on stacked layers are not linked to the drive",
+   "detail": "select() runs match_message on every event's message and ignores Event.source. A journal line from a userspace service that mentions 'sda' is returned with MatchReason::KernelName and Confidence::Verified. The identity also omits holders: 'BTRFS error (device dm-0)' or 'Buffer I/O error on dev dm-0' for LUKS on this NVMe disk is never linked to the disk. Those filesystem and I/O errors often point at the drive.",
+   "suggested_fix": "Filter to EventSource::Kernel/Hardware, or downgrade confidence for other sources. Optionally add holder names (with lower confidence)."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-health/src/board/mce.rs",
+   "title": "Per-CPU MCE counts are labelled by column position, not by CPU number",
+   "detail": "exceptions_per_cpu uses the column index, and findings.rs prints it as cpu{i}. /proc/interrupts has columns only for online CPUs (header CPU0 CPU2 CPU3 ... when CPU1 is offline). Exceptions are then attributed to the wrong core, which matters when the point of the list is to spot a single bad core.",
+   "suggested_fix": "Parse the header row for the CPU numbers and key the per-CPU counts by them."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-health/src/board/edac.rs",
+   "title": "EDAC per-DIMM counters are read only from dimmN directories",
+   "detail": "numbered(&inner, \"dimm\") skips the rankN directories that EDAC sysfs creates instead of dimmN for chip-select-based controllers (mci->csbased). On those controllers the per-DIMM and per-rank attribution in the finding text is missing. Controller totals and legacy csrow counters are still read. Not verified against a live EDAC tree, since EDAC is absent on this machine.",
+   "suggested_fix": "Also read rank* directories; their attribute files are the same."
+  }
+ ],
+ "spec_gaps": [
+  "'Temperature over drive-reported limit' is only partly met for NVMe read through smartctl, the primary path. WCTEMP/CCTEMP from nvme_composite_temperature_threshold / critical_limit_max are not parsed, so the critical-limit rule cannot fire unless the caller supplies hwmon limits.",
+  "'Last-seen where derivable' (board) is implemented but not reliable: it is set from harmless boot and driver-load messages and does not separate CE from UE or AER severities, so the evidence cited is often not the error.",
+  "Related-kernel-event selection covers sd letter, ATA port, SCSI address and NVMe controller, but does not filter by event source and ignores stacked holders (dm/md). Under NVMe native multipath the controller is guessed from the namespace name.",
+  "The crate has no shaders. The corpus fuzz test covers only 9 of the 15 fixture files. No fixture contains NVMe self-test status 4, an NVMe multipath sysfs layout, or smartctl NVMe temperature thresholds, so none of the major findings could be caught by the current tests."
+ ],
+ "overall": "I read every source file in crates/hypsicare-health: src, the tests, the fixtures and the example. The crate has no shaders. I ran `cargo test -p hypsicare-health` and all 62 tests passed (26 unit + 7 board + 6 events/fuzz + 16 smart corpus + 7 storage map), which matches the implementer's count. I did not re-run fmt or clippy.\n\nThe crate is generally careful:\n- Every value is a Reading, and wrongly typed fields degrade per field.\n- No pkexec is ever run, and commands use argv only with -n standby.\n- Device names are validated before they go into an argv.\n- statvfs is skipped for network, FUSE and autofs mounts.\n- Exit-status bits are decoded correctly, and findings consistently use the 'evidence worth investigating' wording with confidence capped at Suspected.\n\nThrowaway probe tests (all removed afterwards; git status of the crate is clean) confirmed four diagnostic-logic problems:\n1. NVMe self-test status 4 (aborted by Format NVM) produces a false 'self-test failed' Warning.\n2. Board event correlation cites harmless boot messages, such as 'AER: enabled with IRQ' or 'EDAC MC0: Giving out device', as the evidence event for error findings.\n3. The NVMe temperature thresholds that smartctl prints are ignored. A drive over its critical limit gets a Warning against a mislabelled 'recommended operating maximum'.\n4. An NVMe head node under native multipath, which this kernel has enabled, is classified as Virtual and drops out of physical-disk handling. This applies to multi-controller drives only.\n\nThere are also smaller problems: EDAC CE novelty, a Deserialize path that skips SelfTestRequest validation, event-source filtering, and per-CPU MCE labelling. The implementer's 'nothing knowingly missing' claim is mostly accurate in what it covers. However, the bugs above fall exactly in the areas they said they did not review (rule quality and mapping heuristics), and the fixture corpus could not catch any of them. Dependency licences (serde, serde_json, rustix, thiserror, tracing, tempfile, proptest) are all MIT/Apache, so there is no licence problem."
+}

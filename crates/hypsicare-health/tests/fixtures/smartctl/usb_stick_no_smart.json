@@ -1,0 +1,41 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "pre_release": false,
+    "svn_revision": "5530",
+    "platform_info": "x86_64-linux-6.12.0",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "-n",
+      "standby",
+      "/dev/sde"
+    ],
+    "exit_status": 4,
+    "messages": [
+      {
+        "string": "SMART support is: Unavailable - device lacks SMART capability.",
+        "severity": "warning"
+      }
+    ]
+  },
+  "device": {
+    "name": "/dev/sde",
+    "info_name": "/dev/sde [SAT]",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "model_name": "Generic Flash Disk",
+  "smart_support": {
+    "available": false
+  }
+}

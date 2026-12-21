@@ -1,0 +1,111 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      4
+    ],
+    "pre_release": false,
+    "svn_revision": "5530",
+    "platform_info": "x86_64-linux-6.12.0",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "--json",
+      "-a",
+      "/dev/sda"
+    ],
+    "exit_status": 0
+  },
+  "local_time": {
+    "time_t": 1797700000,
+    "asctime": "Fri Dec 18 12:26:40 2026 UTC"
+  },
+  "device": {
+    "name": "/dev/sda",
+    "info_name": "/dev/sda [SAT]",
+    "type": "sat",
+    "protocol": "ATA"
+  },
+  "model_name": [
+    "not",
+    "a",
+    "string"
+  ],
+  "smart_status": {
+    "passed": "yes"
+  },
+  "power_on_time": {
+    "hours": "many"
+  },
+  "temperature": {
+    "current": {
+      "x": 1
+    }
+  },
+  "ata_smart_attributes": {
+    "table": [
+      {
+        "name": "No_Id"
+      },
+      "junk",
+      {
+        "id": 197,
+        "name": "Current_Pending_Sector",
+        "value": 100,
+        "worst": 100,
+        "thresh": 0,
+        "when_failed": "",
+        "flags": {
+          "value": 0,
+          "string": "PO--CK ",
+          "prefailure": false,
+          "updated_online": true,
+          "performance": false,
+          "error_rate": false,
+          "event_count": true,
+          "auto_keep": true
+        },
+        "raw": {
+          "value": "7",
+          "string": "7"
+        }
+      },
+      {
+        "id": 5,
+        "name": "Reallocated_Sector_Ct",
+        "value": 1,
+        "worst": 1,
+        "thresh": 1,
+        "when_failed": "",
+        "flags": {
+          "value": 0,
+          "string": "PO--CK ",
+          "prefailure": false,
+          "updated_online": true,
+          "performance": false,
+          "error_rate": false,
+          "event_count": true,
+          "auto_keep": true
+        },
+        "raw": {
+          "value": {
+            "v": 1
+          },
+          "string": "{'v': 1}"
+        }
+      }
+    ]
+  },
+  "ata_smart_error_log": {
+    "summary": {
+      "count": "4"
+    }
+  },
+  "user_capacity": {
+    "bytes": -5
+  }
+}

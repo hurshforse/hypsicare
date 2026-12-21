@@ -1,0 +1,1067 @@
+//! The Overview: six live cards, the expandable detail graph, top processes, recent notable events and
+//! the first-run capability summary (UI_DESIGN sections 5 and 6).
+
+use super::{View, ViewCtx};
+use crate::nav::{EvidenceTarget, ViewId};
+use crate::services::history::Histories;
+use crate::services::history::{COARSE_MS, RAW_CAPACITY};
+use crate::services::jobs::Async;
+use crate::services::long_range::LongState;
+use crate::services::recorder::RecorderStatus;
+use crate::services::source::{Capability, TopProcess};
+use crate::services::{SamplerState, Services};
+use crate::state::AppAction;
+use crate::state::{INTERVAL_PRESETS_MS, interval_name};
+use crate::theme::{self, SeriesKind, Theme, adjust_lightness, from_hsl, to_hsl};
+use crate::units::{UnitPrefs, format_bytes, format_utc_clock};
+use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, XLabels, YAxis};
+use crate::widgets::metric_card::{MetricCard, Secondary};
+use crate::widgets::{
+    DataState, StateHints, caption, describe_missing, page_title, reading_label, reading_value, sanitize_inline,
+    section_heading, severity_dot, state_label,
+};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use hypsicare_core::{Event, Missing, Reading, Stats, Unit};
+use std::collections::HashMap;
+
+/// The six cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CardKind {
+    /// Processor.
+    Cpu,
+    /// Graphics processor.
+    Gpu,
+    /// System memory.
+    Memory,
+    /// Video memory.
+    Vram,
+    /// Block devices.
+    Disk,
+    /// Network interfaces.
+    Network,
+}
+
+impl CardKind {
+    /// Grid order: three per row.
+    pub const ALL: [CardKind; 6] = [Self::Cpu, Self::Gpu, Self::Memory, Self::Vram, Self::Disk, Self::Network];
+
+    /// Card title.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Gpu => "GPU",
+            Self::Memory => "Memory",
+            Self::Vram => "VRAM",
+            Self::Disk => "Disk",
+            Self::Network => "Network",
+        }
+    }
+
+    fn series_kind(self) -> SeriesKind {
+        match self {
+            Self::Cpu => SeriesKind::Cpu,
+            Self::Gpu => SeriesKind::Gpu,
+            Self::Memory => SeriesKind::Ram,
+            Self::Vram => SeriesKind::Vram,
+            Self::Disk => SeriesKind::Disk,
+            Self::Network => SeriesKind::Network,
+        }
+    }
+}
+
+/// What a graph or a card draws for one metric over a window.
+struct GraphData {
+    points: Vec<GraphPoint>,
+    /// Distance between two points that still counts as continuous.
+    gap_ms: f64,
+    stats: Option<Stats>,
+}
+
+/// `true` when `[from, to]` is a window the in-memory histories cannot serve: it is longer than the raw
+/// samples reach (one-minute averages only) and starts before anything this process sampled. Such a window
+/// is read from the active recording (see [`crate::services::long_range`]). A short window on a young
+/// process is not long: it is simply shown as far back as data exists.
+fn is_long_range(services: &Services, interval: std::time::Duration, from: i64, to: i64) -> bool {
+    let interval_ms = i64::try_from(interval.as_millis()).unwrap_or(1000).max(1);
+    let raw_span = RAW_CAPACITY as i64 * interval_ms;
+    to - from > raw_span && services.histories.earliest_ms().is_some_and(|e| e > from + 2 * COARSE_MS)
+}
+
+/// The points and statistics of `metric` over `[from, to]`. In-memory data is used where it exists; for a
+/// `long` window the part before the histories begin is spliced in from the recording once it answered
+/// (the recording's statistics then cover the whole window). A recording that started after the histories
+/// did adds nothing, and the in-memory window is shown as it is.
+fn graph_data(services: &mut Services, metric: &str, from: i64, to: i64, long: bool, gap_ms: f64) -> GraphData {
+    let w = services.histories.window_info(metric, from, to);
+    let mem =
+        GraphData { gap_ms: w.gap_ms(gap_ms), stats: services.histories.stats(metric, from, to), points: w.points };
+    if !long {
+        return mem;
+    }
+    let cut = services.histories.earliest_ms().map_or(f64::MAX, |e| e as f64);
+    let LongState::Ready(rec) = services.long.get(&services.source, &services.slow_jobs, metric, from, to) else {
+        return mem;
+    };
+    let older: Vec<GraphPoint> = rec.points.iter().filter(|p| p.t < cut).copied().collect();
+    let (rec_gap, rec_stats) = (rec.gap_ms(), rec.stats.clone());
+    if older.iter().all(|p| p.v.is_none()) {
+        return mem;
+    }
+    services.long.note_used();
+    let mut points = older;
+    points.extend(mem.points);
+    GraphData { points, gap_ms: mem.gap_ms.max(rec_gap), stats: rec_stats.or(mem.stats) }
+}
+
+/// The one line above the cards when the range reaches back further than the in-memory history.
+fn long_range_note(ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+    let (from, to) = ctx.window();
+    if !is_long_range(ctx.services, ctx.state.interval, from, to) {
+        return;
+    }
+    let since = ctx.services.histories.earliest_ms().map_or_else(String::new, |e| {
+        format!(
+            " The graphs reach back to {} UTC ({}).",
+            format_utc_clock(e),
+            crate::units::format_age_ms(ctx.services.now_ms() - e)
+        )
+    });
+    let sum = ctx.services.long.summary().clone();
+    let recording = matches!(ctx.services.recorder.status(), RecorderStatus::Recording { .. });
+    ui.horizontal_wrapped(|ui| {
+        if let Some(m) = sum.failed.as_ref().filter(|_| !sum.ready) {
+            state_label(ui, &describe_missing(m, &StateHints::thing("recording")));
+            caption(ui, format!("The earlier part of this range could not be read from the recording.{since}"));
+        } else if sum.no_recording && recording {
+            // the recorder says it records, but no recording of this data folder is running: do not offer to
+            // start what is already started
+            caption(
+                ui,
+                format!(
+                    "The recorder reports a recording, but none that runs under this data folder can be read from here, so the time before Hypsicare started cannot be shown.{since}"
+                ),
+            );
+        } else if sum.no_recording {
+            caption(
+                ui,
+                format!("This range reaches back before Hypsicare started and no recording is running, so earlier data does not exist.{since}"),
+            );
+            if ui.button("Start recording").clicked() {
+                ctx.request(AppAction::StartRecording);
+            }
+        } else if sum.loading && !sum.ready {
+            caption(ui, format!("Reading the earlier part of this range from the recording\u{2026}{since}"));
+        } else if sum.used {
+            let lacking = if sum.failed.is_some() { " Some metrics are not in the recording; those show only what was sampled since start." } else { "" };
+            caption(ui, format!("The part of this range before Hypsicare started is read from the recording (averages per bucket).{lacking}"));
+        } else if sum.ready {
+            caption(
+                ui,
+                format!("The recording that is running started after Hypsicare did, so it adds nothing older.{since}"),
+            );
+        }
+    });
+}
+
+/// Everything a card needs, computed from the histories.
+struct CardData {
+    primary: Reading<f64>,
+    unit: Unit,
+    /// The metric whose history is the sparkline and the `min / avg / max`.
+    spark_metric: Option<String>,
+    y: YAxis,
+    secondaries: Vec<Secondary>,
+    footer: Option<Secondary>,
+}
+
+/// Inner height every card gets at least, so a row lines up whichever card has the extra footer line.
+/// Widest the process name and owner columns of the Overview table grow.
+const PROC_NAME_WIDTH: f32 = 100.0;
+const PROC_USER_WIDTH: f32 = 60.0;
+
+/// Width kept beside an event message for its "Open" and "Timeline" links.
+const EVENT_LINKS_WIDTH: f32 = 130.0;
+
+const CARD_MIN_HEIGHT: f32 = 270.0;
+/// What a card needs besides its secondary rows, one secondary row and the footer line, in points: a row
+/// of cards is as tall as the tallest of them (see [`card_height`]).
+const CARD_BASE_HEIGHT: f32 = 150.0;
+const CARD_ROW_HEIGHT: f32 = 25.0;
+const CARD_FOOTER_HEIGHT: f32 = 24.0;
+
+/// The inner height a card with `secondaries` rows (and maybe a footer) needs.
+fn card_height(secondaries: usize, footer: bool) -> f32 {
+    (CARD_BASE_HEIGHT + CARD_ROW_HEIGHT * secondaries as f32 + if footer { CARD_FOOTER_HEIGHT } else { 0.0 })
+        .max(CARD_MIN_HEIGHT)
+}
+
+const CPU_TEMP: [&str; 4] =
+    ["cpu.package.0.temp", "cpu.package.0.tctl", "hwmon.k10temp.tctl", "hwmon.coretemp.package_id_0"];
+
+fn busiest_disk(h: &Histories) -> Option<String> {
+    let ids = h.ids_matching("disk.", ".util");
+    ids.iter()
+        .filter_map(|id| h.latest(id).into_value().map(|v| (id.clone(), v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id.trim_end_matches(".util").to_string())
+        .or_else(|| ids.first().map(|id| id.trim_end_matches(".util").to_string()))
+}
+
+fn active_interface(h: &Histories) -> Option<String> {
+    let ids: Vec<String> = h
+        .ids_matching("net.", ".rx_bps")
+        .into_iter()
+        .map(|i| i.trim_start_matches("net.").trim_end_matches(".rx_bps").to_string())
+        .filter(|i| i != "lo")
+        .collect();
+    ids.iter()
+        .find(|i| h.latest(&format!("net.{i}.carrier")).value().is_some_and(|v| *v >= 0.5))
+        .or_else(|| ids.first())
+        .cloned()
+}
+
+/// The interface as the person knows it. The id segment of a renamed or hardware-address-named interface
+/// (`wlx<mac>`, `enx<mac>`, a user-chosen name) is an opaque `if<hash>`; its readable name is the first word of
+/// the metric label (`<name> receive rate`).
+fn interface_name(h: &Histories, seg: &str) -> String {
+    if hypsicare_core::MetricId::is_opaque_segment(seg, "if") {
+        let from_label = h
+            .desc(&format!("net.{seg}.rx_bps"))
+            .and_then(|d| d.label.split_whitespace().next().map(|w| sanitize_inline(w, 40)));
+        if let Some(name) = from_label.filter(|n| !n.is_empty()) {
+            return name;
+        }
+    }
+    seg.to_string()
+}
+
+fn card_data(
+    kind: CardKind,
+    h: &Histories,
+    drivers: &[crate::services::source::DriverLine],
+    facts: &crate::driver::DriverFacts,
+) -> CardData {
+    match kind {
+        CardKind::Cpu => CardData {
+            primary: h.latest("cpu.total.util"),
+            unit: Unit::Percent,
+            spark_metric: Some("cpu.total.util".into()),
+            y: YAxis::Fixed(0.0, 100.0),
+            secondaries: vec![
+                Secondary::number("Frequency", h.mean_of_latest("cpu.core.", ".freq"), Unit::Hertz),
+                Secondary::number("Temperature", h.first_value_of(&CPU_TEMP), Unit::Celsius),
+                // The whole package (the sum over sockets), never a sub-domain: RAPL's "core" domain is the cores only
+                // (a single core's counter on AMD) and read about 4 W on a 70 W package. When the package counter
+                // cannot be read the card says why (usually: needs permission), it does not show a sub-domain.
+                Secondary::number("Package power", h.cpu_package_power(), Unit::Watts),
+                Secondary::number("Throttle events", h.latest("thermal.throttle.core.count"), Unit::Count),
+            ],
+            footer: None,
+        },
+        CardKind::Gpu => {
+            let driver = drivers.iter().find(|d| d.gpu_index == 0);
+            let footer = match driver {
+                Some(d) => Secondary::text("Driver", d.driver.clone()),
+                None => Secondary::text(
+                    "Driver",
+                    if h.has("gpu.0.util") {
+                        Reading::Unavailable(Missing::unsupported("no driver details for this GPU"))
+                    } else {
+                        h.latest("gpu.0.util").map(|_| String::new())
+                    },
+                ),
+            };
+            CardData {
+                primary: h.latest("gpu.0.util"),
+                unit: Unit::Percent,
+                spark_metric: Some("gpu.0.util".into()),
+                y: YAxis::Fixed(0.0, 100.0),
+                secondaries: vec![
+                    Secondary::number(
+                        "Temperature",
+                        h.first_value_of(&["gpu.0.temp", "gpu.0.temp_junction"]),
+                        Unit::Celsius,
+                    ),
+                    Secondary::number("Clock", h.latest("gpu.0.clock.core"), Unit::Hertz),
+                    Secondary::number("Power", h.latest("gpu.0.power"), Unit::Watts),
+                    {
+                        let (fan, unit) = h.gpu_fan();
+                        Secondary::number("Fan", fan, unit)
+                    },
+                    Secondary::text("Driver package", facts.package.clone()),
+                    Secondary::text("Driver update", crate::driver::update_text(&facts.update_available)),
+                    {
+                        // the card is narrow: the day and the boot, the whole line in the tooltip
+                        let full = facts.last_reset.value().cloned();
+                        let s = Secondary::text(
+                            "Last driver reset",
+                            facts.last_reset.clone().map(|l| crate::driver::reset_compact(&l)),
+                        );
+                        match full {
+                            Some(f) => s.with_hover(f),
+                            None => s,
+                        }
+                    },
+                ],
+                footer: Some(footer),
+            }
+        }
+        CardKind::Memory => {
+            let total = h.latest("mem.total").into_value();
+            CardData {
+                primary: h.latest("mem.used"),
+                unit: Unit::Bytes,
+                spark_metric: Some("mem.used".into()),
+                y: total.map_or(YAxis::Auto { zero_based: true }, |t| YAxis::Fixed(0.0, t)),
+                secondaries: vec![
+                    Secondary::number("Cached", h.latest("mem.cached"), Unit::Bytes),
+                    Secondary::number("Swap used", h.latest("swap.used"), Unit::Bytes),
+                    Secondary::number("Pressure", h.latest("psi.memory.some.avg10"), Unit::Percent),
+                ],
+                footer: Some(Secondary::number("Total", h.latest("mem.total"), Unit::Bytes)),
+            }
+        }
+        CardKind::Vram => {
+            let total = h.latest("gpu.0.vram.total").into_value();
+            CardData {
+                primary: h.latest("gpu.0.vram.used"),
+                unit: Unit::Bytes,
+                spark_metric: Some("gpu.0.vram.used".into()),
+                y: total.map_or(YAxis::Auto { zero_based: true }, |t| YAxis::Fixed(0.0, t)),
+                secondaries: vec![
+                    Secondary::number("Total", h.latest("gpu.0.vram.total"), Unit::Bytes),
+                    Secondary::number("Memory clock", h.latest("gpu.0.clock.mem"), Unit::Hertz),
+                    Secondary::number("Memory activity", h.latest("gpu.0.mem_util"), Unit::Percent),
+                ],
+                footer: None,
+            }
+        }
+        CardKind::Disk => match busiest_disk(h) {
+            Some(dev) => {
+                let name = dev.trim_start_matches("disk.").to_string();
+                CardData {
+                    primary: h.latest(&format!("{dev}.util")),
+                    unit: Unit::Percent,
+                    spark_metric: Some(format!("{dev}.util")),
+                    y: YAxis::Fixed(0.0, 100.0),
+                    secondaries: vec![
+                        Secondary::number("Read", h.latest(&format!("{dev}.read_bps")), Unit::BytesPerSec),
+                        Secondary::number("Write", h.latest(&format!("{dev}.write_bps")), Unit::BytesPerSec),
+                        Secondary::text("Busiest device", Reading::Value(name)),
+                    ],
+                    footer: None,
+                }
+            }
+            None => CardData {
+                primary: h.latest("disk.none.util"),
+                unit: Unit::Percent,
+                spark_metric: None,
+                y: YAxis::Fixed(0.0, 100.0),
+                secondaries: Vec::new(),
+                footer: None,
+            },
+        },
+        CardKind::Network => match active_interface(h) {
+            Some(i) => CardData {
+                primary: h.latest(&format!("net.{i}.rx_bps")),
+                unit: Unit::BytesPerSec,
+                spark_metric: Some(format!("net.{i}.rx_bps")),
+                y: YAxis::Auto { zero_based: true },
+                secondaries: vec![
+                    Secondary::number("Upload", h.latest(&format!("net.{i}.tx_bps")), Unit::BytesPerSec),
+                    Secondary::text("Active interface", Reading::Value(interface_name(h, &i))),
+                ],
+                footer: None,
+            },
+            None => CardData {
+                primary: h.latest("net.none.rx_bps"),
+                unit: Unit::BytesPerSec,
+                spark_metric: None,
+                y: YAxis::Auto { zero_based: true },
+                secondaries: Vec::new(),
+                footer: None,
+            },
+        },
+    }
+}
+
+/// One selectable series set of the detail graph.
+struct DetailSet {
+    label: &'static str,
+    unit: Unit,
+    /// (metric id, label, on by default)
+    series: Vec<(String, String, bool)>,
+}
+
+/// The metric a selection on the detail graph links to on the Timeline: the first series of the set that is
+/// drawn, so the link opens the evidence the user brushed (never a fixed CPU metric).
+fn evidence_metric(
+    series: &[(String, String, bool)],
+    toggles: &std::collections::HashMap<String, bool>,
+) -> Option<hypsicare_core::MetricId> {
+    series
+        .iter()
+        .find(|(id, _, on)| *toggles.get(id).unwrap_or(on))
+        .map(|(id, _, _)| hypsicare_core::MetricId::new(id.as_str()))
+}
+
+fn label_of(h: &Histories, id: &str, fallback: &str) -> String {
+    h.desc(id).map_or_else(|| fallback.to_string(), |d| sanitize_inline(&d.label, 60))
+}
+
+fn detail_sets(kind: CardKind, h: &Histories) -> Vec<DetailSet> {
+    let mk = |ids: Vec<String>, on: &dyn Fn(usize, &str) -> bool| -> Vec<(String, String, bool)> {
+        ids.into_iter().enumerate().map(|(i, id)| (id.clone(), label_of(h, &id, &id), on(i, &id))).collect()
+    };
+    match kind {
+        CardKind::Cpu => {
+            let mut util = vec!["cpu.total.util".to_string()];
+            util.extend(h.ids_matching("cpu.core.", ".util"));
+            let mut temps = h.ids_matching("cpu.", ".temp");
+            temps.extend(h.ids_matching("hwmon.k10temp.", ""));
+            temps.dedup();
+            vec![
+                DetailSet {
+                    label: "Utilisation",
+                    unit: Unit::Percent,
+                    series: mk(util, &|_, id| id == "cpu.total.util"),
+                },
+                DetailSet {
+                    label: "Frequency",
+                    unit: Unit::Hertz,
+                    series: mk(h.ids_matching("cpu.core.", ".freq"), &|_, _| true),
+                },
+                DetailSet { label: "Temperature", unit: Unit::Celsius, series: mk(temps, &|_, _| true) },
+            ]
+        }
+        CardKind::Gpu => {
+            let g = |s: &str| format!("gpu.0.{s}");
+            vec![
+                DetailSet { label: "Utilisation", unit: Unit::Percent, series: mk(vec![g("util")], &|_, _| true) },
+                DetailSet {
+                    label: "Temperature",
+                    unit: Unit::Celsius,
+                    series: mk(vec![g("temp"), g("temp_junction"), g("temp_mem")], &|_, _| true),
+                },
+                DetailSet {
+                    label: "Clock",
+                    unit: Unit::Hertz,
+                    series: mk(vec![g("clock.core"), g("clock.mem")], &|_, _| true),
+                },
+                DetailSet {
+                    label: "Power",
+                    unit: Unit::Watts,
+                    series: mk(vec![g("power"), g("power_limit")], &|_, _| true),
+                },
+            ]
+        }
+        CardKind::Memory => vec![
+            DetailSet {
+                label: "Usage",
+                unit: Unit::Bytes,
+                series: mk(vec!["mem.used".into(), "mem.cached".into(), "swap.used".into()], &|_, _| true),
+            },
+            DetailSet {
+                label: "Pressure",
+                unit: Unit::Percent,
+                series: mk(vec!["psi.memory.some.avg10".into(), "psi.memory.full.avg10".into()], &|_, _| true),
+            },
+        ],
+        CardKind::Vram => vec![DetailSet {
+            label: "Usage",
+            unit: Unit::Bytes,
+            series: mk(vec!["gpu.0.vram.used".into(), "gpu.0.vram.total".into()], &|i, _| i == 0),
+        }],
+        CardKind::Disk => vec![
+            DetailSet {
+                label: "Busy",
+                unit: Unit::Percent,
+                series: mk(h.ids_matching("disk.", ".util"), &|_, _| true),
+            },
+            DetailSet {
+                label: "Throughput",
+                unit: Unit::BytesPerSec,
+                series: {
+                    let mut v = h.ids_matching("disk.", ".read_bps");
+                    v.extend(h.ids_matching("disk.", ".write_bps"));
+                    mk(v, &|_, _| true)
+                },
+            },
+        ],
+        CardKind::Network => {
+            let mut v: Vec<String> = h.ids_matching("net.", ".rx_bps");
+            v.extend(h.ids_matching("net.", ".tx_bps"));
+            v.retain(|i| !i.starts_with("net.lo."));
+            vec![DetailSet { label: "Throughput", unit: Unit::BytesPerSec, series: mk(v, &|_, _| true) }]
+        }
+    }
+}
+
+/// A distinguishable variant of `base` for the `i`-th of `n` series.
+fn variant(base: Color32, i: usize, n: usize) -> Color32 {
+    if n <= 1 {
+        return base;
+    }
+    let (h, s, l) = to_hsl(base);
+    let hue = h + 23.0 * (i as f32);
+    let dl = (((i % 5) as f32) - 2.0) * 0.05;
+    from_hsl(hue, s, (l + dl).clamp(0.25, 0.85))
+}
+
+/// The Overview view.
+#[derive(Default)]
+pub struct OverviewView {
+    expanded: Option<CardKind>,
+    set_index: HashMap<CardKind, usize>,
+    toggles: HashMap<String, bool>,
+    events: Async<Reading<Vec<Event>>>,
+    events_at: Option<f64>,
+    procs: Option<(f64, Reading<Vec<TopProcess>>)>,
+}
+
+impl std::fmt::Debug for OverviewView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverviewView").field("expanded", &self.expanded).finish_non_exhaustive()
+    }
+}
+
+impl OverviewView {
+    /// The card currently expanded into the detail graph.
+    #[must_use]
+    pub fn expanded(&self) -> Option<CardKind> {
+        self.expanded
+    }
+
+    fn controls(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        ui.horizontal(|ui| {
+            page_title(ui, "Overview");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let cur = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000);
+                egui::ComboBox::from_label("Sampling interval").selected_text(interval_name(cur)).show_ui(ui, |ui| {
+                    for ms in INTERVAL_PRESETS_MS {
+                        if ui.selectable_label(cur == ms, interval_name(ms)).clicked() {
+                            ctx.state.set_interval_ms(ms);
+                            ctx.services.set_interval(std::time::Duration::from_millis(ms));
+                        }
+                    }
+                });
+            });
+        });
+        // The time range is the top bar's one control (UI_DESIGN section 3); this page only says so. On a line
+        // of its own: beside the title it ran past the window's edge at the minimum size.
+        caption(
+            ui,
+            format!(
+                "The time range is chosen in the top bar (now {}). Beyond the newest ~50 min at 1 s the graphs show one-minute averages; the last 24 h since start are kept in memory, and earlier time is read from the recording when one is running.",
+                ctx.state.range.label()
+            ),
+        );
+    }
+
+    fn welcome(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        if ctx.state.settings.welcome_dismissed {
+            return;
+        }
+        let t = ctx.tokens();
+        Frame::new()
+            .fill(Theme::alpha(t.accent, 18))
+            .stroke(Stroke::new(1.0, Theme::alpha(t.accent, 90)))
+            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                section_heading(ui, "Welcome to Hypsicare");
+                ui.label("Hypsicare measures, tests and records this machine, and says plainly when something cannot be measured.");
+                ui.label(crate::wording::RECORDING_CONTINUITY_WELCOME);
+                ui.add_space(theme::SPACE);
+                let h = &ctx.services.histories;
+                let metric_caps: Vec<(&str, Reading<f64>)> = vec![
+                    ("CPU utilisation", h.latest("cpu.total.util")),
+                    ("CPU temperature", h.first_value_of(&CPU_TEMP)),
+                    ("CPU package power", h.cpu_package_power()),
+                    ("GPU", h.latest("gpu.0.util")),
+                    ("Memory", h.latest("mem.used")),
+                    ("Memory pressure", h.latest("psi.memory.some.avg10")),
+                    ("Disk I/O", busiest_disk(h).map_or_else(|| h.latest("disk.none.util"), |d| h.latest(&format!("{d}.util")))),
+                    ("Network", active_interface(h).map_or_else(|| h.latest("net.none.rx_bps"), |i| h.latest(&format!("net.{i}.rx_bps")))),
+                ];
+                let tools: Vec<Capability> = ctx.services.tools.value().cloned().unwrap_or_default();
+                let mut items: Vec<(String, Reading<String>)> = metric_caps.iter().map(|(n, r)| ((*n).to_string(), r.clone().map(|_| "measured".to_string()))).collect();
+                items.extend(tools.iter().map(|c| (c.name.clone(), c.state.clone())));
+                const COLS: usize = 3;
+                egui::Grid::new("capabilities").num_columns(COLS * 2).spacing([16.0, 3.0]).show(ui, |ui| {
+                    for (i, (name, r)) in items.iter().enumerate() {
+                        ui.label(RichText::new(name).color(t.text_dim));
+                        match r {
+                            Reading::Value(what) => {
+                                ui.label(RichText::new(what).color(t.ok));
+                            }
+                            // The hardware is not there: say what is true, in words, not "not present".
+                            Reading::Unavailable(m)
+                                if m.kind == hypsicare_core::Unavailable::NotPresent && !m.detail.is_empty() =>
+                            {
+                                ui.label(RichText::new(&m.detail).color(t.text_dim));
+                            }
+                            Reading::Unavailable(m) => {
+                                state_label(ui, &describe_missing(m, &StateHints::thing(&name.to_lowercase())));
+                            }
+                        }
+                        if (i + 1) % COLS == 0 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                if ctx.services.tools.is_loading() {
+                    caption(ui, "Looking for optional tools\u{2026}");
+                }
+                ui.add_space(theme::SPACE);
+                if ui.button("Got it").clicked() {
+                    ctx.state.settings.welcome_dismissed = true;
+                    ctx.state.settings_dirty = true;
+                }
+            });
+        ui.add_space(2.0 * theme::SPACE);
+    }
+
+    fn cards(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let (from, to) = ctx.window();
+        let interval_ms = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000) as f64;
+        let gap_ms = (interval_ms * 3.0).max(2500.0);
+        let prefs = ctx.prefs();
+        let th = ctx.theme();
+        let long = is_long_range(ctx.services, ctx.state.interval, from, to);
+        let facts = ctx.services.primary_driver_facts();
+        let data: Vec<(CardKind, CardData)> = CardKind::ALL
+            .iter()
+            .map(|k| (*k, card_data(*k, &ctx.services.histories, &ctx.services.info.gpu_drivers, &facts)))
+            .collect();
+        let mut clicked = None;
+        for row in data.chunks(3) {
+            // every card of a row is as tall as the tallest one (the GPU card has the driver rows)
+            let row_height =
+                row.iter().map(|(_, d)| card_height(d.secondaries.len(), d.footer.is_some())).fold(0.0, f32::max);
+            ui.columns(3, |cols| {
+                for (col, (kind, d)) in cols.iter_mut().zip(row) {
+                    let (stats, spark, card_gap) = match &d.spark_metric {
+                        Some(m) => {
+                            let g = graph_data(ctx.services, m, from, to, long, gap_ms);
+                            (g.stats, g.points, g.gap_ms)
+                        }
+                        None => (None, Vec::new(), gap_ms),
+                    };
+                    let card =
+                        MetricCard::new(kind.title(), th.series_color(kind.series_kind()), d.primary.clone(), d.unit)
+                            .stats(stats)
+                            .spark(spark, (from as f64, to as f64), card_gap)
+                            .y_axis(d.y)
+                            .secondaries(d.secondaries.clone())
+                            .footer(d.footer.clone())
+                            .min_height(row_height)
+                            .selected(self.expanded == Some(*kind))
+                            .prefs(prefs);
+                    if card.show(col).clicked() {
+                        clicked = Some(*kind);
+                    }
+                }
+            });
+            ui.add_space(theme::SPACE * 2.0);
+        }
+        if let Some(k) = clicked {
+            self.expanded = if self.expanded == Some(k) { None } else { Some(k) };
+        }
+    }
+
+    fn detail(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, kind: CardKind) {
+        let th = ctx.theme();
+        let t = th.tokens;
+        let prefs = ctx.prefs();
+        let (from, to) = ctx.window();
+        let interval_ms = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000) as f64;
+        let gap_ms = (interval_ms * 3.0).max(2500.0);
+        let long = is_long_range(ctx.services, ctx.state.interval, from, to);
+        let sets = detail_sets(kind, &ctx.services.histories);
+        let idx = (*self.set_index.get(&kind).unwrap_or(&0)).min(sets.len().saturating_sub(1));
+        let Some(set) = sets.get(idx) else { return };
+        Frame::new()
+            .fill(t.bg_raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    section_heading(ui, &format!("{} detail", kind.title()));
+                    ui.add_space(12.0);
+                    for (i, s) in sets.iter().enumerate() {
+                        if ui.selectable_label(i == idx, s.label).clicked() {
+                            self.set_index.insert(kind, i);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            self.expanded = None;
+                        }
+                    });
+                });
+                // series toggles
+                let multi = set.series.len() > 1;
+                if multi {
+                    ui.horizontal_wrapped(|ui| {
+                        if set.series.len() > 4 {
+                            if ui.small_button("All on").clicked() {
+                                for (id, _, _) in &set.series {
+                                    self.toggles.insert(id.clone(), true);
+                                }
+                            }
+                            if ui.small_button("All off").clicked() {
+                                for (id, _, _) in &set.series {
+                                    self.toggles.insert(id.clone(), false);
+                                }
+                            }
+                        }
+                        for (i, (id, label, default_on)) in set.series.iter().enumerate() {
+                            let on = *self.toggles.entry(id.clone()).or_insert(*default_on);
+                            let color = variant(th.series_color(kind.series_kind()), i, set.series.len());
+                            let text = RichText::new(label).color(if on { color } else { t.text_faint });
+                            let r = ui.selectable_label(on, text);
+                            let latest = ctx.services.histories.latest(id);
+                            let tip = match &latest {
+                                Reading::Value(_) => format!(
+                                    "{id}\nlatest: {}",
+                                    crate::widgets::reading_text(&latest, set.unit, prefs, &StateHints::default())
+                                ),
+                                Reading::Unavailable(_) => format!(
+                                    "{id}\ncurrently {}",
+                                    crate::widgets::reading_text(&latest, set.unit, prefs, &StateHints::default())
+                                ),
+                            };
+                            if r.on_hover_text(tip).clicked() {
+                                self.toggles.insert(id.clone(), !on);
+                            }
+                        }
+                    });
+                }
+                let mut gap_ms = gap_ms;
+                let evidence_metric = evidence_metric(&set.series, &self.toggles);
+                let series: Vec<GraphSeries> = set
+                    .series
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (id, _, on))| *self.toggles.get(id).unwrap_or(on))
+                    .map(|(i, (id, label, _))| {
+                        let w = graph_data(ctx.services, id, from, to, long, gap_ms);
+                        gap_ms = gap_ms.max(w.gap_ms);
+                        GraphSeries::new(
+                            label.clone(),
+                            variant(th.series_color(kind.series_kind()), i, set.series.len()),
+                            set.unit,
+                            w.points,
+                        )
+                    })
+                    .collect();
+                if series.is_empty() {
+                    ui.label(RichText::new("No series selected.").color(t.text_faint));
+                } else {
+                    let y = if set.unit == Unit::Percent {
+                        YAxis::Fixed(0.0, 100.0)
+                    } else {
+                        YAxis::Auto { zero_based: true }
+                    };
+                    let xl = if ctx.state.range.is_live() { XLabels::RelativeToNow(to as f64) } else { XLabels::Utc };
+                    let r = TimeGraph::new(
+                        ("overview-detail", kind.title()),
+                        "detail graph",
+                        &series,
+                        (from as f64, to as f64),
+                    )
+                    .height(230.0)
+                    .y_axis(y)
+                    .gap_threshold_ms(gap_ms)
+                    .sync_group("overview")
+                    .x_labels(xl)
+                    .prefs(prefs)
+                    .show(ui);
+                    if let Some((a, b)) = r.selection {
+                        ctx.state.live_brush = Some(hypsicare_core::TimeRange::new(a as i64, b as i64));
+                    }
+                    if let Some(sel) = ctx.state.live_brush {
+                        ui.horizontal(|ui| {
+                            caption(
+                                ui,
+                                format!(
+                                    "Selection {} to {} UTC",
+                                    format_utc_clock(sel.start_ms),
+                                    format_utc_clock(sel.end_ms)
+                                ),
+                            );
+                            if ui.small_button("Clear").clicked() {
+                                ctx.state.live_brush = None;
+                            }
+                            if let Some(metric) = &evidence_metric
+                                && ui.small_button("Show on timeline").clicked()
+                            {
+                                ctx.state.open(EvidenceTarget::Metric { metric: metric.clone(), range: sel });
+                            }
+                        });
+                    }
+                }
+            });
+        ui.add_space(2.0 * theme::SPACE);
+    }
+
+    fn top_processes(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let now = ui.input(|i| i.time);
+        if self.procs.as_ref().is_none_or(|(t0, _)| now - t0 >= 0.5) {
+            self.procs = Some((now, ctx.services.top_processes(5)));
+        }
+        let t = ctx.tokens();
+        let prefs = ctx.prefs();
+        let rows = self.procs.as_ref().map(|(_, r)| r.clone());
+        Frame::new()
+            .fill(t.bg_raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    section_heading(ui, "Top processes");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ctx.evidence_link(ui, "All processes", &EvidenceTarget::View(ViewId::Processes));
+                    });
+                });
+                match rows {
+                    Some(Reading::Value(list)) => {
+                        egui::Grid::new("top-procs").num_columns(5).spacing([12.0, 3.0]).striped(true).show(ui, |ui| {
+                            for h in ["Name", "PID", "User", "CPU", "Memory"] {
+                                ui.label(RichText::new(h).color(t.text_faint).size(theme::SIZE_CAPTION));
+                            }
+                            ui.end_row();
+                            for p in &list {
+                                // Cut with an ellipsis: the card is half the page wide, and a long name or
+                                // owner would push the whole page past the window.
+                                let name = sanitize_inline(&p.name, 40);
+                                ui.scope(|ui| {
+                                    ui.set_max_width(PROC_NAME_WIDTH);
+                                    ui.add(egui::Label::new(&name).truncate()).on_hover_text(&name);
+                                });
+                                ui.label(RichText::new(p.pid.to_string()).monospace());
+                                ui.scope(|ui| {
+                                    ui.set_max_width(PROC_USER_WIDTH);
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                                    reading_label(ui, &p.user, &StateHints::thing("process owner"), |u| {
+                                        sanitize_inline(u, 24)
+                                    });
+                                });
+                                reading_value(
+                                    ui,
+                                    &p.cpu_percent,
+                                    Unit::Percent,
+                                    prefs,
+                                    &StateHints::thing("process CPU use"),
+                                );
+                                ui.label(RichText::new(format_bytes(p.rss_bytes as f64)).monospace());
+                                ui.end_row();
+                            }
+                        });
+                        if list.is_empty() {
+                            caption(ui, "No processes reported.");
+                        }
+                    }
+                    Some(Reading::Unavailable(m)) => {
+                        state_label(ui, &describe_missing(&m, &StateHints::thing("process list")));
+                    }
+                    None => {
+                        state_label(
+                            ui,
+                            &crate::widgets::reading::describe_state(DataState::Waiting, None, &StateHints::default()),
+                        );
+                    }
+                }
+            });
+        ui.add_space(2.0 * theme::SPACE);
+    }
+
+    fn notable_events(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let now = ui.input(|i| i.time);
+        self.events.poll();
+        if !self.events.is_loading() && self.events_at.is_none_or(|t0| now - t0 >= 5.0) {
+            let src = std::sync::Arc::clone(&ctx.services.events);
+            self.events.start(&ctx.services.jobs, "recent-events", move |cancel| Ok(src.recent(5, cancel)));
+            self.events_at = Some(now);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+        let t = ctx.tokens();
+        Frame::new()
+            .fill(t.bg_raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    section_heading(ui, "Recent notable events");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ctx.evidence_link(ui, "All events", &EvidenceTarget::View(ViewId::Events));
+                    });
+                });
+                match self.events.value() {
+                    Some(Reading::Value(list)) if list.is_empty() => {
+                        caption(ui, "No warnings or errors recorded recently.");
+                        if let Some(c) = ctx.services.events.origin().caption() {
+                            caption(ui, c);
+                        }
+                    }
+                    Some(Reading::Value(list)) => {
+                        for e in list.iter().take(5) {
+                            ui.horizontal(|ui| {
+                                severity_dot(ui, e.severity);
+                                ui.label(RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim));
+                                // The card is half the page wide: the message is cut with an ellipsis (whole in
+                                // the tooltip) so that the two links always fit beside it.
+                                let full = sanitize_inline(&e.message, 200);
+                                ui.scope(|ui| {
+                                    ui.set_max_width((ui.available_width() - EVENT_LINKS_WIDTH).max(60.0));
+                                    ui.add(egui::Label::new(&full).truncate()).on_hover_text(&full);
+                                });
+                                ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
+                                let window =
+                                    hypsicare_core::TimeRange::new(e.ts.wall_ms - 60_000, e.ts.wall_ms + 60_000);
+                                ctx.evidence_link(
+                                    ui,
+                                    "Timeline",
+                                    &EvidenceTarget::Timeline {
+                                        session: None,
+                                        range: window,
+                                        origin: Some(e.origin.clone()),
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(c) = ctx.services.events.origin().caption() {
+                            caption(ui, c);
+                        }
+                    }
+                    Some(Reading::Unavailable(m)) => {
+                        state_label(ui, &describe_missing(m, &StateHints::thing("event log")));
+                        if !m.detail.is_empty() {
+                            caption(ui, sanitize_inline(&m.detail, 160));
+                        }
+                    }
+                    None => {
+                        if let Some(e) = self.events.error() {
+                            state_label(ui, &describe_missing(e, &StateHints::thing("event log")));
+                        } else {
+                            state_label(
+                                ui,
+                                &crate::widgets::reading::describe_state(
+                                    DataState::Waiting,
+                                    None,
+                                    &StateHints::default(),
+                                ),
+                            );
+                        }
+                    }
+                }
+            });
+    }
+}
+
+impl View for OverviewView {
+    fn id(&self) -> ViewId {
+        ViewId::Overview
+    }
+
+    fn on_show(&mut self, _ctx: &mut ViewCtx<'_>) {
+        self.events_at = None;
+    }
+
+    fn on_hide(&mut self, _ctx: &mut ViewCtx<'_>) {
+        self.events.cancel();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(theme::SPACE);
+            self.controls(ui, ctx);
+            ui.add_space(theme::SPACE);
+            if let SamplerState::Failed(m) = ctx.services.sampler_state().clone() {
+                let t = ctx.tokens();
+                Frame::new().stroke(Stroke::new(1.0, t.crit)).corner_radius(4).inner_margin(Margin::same(8)).show(
+                    ui,
+                    |ui| {
+                        state_label(
+                            ui,
+                            &describe_missing(&Missing::error(m.detail.clone()), &StateHints::thing("sampler")),
+                        );
+                        ui.label("Live monitoring could not start, so the cards below show no data.");
+                    },
+                );
+                ui.add_space(theme::SPACE);
+            }
+            self.welcome(ui, ctx);
+            ctx.services.long.begin_frame();
+            long_range_note(ui, ctx);
+            self.cards(ui, ctx);
+            if let Some(k) = self.expanded {
+                self.detail(ui, ctx, k);
+            }
+            ui.columns(2, |cols| {
+                self.top_processes(&mut cols[0], ctx);
+                self.notable_events(&mut cols[1], ctx);
+            });
+            ui.add_space(theme::SPACE);
+        });
+    }
+}
+
+#[allow(dead_code)]
+fn _keep(_: UnitPrefs, _: fn(Color32, f32) -> Color32) {
+    let _ = adjust_lightness;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timeline_link_follows_the_first_drawn_series_of_the_set() {
+        let series = vec![
+            ("net.0.rx_bps".to_string(), "Down".to_string(), true),
+            ("net.0.tx_bps".to_string(), "Up".to_string(), true),
+        ];
+        let mut toggles = HashMap::new();
+        assert_eq!(evidence_metric(&series, &toggles).map(|m| m.to_string()), Some("net.0.rx_bps".to_string()));
+        toggles.insert("net.0.rx_bps".to_string(), false);
+        assert_eq!(evidence_metric(&series, &toggles).map(|m| m.to_string()), Some("net.0.tx_bps".to_string()));
+        toggles.insert("net.0.tx_bps".to_string(), false);
+        assert!(evidence_metric(&series, &toggles).is_none(), "nothing drawn, nothing to link");
+    }
+
+    /// A renamed or hardware-address-named interface has an opaque id segment; the card names it by its label.
+    #[test]
+    fn the_network_card_names_an_opaque_interface_by_its_label() {
+        use hypsicare_collect::Batch;
+        use hypsicare_core::{Confidence, MetricDesc, Timestamp};
+        let seg = hypsicare_core::MetricId::net_segment("wlx0013ef123456");
+        assert!(seg.starts_with("if"), "{seg}");
+        let mut h = Histories::new();
+        h.ingest(&Batch {
+            collector: "net",
+            seq: 0,
+            ts: Timestamp::new(1000, 0),
+            samples: Vec::new(),
+            new_metrics: vec![MetricDesc {
+                id: hypsicare_core::MetricId::new(format!("net.{seg}.rx_bps")),
+                unit: Unit::BytesPerSec,
+                label: "wlx0013ef123456 receive rate".into(),
+                source: "/sys/class/net/wlx0013ef123456/statistics".into(),
+                mapping_confidence: Confidence::Verified,
+            }],
+        });
+        assert_eq!(interface_name(&h, &seg), "wlx0013ef123456");
+        assert_eq!(interface_name(&h, "enp4s0"), "enp4s0");
+        assert_eq!(interface_name(&Histories::new(), &seg), seg, "no label known: the id segment");
+    }
+}

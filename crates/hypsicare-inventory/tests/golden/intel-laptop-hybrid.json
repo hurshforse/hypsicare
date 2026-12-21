@@ -1,0 +1,1757 @@
+{
+  "schema_version": 1,
+  "taken_at": {
+    "wall_ms": 1766000000000,
+    "boot_ns": 42000000000
+  },
+  "host": {
+    "hostname": {
+      "Value": "thinkbook"
+    },
+    "kernel_release": {
+      "Value": "6.14.0-generic"
+    },
+    "os_pretty_name": {
+      "Value": "Ubuntu 25.04"
+    },
+    "arch": "x86_64"
+  },
+  "sections": {
+    "cpu": {
+      "vendor": {
+        "Value": "GenuineIntel"
+      },
+      "model_name": {
+        "Value": "13th Gen Intel(R) Core(TM) i7-1355U"
+      },
+      "family": {
+        "Value": 6
+      },
+      "model": {
+        "Value": 186
+      },
+      "stepping": {
+        "Value": 3
+      },
+      "microcode": {
+        "Value": "0x4123"
+      },
+      "sockets": {
+        "Value": 1
+      },
+      "physical_cores": {
+        "Value": 4
+      },
+      "threads": {
+        "Value": 6
+      },
+      "smt_active": {
+        "Value": true
+      },
+      "hybrid": {
+        "Value": {
+          "performance_cpus": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "efficiency_cpus": [
+            4,
+            5
+          ]
+        }
+      },
+      "topology": {
+        "Value": [
+          {
+            "cpu": 0,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 0
+            },
+            "smt_siblings": {
+              "Value": [
+                0,
+                1
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 1,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 0
+            },
+            "smt_siblings": {
+              "Value": [
+                0,
+                1
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 2,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 1
+            },
+            "smt_siblings": {
+              "Value": [
+                2,
+                3
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 3,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 1
+            },
+            "smt_siblings": {
+              "Value": [
+                2,
+                3
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 4,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 8
+            },
+            "smt_siblings": {
+              "Value": [
+                4
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          },
+          {
+            "cpu": 5,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 9
+            },
+            "smt_siblings": {
+              "Value": [
+                5
+              ]
+            },
+            "numa_node": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "no nodeN link"
+              }
+            }
+          }
+        ]
+      },
+      "caches": {
+        "Value": [
+          {
+            "name": "L1d#0",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 49152
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 12
+            },
+            "shared_cpus": {
+              "Value": "0,1"
+            }
+          },
+          {
+            "name": "L1d#1",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 49152
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 12
+            },
+            "shared_cpus": {
+              "Value": "2,3"
+            }
+          },
+          {
+            "name": "L1d#2",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "4"
+            }
+          },
+          {
+            "name": "L1d#3",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "5"
+            }
+          },
+          {
+            "name": "L1i#0",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "0,1"
+            }
+          },
+          {
+            "name": "L1i#1",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "2,3"
+            }
+          },
+          {
+            "name": "L1i#2",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 65536
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "4"
+            }
+          },
+          {
+            "name": "L1i#3",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 65536
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "5"
+            }
+          },
+          {
+            "name": "L2#0",
+            "level": {
+              "Value": 2
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 1310720
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 10
+            },
+            "shared_cpus": {
+              "Value": "0,1"
+            }
+          },
+          {
+            "name": "L2#1",
+            "level": {
+              "Value": 2
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 1310720
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 10
+            },
+            "shared_cpus": {
+              "Value": "2,3"
+            }
+          },
+          {
+            "name": "L2#2",
+            "level": {
+              "Value": 2
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 2097152
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 16
+            },
+            "shared_cpus": {
+              "Value": "4-5"
+            }
+          },
+          {
+            "name": "L3",
+            "level": {
+              "Value": 3
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 12582912
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 12
+            },
+            "shared_cpus": {
+              "Value": "0-5"
+            }
+          }
+        ]
+      },
+      "flags_of_interest": {
+        "Value": [
+          "adx",
+          "aes",
+          "avx",
+          "avx2",
+          "avx_vnni",
+          "bmi1",
+          "bmi2",
+          "fma",
+          "pclmulqdq",
+          "rdrand",
+          "rdseed",
+          "sha_ni",
+          "sse4_1",
+          "sse4_2",
+          "vaes",
+          "vmx"
+        ]
+      },
+      "freq_min_khz": {
+        "Value": 400000
+      },
+      "freq_max_khz": {
+        "Value": 5000000
+      },
+      "freq_base_khz": {
+        "Value": 1200000
+      }
+    },
+    "memory": {
+      "total_bytes": {
+        "Value": 16384000000
+      },
+      "swap_total_bytes": {
+        "Value": 8589930496
+      },
+      "slots_total": {
+        "Value": 2
+      },
+      "ecc_type": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "no Error Correction Type reported"
+        }
+      },
+      "modules": {
+        "Value": [
+          {
+            "slot": "BANK 0/Controller0-ChannelA",
+            "locator": {
+              "Value": "Controller0-ChannelA"
+            },
+            "bank_locator": {
+              "Value": "BANK 0"
+            },
+            "size_bytes": {
+              "Value": 8589934592
+            },
+            "mem_type": {
+              "Value": "LPDDR5"
+            },
+            "form_factor": {
+              "Value": "Row Of Chips"
+            },
+            "speed_mts": {
+              "Value": 6400
+            },
+            "configured_speed_mts": {
+              "Value": 5200
+            },
+            "configured_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Configured Voltage not reported"
+              }
+            },
+            "min_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Minimum Voltage not reported"
+              }
+            },
+            "max_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Maximum Voltage not reported"
+              }
+            },
+            "manufacturer": {
+              "Value": "Samsung"
+            },
+            "part_number": {
+              "Value": "K3KL8L80DM-MGCT"
+            },
+            "serial_number": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Serial Number: firmware left it empty or a placeholder"
+              }
+            },
+            "rank": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Rank not reported"
+              }
+            },
+            "data_width_bits": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Data Width not reported"
+              }
+            },
+            "total_width_bits": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Total Width not reported"
+              }
+            }
+          },
+          {
+            "slot": "BANK 0/Controller1-ChannelA",
+            "locator": {
+              "Value": "Controller1-ChannelA"
+            },
+            "bank_locator": {
+              "Value": "BANK 0"
+            },
+            "size_bytes": {
+              "Value": 8589934592
+            },
+            "mem_type": {
+              "Value": "LPDDR5"
+            },
+            "form_factor": {
+              "Value": "Row Of Chips"
+            },
+            "speed_mts": {
+              "Value": 6400
+            },
+            "configured_speed_mts": {
+              "Value": 5200
+            },
+            "configured_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Configured Voltage not reported"
+              }
+            },
+            "min_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Minimum Voltage not reported"
+              }
+            },
+            "max_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Maximum Voltage not reported"
+              }
+            },
+            "manufacturer": {
+              "Value": "Samsung"
+            },
+            "part_number": {
+              "Value": "K3KL8L80DM-MGCT"
+            },
+            "serial_number": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Serial Number: firmware left it empty or a placeholder"
+              }
+            },
+            "rank": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Rank not reported"
+              }
+            },
+            "data_width_bits": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Data Width not reported"
+              }
+            },
+            "total_width_bits": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Total Width not reported"
+              }
+            }
+          }
+        ]
+      },
+      "edac": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "no EDAC memory controller driver loaded"
+        }
+      },
+      "spd": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "ee1004 (DDR4 SPD) driver not loaded; module timings are not exposed"
+        }
+      }
+    },
+    "gpus": {
+      "Value": [
+        {
+          "pci_address": "0000:00:02.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "a7a1"
+          },
+          "vendor_name": {
+            "Value": "Intel Corporation"
+          },
+          "device_name": {
+            "Value": "Raptor Lake-P [Iris Xe Graphics]"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "model": {
+            "Value": "Intel(R) Graphics (RPL-P)"
+          },
+          "vram_total_bytes": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/mem_info_vram_total"
+            }
+          },
+          "vbios_version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/vbios_version"
+            }
+          },
+          "drm_card": {
+            "Value": "card0"
+          },
+          "boot_vga": {
+            "Value": true
+          },
+          "driver": {
+            "kernel_driver": {
+              "Value": "i915"
+            },
+            "module_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "/sys/module/i915/version"
+              }
+            },
+            "module_srcversion": {
+              "Value": "DDDDDDDDDDDDDDDDDDDDDDD"
+            },
+            "in_tree": {
+              "Value": true
+            },
+            "module_taint": {
+              "Value": ""
+            },
+            "nvidia_flavor": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "not an NVIDIA proprietary/open kernel module"
+              }
+            },
+            "nvidia_driver_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "NVIDIA kernel module is not bound to this GPU"
+              }
+            },
+            "nvml_driver_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "not an NVIDIA GPU"
+              }
+            },
+            "mesa_version": {
+              "Value": "Mesa 25.0.1-1ubuntu1"
+            },
+            "vulkan": {
+              "Value": {
+                "device_name": {
+                  "Value": "Intel(R) Graphics (RPL-P)"
+                },
+                "driver_name": {
+                  "Value": "Intel open-source Mesa driver"
+                },
+                "driver_info": {
+                  "Value": "Mesa 25.0.1-1ubuntu1"
+                },
+                "api_version": {
+                  "Value": "1.4.311"
+                },
+                "conformance_version": {
+                  "Value": "1.4.0.0"
+                }
+              }
+            },
+            "opengl_renderer": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "needs a GL context (display connection); the inventory never connects to a display"
+              }
+            },
+            "firmware_files": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "loaded firmware is visible only in debugfs or the kernel log (collected by the events layer)"
+              }
+            },
+            "cmdline_params": {
+              "Value": [
+                "i915.enable_psr=0"
+              ]
+            },
+            "package": {
+              "Value": "linux-modules-6.14.0-generic"
+            },
+            "update_available": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "apt-cache"
+              }
+            },
+            "package_version": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "dpkg-query"
+              }
+            },
+            "candidate_version": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "apt-cache"
+              }
+            },
+            "update_note": {
+              "Value": "from apt-cache policy (locally cached package lists, may be stale; no `apt update` was made); the owning package is the kernel itself, so an update means a new kernel, not a new driver"
+            },
+            "last_module_load": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "journalctl"
+              }
+            },
+            "last_reset": {
+              "Unavailable": {
+                "kind": "ServiceAbsent",
+                "detail": "journalctl"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pci_devices": {
+      "Value": [
+        {
+          "address": "0000:00:02.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "a7a1"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:02.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "04"
+          },
+          "class_code": {
+            "Value": 196608
+          },
+          "class_name": {
+            "Value": "VGA compatible controller"
+          },
+          "vendor_name": {
+            "Value": "Intel Corporation"
+          },
+          "device_name": {
+            "Value": "Raptor Lake-P [Iris Xe Graphics]"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "i915"
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        },
+        {
+          "address": "0000:00:06.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "a71d"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:06.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:06.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 394240
+          },
+          "class_name": {
+            "Value": "PCI bridge"
+          },
+          "vendor_name": {
+            "Value": "Intel Corporation"
+          },
+          "device_name": {
+            "Value": "Raptor Lake PCIe Root Port"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "pcieport"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 16000
+              },
+              "max_speed_mts": {
+                "Value": 16000
+              },
+              "current_width": {
+                "Value": 4
+              },
+              "max_width": {
+                "Value": 4
+              },
+              "upstream_port": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_speed_mts": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_width": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "degraded": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_speed": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_width": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:00:1c.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "a71d"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:1c.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:1c.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 394240
+          },
+          "class_name": {
+            "Value": "PCI bridge"
+          },
+          "vendor_name": {
+            "Value": "Intel Corporation"
+          },
+          "device_name": {
+            "Value": "Raptor Lake PCIe Root Port"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "pcieport"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 5000
+              },
+              "max_speed_mts": {
+                "Value": 5000
+              },
+              "current_width": {
+                "Value": 1
+              },
+              "max_width": {
+                "Value": 1
+              },
+              "upstream_port": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_speed_mts": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_width": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "degraded": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_speed": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_width": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:01:00.0",
+          "vendor_id": {
+            "Value": "144d"
+          },
+          "device_id": {
+            "Value": "a80c"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:01:00.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:01:00.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 67586
+          },
+          "class_name": {
+            "Value": "Non-Volatile memory controller"
+          },
+          "vendor_name": {
+            "Value": "Samsung Electronics Co Ltd"
+          },
+          "device_name": {
+            "Value": "NVMe SSD Controller S4LV008[Pascal]"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "nvme"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 8000
+              },
+              "max_speed_mts": {
+                "Value": 16000
+              },
+              "current_width": {
+                "Value": 2
+              },
+              "max_width": {
+                "Value": 4
+              },
+              "upstream_port": {
+                "Value": "0000:00:06.0"
+              },
+              "upstream_max_speed_mts": {
+                "Value": 16000
+              },
+              "upstream_max_width": {
+                "Value": 4
+              },
+              "degraded": {
+                "Value": true
+              },
+              "degraded_speed": {
+                "Value": true
+              },
+              "degraded_width": {
+                "Value": true
+              },
+              "note": {
+                "Value": "width is below the maximum: lanes are not trained (slot sharing, bad seating, bifurcation or a damaged contact)"
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:02:00.0",
+          "vendor_id": {
+            "Value": "8086"
+          },
+          "device_id": {
+            "Value": "51f0"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:02:00.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:02:00.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 163840
+          },
+          "class_name": {
+            "Value": "Network controller"
+          },
+          "vendor_name": {
+            "Value": "Intel Corporation"
+          },
+          "device_name": {
+            "Value": "Alder Lake PCH CNVi WiFi"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "iwlwifi"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 2500
+              },
+              "max_speed_mts": {
+                "Value": 5000
+              },
+              "current_width": {
+                "Value": 1
+              },
+              "max_width": {
+                "Value": 1
+              },
+              "upstream_port": {
+                "Value": "0000:00:1c.0"
+              },
+              "upstream_max_speed_mts": {
+                "Value": 5000
+              },
+              "upstream_max_width": {
+                "Value": 1
+              },
+              "degraded": {
+                "Value": true
+              },
+              "degraded_speed": {
+                "Value": true
+              },
+              "degraded_width": {
+                "Value": false
+              },
+              "note": {
+                "Value": "speed is below the maximum; GPUs, NICs and storage controllers routinely downshift the link at idle (ASPM / dynamic link speed): verify under load before treating it as a fault"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "board": {
+      "system_vendor": {
+        "Value": "LENOVO"
+      },
+      "product_name": {
+        "Value": "21JU0023GE"
+      },
+      "product_family": {
+        "Value": "ThinkBook 14 G6 IRL"
+      },
+      "product_version": {
+        "Value": "ThinkBook 14 G6 IRL"
+      },
+      "product_sku": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_sku"
+        }
+      },
+      "product_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_serial"
+        }
+      },
+      "product_uuid": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_uuid"
+        }
+      },
+      "board_vendor": {
+        "Value": "LENOVO"
+      },
+      "board_name": {
+        "Value": "21JU"
+      },
+      "board_version": {
+        "Value": "SDK0T76530 WIN"
+      },
+      "board_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_serial"
+        }
+      },
+      "chassis_type": {
+        "Value": "Notebook"
+      },
+      "chassis_vendor": {
+        "Value": "LENOVO"
+      },
+      "chassis_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/chassis_serial"
+        }
+      }
+    },
+    "bios": {
+      "vendor": {
+        "Value": "LENOVO"
+      },
+      "version": {
+        "Value": "R2AET29W (1.19 )"
+      },
+      "date": {
+        "Value": "02/20/2025"
+      },
+      "release": {
+        "Value": "1.19"
+      },
+      "firmware_mode": {
+        "Value": "Uefi"
+      },
+      "secure_boot": {
+        "Value": true
+      },
+      "setup_mode": {
+        "Value": false
+      }
+    },
+    "firmware": {
+      "Value": [
+        {
+          "device_id": "aaaa111122223333444455556666777788889999",
+          "name": {
+            "Value": "System Firmware"
+          },
+          "vendor": {
+            "Value": "LENOVO"
+          },
+          "version": {
+            "Value": "0x00011300"
+          },
+          "plugin": {
+            "Value": "uefi_capsule"
+          },
+          "guids": [
+            "3a1b2c3d-0000-4000-8000-000000000001"
+          ],
+          "updatable": {
+            "Value": true
+          }
+        },
+        {
+          "device_id": "bbbb111122223333444455556666777788889999",
+          "name": {
+            "Value": "NVMe SAMSUNG MZVL21T0HCLR"
+          },
+          "vendor": {
+            "Value": "Samsung"
+          },
+          "version": {
+            "Value": "6L2QGXD7"
+          },
+          "plugin": {
+            "Value": "nvme"
+          },
+          "guids": [
+            "3a1b2c3d-0000-4000-8000-000000000002"
+          ],
+          "updatable": {
+            "Value": true
+          }
+        },
+        {
+          "device_id": "cccc111122223333444455556666777788889999",
+          "name": {
+            "Value": "UEFI dbx"
+          },
+          "vendor": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "fwupd lists no Vendor"
+            }
+          },
+          "version": {
+            "Value": "371"
+          },
+          "plugin": {
+            "Value": "uefi_dbx"
+          },
+          "guids": [],
+          "updatable": {
+            "Value": false
+          }
+        }
+      ]
+    },
+    "drives": {
+      "Value": [
+        {
+          "name": "nvme0n1",
+          "model": {
+            "Value": "SAMSUNG MZVL21T0HCLR-00BL7"
+          },
+          "vendor": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no vendor attribute"
+            }
+          },
+          "serial": {
+            "Value": "S64NNX0T123456"
+          },
+          "firmware_rev": {
+            "Value": "6L2QGXD7"
+          },
+          "wwid": {
+            "Value": "eui.002538b411223344"
+          },
+          "size_bytes": {
+            "Value": 1024209543168
+          },
+          "rotational": {
+            "Value": false
+          },
+          "transport": {
+            "Value": "Nvme"
+          },
+          "logical_block_size": {
+            "Value": 512
+          },
+          "physical_block_size": {
+            "Value": 512
+          },
+          "removable": {
+            "Value": false
+          }
+        },
+        {
+          "name": "sdb",
+          "model": {
+            "Value": "Portable SSD"
+          },
+          "vendor": {
+            "Value": "Samsung"
+          },
+          "serial": {
+            "Value": "S5T1NS0W123456A"
+          },
+          "firmware_rev": {
+            "Value": "0"
+          },
+          "wwid": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no wwid attribute"
+            }
+          },
+          "size_bytes": {
+            "Value": 500107862016
+          },
+          "rotational": {
+            "Value": false
+          },
+          "transport": {
+            "Value": "Usb"
+          },
+          "logical_block_size": {
+            "Value": 512
+          },
+          "physical_block_size": {
+            "Value": 4096
+          },
+          "removable": {
+            "Value": false
+          }
+        }
+      ]
+    },
+    "network": {
+      "Value": [
+        {
+          "name": "wlp2s0",
+          "kind": {
+            "Value": "Wireless"
+          },
+          "mac": {
+            "Value": "aa:bb:cc:dd:ee:02"
+          },
+          "driver": {
+            "Value": "iwlwifi"
+          },
+          "bus": {
+            "Value": "pci"
+          },
+          "bus_address": {
+            "Value": "0000:02:00.0"
+          },
+          "current_speed_mbps": {
+            "Unavailable": {
+              "kind": "Unsupported",
+              "detail": "link down or speed not reported"
+            }
+          },
+          "supported_speeds_mbps": {
+            "Unavailable": {
+              "kind": "ServiceAbsent",
+              "detail": "ethtool"
+            }
+          },
+          "driver_version": {
+            "Unavailable": {
+              "kind": "ServiceAbsent",
+              "detail": "ethtool"
+            }
+          },
+          "firmware_version": {
+            "Unavailable": {
+              "kind": "ServiceAbsent",
+              "detail": "ethtool"
+            }
+          }
+        }
+      ]
+    },
+    "usb": {
+      "Value": [
+        {
+          "bus_id": "1-2",
+          "vendor_id": {
+            "Value": "04e8"
+          },
+          "product_id": {
+            "Value": "4001"
+          },
+          "manufacturer": {
+            "Value": "Samsung Electronics Co., Ltd"
+          },
+          "product": {
+            "Value": "Portable SSD enclosure"
+          },
+          "serial": {
+            "Value": "S5T1NS0W123456A"
+          },
+          "usb_version": {
+            "Value": "3.20"
+          },
+          "speed_mbps": {
+            "Value": "10000"
+          },
+          "device_class": {
+            "Value": "00"
+          },
+          "max_power": {
+            "Value": "896mA"
+          }
+        },
+        {
+          "bus_id": "usb1",
+          "vendor_id": {
+            "Value": "1d6b"
+          },
+          "product_id": {
+            "Value": "0002"
+          },
+          "manufacturer": {
+            "Value": "Linux Foundation"
+          },
+          "product": {
+            "Value": "2.0 root hub"
+          },
+          "serial": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/usb/devices/usb1/serial"
+            }
+          },
+          "usb_version": {
+            "Value": "2.00"
+          },
+          "speed_mbps": {
+            "Value": "480"
+          },
+          "device_class": {
+            "Value": "09"
+          },
+          "max_power": {
+            "Value": "0mA"
+          }
+        }
+      ]
+    },
+    "kernel": {
+      "release": {
+        "Value": "6.14.0-generic"
+      },
+      "version": {
+        "Value": "#14-Ubuntu SMP PREEMPT_DYNAMIC Mon Mar 3 00:00:00 UTC 2025"
+      },
+      "cmdline": {
+        "Value": "BOOT_IMAGE=/vmlinuz-6.14.0-generic root=UUID=11111111-2222-3333-4444-555555555555 ro quiet splash i915.enable_psr=0"
+      },
+      "taint_mask": {
+        "Value": 0
+      },
+      "taint_flags": {
+        "Value": []
+      },
+      "lockdown": {
+        "Value": "integrity"
+      }
+    },
+    "os": {
+      "distro": {
+        "id": {
+          "Value": "ubuntu"
+        },
+        "id_like": {
+          "Value": "debian"
+        },
+        "name": {
+          "Value": "Ubuntu"
+        },
+        "pretty_name": {
+          "Value": "Ubuntu 25.04"
+        },
+        "version": {
+          "Value": "25.04 (Plucky Puffin)"
+        },
+        "version_id": {
+          "Value": "25.04"
+        },
+        "variant_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "VARIANT_ID not set in os-release"
+          }
+        },
+        "build_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "BUILD_ID not set in os-release"
+          }
+        }
+      },
+      "display": {
+        "server": {
+          "Value": "X11"
+        },
+        "desktop": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "XDG_CURRENT_DESKTOP not set"
+          }
+        }
+      },
+      "init": {
+        "Value": "Systemd"
+      }
+    },
+    "modules": {
+      "Value": [
+        {
+          "name": "i915",
+          "size_bytes": {
+            "Value": 4000000
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/i915/version"
+            }
+          },
+          "srcversion": {
+            "Value": "DDDDDDDDDDDDDDDDDDDDDDD"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "iwlwifi",
+          "size_bytes": {
+            "Value": 1500000
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/iwlwifi/version"
+            }
+          },
+          "srcversion": {
+            "Value": "FFFFFFFFFFFFFFFFFFFFFFF"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "nvme",
+          "size_bytes": {
+            "Value": 61440
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/nvme/version"
+            }
+          },
+          "srcversion": {
+            "Value": "EEEEEEEEEEEEEEEEEEEEEEE"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        }
+      ]
+    }
+  }
+}

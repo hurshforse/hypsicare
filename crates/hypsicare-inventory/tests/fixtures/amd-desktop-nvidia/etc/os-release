@@ -1,0 +1,6 @@
+NAME="Nobara Linux"
+VERSION="44 (GNOME Edition)"
+ID=nobara
+ID_LIKE="rhel centos fedora"
+VERSION_ID=44
+PRETTY_NAME="Nobara Linux 44 (GNOME Edition)"

@@ -1,0 +1,13 @@
+{
+  "format": "hypsicare-export",
+  "version": 2,
+  "complete": true,
+  "layout": "single-file",
+  "files": [
+    {
+      "path": "hypsicare-export.md",
+      "bytes": 55227,
+      "sha256": "630b20dd85b13164b3f6359d5ec0cef14e8017d4b6334ff650130921020086c5"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+[package]
+name = "hypsicare-helper"
+description = "Tiny privileged helper invoked through pkexec; fixed verbs only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hypsicare_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hypsicare-helper"
+path = "src/main.rs"
+
+# This binary is the only code in the suite that ever runs as root, so the dependency set is kept to the
+# minimum and every entry is justified.
+[dependencies]
+# Output envelope (a single JSON document on stdout) and nothing else; derive is compile-time only. MIT/Apache-2.0.
+serde.workspace = true
+# Serialises/parses the envelope and the JSON printed by smartctl/nvme. MIT/Apache-2.0.
+serde_json.workspace = true
+# Safe (no `unsafe` in this crate) wrappers over the syscalls the helper needs: O_PATH|O_NOFOLLOW + fstat on
+# /dev nodes, geteuid, umask, setrlimit(CORE), PR_SET_NO_NEW_PRIVS and dup2 over stdin. It uses raw Linux
+# syscalls (no libc, no C code). Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+rustix = { workspace = true, features = ["fs", "process", "thread", "stdio"] }
+# hypsicare-core is deliberately NOT a dependency: it is large, and nothing in it is needed to validate
+# arguments and exec four fixed tools. `thiserror` is not used either (errors are hand-written).
+
+[dev-dependencies]
+# Temp directories for fixture /sys and /dev trees. MIT/Apache-2.0.
+tempfile.workspace = true
+# Property tests for the name validators and argv construction. MIT/Apache-2.0.
+proptest.workspace = true
+# Well-formedness check of the polkit policy file. MIT/Apache-2.0.
+roxmltree = "0.21.2"
+
+[lints]
+workspace = true

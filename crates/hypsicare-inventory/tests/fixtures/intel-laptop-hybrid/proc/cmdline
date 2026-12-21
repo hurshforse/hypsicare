@@ -1,0 +1,1 @@
+BOOT_IMAGE=/vmlinuz-6.14.0-generic root=UUID=11111111-2222-3333-4444-555555555555 ro quiet splash i915.enable_psr=0

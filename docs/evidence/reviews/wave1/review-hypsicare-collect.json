@@ -1,0 +1,92 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-collect/src/hwmon.rs",
+   "title": "A reused hwmonN number makes metrics report another chip's sensor under the old name and confidence",
+   "detail": "HwmonCollector entries (hwmon.rs:219-267), CPU TempEntry (cpu.rs:132-138, 226-240, 441-444) and GPU hwmon probes (gpu/mod.rs:562-708, read in read_probe) each store a fixed path such as /sys/class/hwmon/hwmon0/temp1_input. Nothing checks the chip's `name` or `device` link when the value is read. The kernel hands out hwmon ids lowest-free, so after a chip goes away its number is given to the next chip that registers. Triggers include USB AIO or PSU monitor hot-plug, drivetemp, NVMe removal, k10temp/coretemp reload and an amdgpu rebind. The wrong reading starts at once, not at the next rescan. It also never ends: rescan() only updates ids it finds again, and the GPU collector never rescans.\n\nReproduced with temporary tests (since removed):\n(a) k10temp at hwmon0 with Tctl=90.0. Delete it and create hwmon0 as `acpitz` temp1=27.8, then sample 35 times. Result: `hwmon.k10temp.tctl` = Value(27.8) and `cpu.package.0.temp` = Value(27.8), not NotPresent.\n(b) amd_desktop fixture: replace hwmon3 (the amdgpu chip) with an `nvme` chip whose Composite=30.0, while card0/device still exists. After 40 samples `gpu.0.temp` = Value(30.0), and describe() still says source hwmon3/temp1_input, Confidence::Verified.\n\nThis breaks rule 2 in the worst way: a CPU or GPU temperature silently becomes an ambient or NVMe temperature. The Collector trait doc says a vanished device reports NotPresent; that promise does not hold.",
+   "suggested_fix": "Record each entry's chip identity (`name` plus the resolved `device` link) and re-check it before reading, or once per sample per chip. A mismatch reports NotPresent. Re-point an id only on an exact identity match during rescan. Give the GPU collector the same check, and preferably locate the chip through card0/device/hwmon/ instead of caching hwmonN."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-collect/src/sampler.rs",
+   "title": "Cancellation cannot interrupt a sample() in progress, and SamplerHandle::drop/join waits with no bound",
+   "detail": "run() checks the CancelToken only between cycles (sampler.rs:360-363, 437). Drop for SamplerHandle and join() call JoinHandle::join on every thread unconditionally (sampler.rs:259-265, 302-308). One cycle can block for a long time or forever:\n- reading /proc/<pid>/cmdline of a process whose mmap_lock is held (the classic `ps` hang on D-state processes);\n- amdgpu sysfs reads during a GPU reset;\n- NVML calls on a GPU that is falling off the bus;\n- statvfs on a wedged local filesystem.\nIn each case, dropping the handle (for example from the GUI on shutdown) hangs the dropping thread. Measured with a temporary probe: a collector whose sample() takes 1.5 s made drop() after cancel take 1.40 s. This breaks contract rules 1.5 and 1.6 (poll at least every 100 ms, never block the GUI), and the hung-system case is exactly when a diagnostics tool is in use. The crate docs ('Everything stops within one scheduling slice') overstate this.",
+   "suggested_fix": "Do not join unconditionally in Drop. Detach, or join with a deadline: signal through a channel and join only threads that have finished, leaving stuck ones detached and counted. Document that one in-flight read may outlive cancel. Consider isolating the process and GPU collectors, whose reads can block, so they never gate shutdown."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-collect/src/gpu/mod.rs",
+   "title": "Rates are divided by an interval stamped before the counters are read",
+   "detail": "GpuCollector::sample takes `ts` at the start of the batch (Out::new, gpu/mod.rs:823-824). It then reads every probe, including NVML, and only after that calls publish_usage(ts). Inside, fdinfo.scan does the 10-second full `/proc/*/fd` readlink scan before it reads the fdinfo engine counters (fdinfo.rs:99-114), yet those counters are stamped with the early ts. In my live run the gpu collector averaged 11.6 ms and peaked at 79.9 ms (the full-scan cycle). At a 250 ms interval, the cycle with the full scan overstates per-process GPU% by about 30%, and the next cycle understates it by about 30%. This repeats every 10 s. The process collector has the same pattern on a smaller scale: one ts per snapshot (process.rs:628) covers about 700 sequential reads (mean 28.6 ms, max 54 ms), so CPU% and IO rates are off by around 10% whenever snapshot timing varies. The CPU collector stamps RAPL energy after reading all temperatures, with a smaller error.",
+   "suggested_fix": "Take the timestamp immediately before each counter read: per fdinfo file, per process, per RAPL domain. Alternatively do the full fd scan before taking ts, and pass per-read timestamps into DeltaTracker::update."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-collect/src/gpu/fdinfo.rs",
+   "title": "An unparsable fdinfo memory value becomes 0 bytes of VRAM (rule 2 violation)",
+   "detail": "parse_fdinfo lines 61-67 do `resident = Some(resident.unwrap_or(0).saturating_add(kib_or_bytes(v).unwrap_or(0)))`, and the same for drm-total-*. A drm-resident-vram*/drm-resident-local* line with an unknown unit (kib_or_bytes returns None for anything except B/KiB/MiB/GiB, e.g. `12 TiB`) or a malformed or overflowing number yields vram_bytes = Some(0). resident takes precedence over drm-memory-vram and drm-total-*, so a valid drm-memory-vram value on the same client is also hidden. That 0 is published as `vram_bytes: Reading::Value(0)` in ProcessGpuUsage and joined into ProcessInfo. Code reading: `parse_fdinfo(\"drm-driver: x\\ndrm-resident-vram0: 12 TiB\\n\").vram_bytes == Some(0)`.",
+   "suggested_fix": "Ignore unparsable lines (keep None), or mark the client's memory as Error. Never fold them in as 0. Add the case to the fdinfo unit tests."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/sampler.rs",
+   "title": "An overrunning collector samples back-to-back and never sleeps",
+   "detail": "When a cycle takes longer than the interval, run() increments `overruns` and `continue`s with no sleep (sampler.rs:431-436). A collector that is persistently slower than the interval then occupies a full core indefinitely. Examples: the process collector on a large host at 250 ms, or a slow sysfs/NVML path. That load distorts the very CPU metrics being recorded. Bounded per collector, but contrary to the low-overhead goal.",
+   "suggested_fix": "After an overrun, skip to the next interval boundary, or sleep at least a minimum gap such as interval/2, and count the skipped ticks."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/gpu/nvml.rs",
+   "title": "An NVIDIA GPU that fell off the bus is reported as NotPresent, not as an error",
+   "detail": "map_error maps NVML_ERROR_GPU_IS_LOST (15) together with NOT_FOUND (6) and GPU_NOT_FOUND (28) to Unavailable::NotPresent ('hardware/sensor does not exist on this machine'). A GPU that fell off the bus is a hardware fault a diagnostics tool should surface, but it reads like a GPU that was never installed. NVML handles are also cached for the process lifetime, so a GPU that recovers or a driver reload is never picked up again.",
+   "suggested_fix": "Map 15 (and 16 RESET_REQUIRED) to Unavailable::Error with a clear detail such as 'GPU lost (fell off the bus)'. Consider re-initialising NVML after such errors."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/gpu/mod.rs",
+   "title": "GPUs and NVML are discovered only once, at construction",
+   "detail": "discover() runs only in build(), and NVML is dlopen'ed only in new(). If hypsicared starts before the nvidia or amdgpu module is loaded, or an eGPU or VFIO-released GPU appears later, that GPU never shows up. NVIDIA GPUs stay ServiceAbsent for the whole session even after NVML becomes usable. Other collectors rediscover (net, disk) or rescan every 30 samples (hwmon, cpu).",
+   "suggested_fix": "Rediscover DRM cards periodically, and retry NVML init with backoff while it reports ServiceAbsent."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/cpu.rs",
+   "title": "Load averages are declared with Unit::Ratio, which core defines as a 0..1 ratio",
+   "detail": "cpu.load.1/5/15 use Unit::Ratio (cpu.rs:405-413), documented in hypsicare-core metrics.rs as 'Unitless ratio 0..1'. The live load was 5.87. Any consumer that formats Ratio as a fraction or percent, or that range-checks it, will show wrong values.",
+   "suggested_fix": "Use Unit::None (or Count) for load averages."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/cpu.rs",
+   "title": "Per-core and package temperatures of a second socket are dropped",
+   "detail": "map_cpu_chip maps 'Core N' to cpu.phys_core.N.temp with no package in the id, and maps every k10temp Tctl/Tdie to cpu.package.0.*. The rule 'first chip wins' (cpu.rs:332-334) then discards the second coretemp's or k10temp's sensors on dual-socket machines. They are missing, not wrong; they remain visible under hwmon.*.",
+   "suggested_fix": "Include the package in the ids: take it from the coretemp 'Package id P' sibling, or from the chip's device/topology for k10temp."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/src/hwmon.rs",
+   "title": "A chip's metric id changes when a second chip with the same name appears",
+   "detail": "assign_unique_ids appends the device suffix only when a name is duplicated at scan time. With one `nvme` chip the id is hwmon.nvme.composite. When a second nvme (or drivetemp, or any other same-named chip) is hot-plugged, the next rescan names the first chip hwmon.nvme.nvme0.composite. The old id stays in `entries` and keeps reading the same file, so the recorder gets two series for one sensor, and the history breaks at the new id.",
+   "suggested_fix": "Always include a stable device suffix when one exists, or keep the original id for a chip whose identity is unchanged."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-collect/tests/machines.rs",
+   "title": "Tautological assertion in the amd_desktop test",
+   "detail": "Line 114: `assert!(val(&s, \"fs.boot_efi.total\").is_unavailable() || val(&s, \"fs.boot_efi.total\").is_value());` cannot fail, because every Reading is one or the other. It checks only that a sample exists, and val() already panics when it is missing.",
+   "suggested_fix": "Assert the expected state, which is NotPresent when the mount point dir is absent from the fixture, or drop the line."
+  }
+ ],
+ "spec_gaps": [
+  "UNVERIFIED: the xe driver's fdinfo reports drm-cycles-*/drm-total-cycles-*, not drm-engine-* ns. If so, per-process GPU% on xe stays NotSampled forever with the misleading detail 'engine busy time needs two samples'. The xe unit test (fdinfo.rs parses_xe_and_rejects_non_drm) uses a drm-engine-rcs ns line that the real driver may not emit.",
+  "Loaded GPU firmware: amdgpu is read only from debugfs (/sys/kernel/debug/dri/N/amdgpu_firmware_info, root-only, so in practice always PermissionDenied/NotPresent). The unprivileged sysfs device/fw_version/* is not tried. Intel and other drivers are hard-coded Unsupported. The 'loaded firmware' item is therefore effectively delivered only for NVIDIA GSP.",
+  "Runtime PM not considered (reasoning only, not reproduced): no power/runtime_status check before polling amdgpu sysfs/hwmon or calling NVML. On hybrid laptops, polling at 0.25-1 s can wake a runtime-suspended dGPU or keep it awake. Depending on kernel version, amdgpu may answer EPERM while suspended, which SysRoot maps to PermissionDenied (a wrong reason).",
+  "User names come only from /etc/passwd. systemd-homed, SSSD/LDAP and DynamicUser accounts show 'no passwd entry' (NotPresent) instead of a name.",
+  "/proc/diskstats time fields (ms reading/writing, io_ticks, weighted ticks) are 32-bit in the kernel. Their wrap is treated as a reset, so one interval of all disk metrics is lost (NotSampled) rather than computed. The data is not wrong, but busy servers hit this every few days.",
+  "EDAC (memory error counters) is listed for Memory in ARCHITECTURE \u00a76 and is not implemented. The assignment did not require it.",
+  "Intel i915/xe and amdgpu are exercised only through fixtures, not on real hardware (the implementer's own admission). The per-process VRAM join was not demonstrated live.",
+  "Collector trait doc says 'Neither method may block on anything but local file reads', but GpuCollector::sample makes NVML calls and DiskCollector calls statvfs. The documented invariant does not hold."
+ ],
+ "overall": "I reviewed every source, test and example file of hypsicare-collect against ARCHITECTURE.md and hypsicare-core. (The crate has no shaders.) My own runs of `cargo test -p hypsicare-collect` (87 unit + 8 integration), clippy -D warnings and fmt --check all pass, and the live example ran cleanly on this machine. NVML loaded with sane values, RAPL reads about 78 W, and sampler overhead was about 18% of one CPU at 250 ms.\\n\\nThe core missing-data handling is mostly solid:\\n- DeltaTracker covers first sample, reset, wrap and unplug correctly.\\n- Unsupported, NotPresent and PermissionDenied are distinguished consistently.\\n- Parsers are proptested.\\n- The NVML FFI struct layouts and error codes match the system nvml.h.\\n- Unsafe code is confined to nvml.rs with SAFETY comments.\\n- libloading (ISC) is GPL-compatible.\\n\\nThe report of 'complete, nothing needed repair' does not hold. The most serious defect is a blocker, reproduced with fixtures. Metrics bind to a fixed /sys/class/hwmon/hwmonN path and nothing checks which chip is there. When hwmon numbers are reused, cpu.package.0.temp, hwmon.k10temp.tctl and gpu.0.temp silently report another chip's sensor, still labelled Verified or Suspected, and this never corrects itself. Further defects:\\n- Major: SamplerHandle drop/join waits with no bound behind a blocked sample(), against contract rules 1.5 and 1.6.\\n- Major: rate timestamps are taken before slow reads, skewing per-process GPU% by about \u00b130% every 10 s; process CPU% has a smaller error from the same cause.\\n- Major: fdinfo memory parsing turns unparsable values into 0 bytes, against rule 2.\\n- Minor issues as listed.\\n\\nFix the hwmon identity check and the Sampler shutdown behaviour before this crate is used by the recorder or GUI. My temporary probe tests were removed. No repository files were modified."
+}

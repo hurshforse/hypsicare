@@ -1,0 +1,43 @@
+{
+  "binaries": [
+    {
+      "binary": "hypsicare",
+      "build1": "8838dc03640901c13a8c6bc779e24cdf50a2a7f21a424d27e727de49ecadd83b",
+      "build2": "8838dc03640901c13a8c6bc779e24cdf50a2a7f21a424d27e727de49ecadd83b",
+      "differing_bytes": null,
+      "identical": true
+    },
+    {
+      "binary": "hypsicared",
+      "build1": "49435a9f6c6ebee1176e8e0c8d60dfc07cff8d24853d112549f05b9d9c3128d6",
+      "build2": "49435a9f6c6ebee1176e8e0c8d60dfc07cff8d24853d112549f05b9d9c3128d6",
+      "differing_bytes": null,
+      "identical": true
+    },
+    {
+      "binary": "hypsicare-mcp",
+      "build1": "3233a0d7ec5bc85e06e62d2bf8d71c7e2a70e9e5596b73cf2e8446e53b69fdb2",
+      "build2": "3233a0d7ec5bc85e06e62d2bf8d71c7e2a70e9e5596b73cf2e8446e53b69fdb2",
+      "differing_bytes": null,
+      "identical": true
+    },
+    {
+      "binary": "hypsicare-helper",
+      "build1": "2983237c5fdf27765b3348a46c64d9110ba6853f2c6a947270df45a66ed8598f",
+      "build2": "2983237c5fdf27765b3348a46c64d9110ba6853f2c6a947270df45a66ed8598f",
+      "differing_bytes": null,
+      "identical": true
+    }
+  ],
+  "commit": "b668aca7c2773d363288f89e46063f43d4024ac3",
+  "directories": [
+    "<repo>/target/repro/first/src",
+    "<repo>/target/repro/second-location-with-a-longer-name/checkout/src"
+  ],
+  "dirty_paths": [],
+  "generated": "2026-12-21T08:53:18.418509165Z",
+  "host": "Both builds ran on the same host, user and CARGO_HOME, so this shows the build does not depend on the checkout path, not that another machine produces the same bytes.",
+  "identical": true,
+  "source_date_epoch": "1797841815",
+  "version": "0.1.0"
+}

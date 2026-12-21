@@ -1,0 +1,29 @@
+# sample pci.ids (subset)
+1022  Advanced Micro Devices, Inc. [AMD]
+	1480  Starship/Matisse Root Complex
+	1483  Matisse GPP Bridge
+10de  NVIDIA Corporation
+	1aef  GA102 High Definition Audio Controller
+	2208  GA102 [GeForce RTX 3080 Ti]
+		19da 2612  GeForce RTX 3080 Ti Gaming OC
+10ec  Realtek Semiconductor Co., Ltd.
+	8168  RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller
+144d  Samsung Electronics Co Ltd
+	a80c  NVMe SSD Controller S4LV008[Pascal]
+8086  Intel Corporation
+	51f0  Alder Lake PCH CNVi WiFi
+	a7a1  Raptor Lake-P [Iris Xe Graphics]
+	a71d  Raptor Lake PCIe Root Port
+C 01  Mass storage controller
+	08  Non-Volatile memory controller
+		02  NVM Express
+C 02  Network controller
+	00  Ethernet controller
+	80  Network controller
+C 03  Display controller
+	00  VGA compatible controller
+C 04  Multimedia controller
+	03  Audio device
+C 06  Bridge
+	00  Host bridge
+	04  PCI bridge

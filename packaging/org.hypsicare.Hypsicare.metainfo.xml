@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.hypsicare.Hypsicare</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Hypsicare</name>
+  <summary>Diagnostics and stability suite for Linux</summary>
+  <description>
+    <p>
+      Hypsicare records what your machine is doing, finds out why it misbehaves and tests whether it is stable.
+      It combines a live system monitor, a hardware and driver inventory, drive and network health checks,
+      stress and GPU benchmark tests, and a background recorder that keeps a timeline of sensors and events so
+      a crash or freeze can be investigated afterwards.
+    </p>
+    <p>
+      Missing data is shown as missing, with the reason, and is never turned into a zero or a pass. Anything that
+      needs administrator rights goes through polkit and shows the exact command first.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.hypsicare.Hypsicare.desktop</launchable>
+  <provides>
+    <binary>hypsicare</binary>
+    <binary>hypsicared</binary>
+    <binary>hypsicare-mcp</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <url type="homepage">https://github.com/hurshforse/hypsicare</url>
+  <developer id="org.hypsicare">
+    <name>The Hypsicare contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-20"/>
+  </releases>
+</component>

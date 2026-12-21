@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 799298828b23a5f3ed3af4689dbcc6cc551bdbdb91f716ccdf3ad523aec13470 # shrinks to n = 10000000, key = "password"
+cc 3e6732c0822d2140309d5065d03e3de2e04cdb25054ebe82806499dedc6cf160 # shrinks to val = "AAAAA0A0", key = "password", depth = 0
+cc 356a38910163cea8065ba58f5c382698e331c21a9ad5fbea1bfa792b701994bc # shrinks to g = [4096, 4096, 4096], label = "addr"

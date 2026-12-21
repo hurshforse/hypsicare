@@ -1,0 +1,142 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "<repo>/crates/hypsicare-engines/src/common.rs",
+   "title": "Reaching duration_limit turns unfinished or never-started work into CompletedNoErrors for every engine",
+   "detail": "`RunCtx::check_durations` calls `complete()` once `spec.duration_limit` elapses. That sets `planned_done`, and `finish()` then treats the run as completed no matter how much work was done. I reproduced this with a temporary probe, `duration_limit = Some(0)`:\n- CpuBench: CompletedNoErrors with zero scores.\n- CpuStress: CompletedNoErrors with stress_iterations = 0.\n- RAM: CompletedNoErrors, note says '0 completed pass(es). The requested amount was covered.'\n- RAM with explicit passes=3 and a 50 ms limit: CompletedNoErrors with 0 passes.\n- StorageVerify: CompletedNoErrors with covered_bytes = 0.\n- StorageIo: CompletedNoErrors with no scores.\n- StorageWrite: CompletedNoErrors with 'wrote 0 bytes', yet covered_bytes equals the full size.\n\nThis happens in real use, not just at zero:\n- The QuickCheck, Sustained and Custom presets give the RAM test a duration_limit with passes=None.\n- The default pattern set is heavy: 64+64 walking steps, modulo-20 and so on, over 25% of MemAvailable.\n- The preset also runs CPU stress on all CPUs at the same time, so the RAM test is starved.\n- When the time is up the RAM test reports 'completed, no errors detected' even if not one pass, or even not every pattern once, ever ran.\n\nThis breaks ARCHITECTURE rule 2 (missing data is never a pass).",
+   "suggested_fix": "Treat the planned duration as a normal end only for open-ended engines (CpuStress, and RAM in time-bounded mode, and only after at least one complete pass). Fixed-work engines (bench, verify, io, write, RAM with explicit passes) should report Interrupted{\"planned duration reached before the work finished\"} when stopped early. RAM should require completed_passes >= 1 before returning CompletedNoErrors."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/cpu/bench.rs",
+   "title": "Benchmark trusts its own first pass as the reference: a fault is missed, or reported with expected and actual swapped",
+   "detail": "When chunks != 64, `reference` is the checksum of the first pass the run computes, warm-up included. Probe results with inject BitFlip after_ops=0, chunks=6, repeats=1, mode single:\n- warmup=false: CompletedNoErrors, with the note 'FAULT INJECTION ACTIVE' attached. The injected wrong result is never detected.\n- warmup=true: VerifiedErrors, but the mismatch says pass 2 expected 0xd2f5de14f7b6168e (the corrupted value) and actual 0xe38e591b4bd94e5f, which equals reference_checksum(6), the correct value. The location points at the clean pass, and time_to_first_error measures the clean pass.\n\nThe existing test `benchmark_injected_fault_is_detected` passes only because of this swap. It never checks the location, the expected and actual values, or ttfe. Any chunk count other than the default has no known answer, so a deterministic fault on the first pass is silently accepted.",
+   "suggested_fix": "Compute the reference with `reference_checksum(chunks)` on a fresh single-thread pass, or require at least two agreeing passes before accepting one. On disagreement, report it as 'passes disagree' without calling either one expected. Add a test asserting location, expected, actual and ttfe."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/cpu/stress.rs",
+   "title": "Stress references are computed by each worker on the core under test; consistent per-core errors go undetected and intrinsic checks are untested",
+   "detail": "Each worker sets `expected[(kind,class)]` from two runs on its own (pinned) core while under load. In per-core mode that happens under boost, the exact condition the mode is meant to test.\n- A core that is consistently wrong for FpMatrix, Sha256, Crc or IntMix agrees with itself, and those kernels have no intrinsic check. It is never flagged.\n- The brief asks for a 'scalar reference computed once', and none exists.\n- References are never compared across workers or cores.\n\nMutation probe (scratch copy): I removed every intrinsic-failure report from stress.rs and bench.rs, that is the `|| out.intrinsic.is_some()` condition, the first-visit report, and the per-chunk report. All 113 lib tests still pass. So no test proves that the LL, NTT or FFT intrinsic checks reach a verdict.",
+   "suggested_fix": "Compute each (kernel, class) reference once, single-threaded and before the load starts, using the scalar generic path. Compare every worker against it, and also cross-check workers against each other. Add tests that force an intrinsic failure, for example a hook that corrupts the LL residue, and assert VerifiedErrors."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/cpu/stress.rs",
+   "title": "A transient error while the reference is computed turns every later clean iteration into a 'persistent' mismatch",
+   "detail": "On the first visit, if `second.digest != out.digest`, one error is reported, but `expected` is still set to `out.digest`, which may be the wrong one.\n- Every later correct iteration then differs from the bad reference and is reported as an error.\n- The immediate re-run also 'deviates', so each one is labelled 'persistent: an immediate re-run also deviated'.\n- One transient glitch becomes thousands of verified 'persistent' errors on that slot for the rest of the run. Both the count and the classification are wrong.",
+   "suggested_fix": "When the two reference runs disagree, run a third and use the majority. If there is no majority, mark the slot unverifiable rather than adopting either digest."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/verify.rs",
+   "title": "A single read error corrupts the double-read comparison: lengths are wrong, mismatches are spurious and the tail is never compared",
+   "detail": "`read_window` returns the sum of successful block reads, and on an error it skips that block (zero-filled) and continues. The caller treats that sum as a contiguous length. Found by reasoning, not run; EIO cannot be injected here. Take one EIO in a middle block of read 1 while read 2 succeeds:\n- n1 = len - block and n2 = len, so an extra 'different lengths (short read)' mismatch is reported at offset off+n1, which is the wrong location.\n- cmp_len = n1 compares a prefix in which the zero-filled block differs from read 2, producing more bogus 'data changed between reads' mismatches.\n- The last `block` bytes of the window are never compared, yet `done += len` counts them as covered.\n\nIf both reads fail on the same block:\n- n1 == n2 < len triggers the wrong note 'target is shorter than when the test started'.\n- The tail is skipped.\n- `unreadable` counts the block twice and treats a partial tail block as a full block.\n\nThis is the engine's main real-world failure case, and it produces wrong numbers.",
+   "suggested_fix": "Have read_window return the per-block status: the EOF position, separately from the list of failed blocks. Compare only blocks that both reads returned successfully. Count each unreadable block once, with its real length. Add a test that simulates EIO on one block through a hook."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/runner.rs",
+   "title": "A finished result is withheld while the event queue is full, and stop() does not help",
+   "detail": "The test thread calls `emit(RunnerEvent::Finished)` through the back-pressured lag queue, using the root token. Only after that does it store the result and notify waiters.\n- Probe: event_capacity=1 and an engine that emits 3 notes.\n- `wait_timeout(2s)` returned None, and so did `stop()` followed by `wait_timeout(1s)`.\n- The result appeared only after the caller drained events.\n\nA GUI that calls `handle.wait()` before draining, or a backlog of more than event_capacity mismatches and notes across runs, deadlocks the test thread forever. The combined-run thread has the same pattern.",
+   "suggested_fix": "Store the result and notify waiters before emitting Finished. Also send Finished with the run's own token, or with try_send plus a counted fallback, so stop() and shutdown can always release it."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/target.rs",
+   "title": "The read-only open blocks forever on FIFOs (cancel cannot interrupt it) and opens character devices before rejecting them",
+   "detail": "`ReadOnlyTarget::open` calls `open()` with neither O_NONBLOCK nor O_PATH, and checks the file type only afterwards with fstat.\n- Probe: StorageVerify on a FIFO, cancelled at 300 ms. The run had still not returned 2 s later. It returned Unsupported only after a writer opened the FIFO.\n- This violates the rule that every long operation polls its CancelToken, and it hangs the runner thread.\n- The same ordering means character devices (tape, serial, watchdog and so on) are actually opened before they are refused. For some devices, opening has side effects such as a tape rewind, DTR toggling, or arming a watchdog.",
+   "suggested_fix": "Check the type first with `stat`, or with `open(O_PATH)` followed by fstat. Open only regular files and block devices, and add O_NONBLOCK to the read-only open (it is harmless for regular files and block devices)."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/common.rs",
+   "title": "ResourceBudget is not a cap: engine parameters override budget.workers and budget.memory_bytes",
+   "detail": "`worker_count` uses `requested.or(spec.budget.workers)`, so `params.threads` wins.\n- Probe: CpuStress with budget.workers=1 and threads=4 ran 4 workers (progress metric workers=4).\n- In RamTest, `params.size_bytes.or(budget_memory)` wins. Probe: plan_memory with size_bytes=1 GiB and budget 16 MiB returned 1024 MiB.\n- CpuStress forces `.max(1<<20)` per worker, so a memory budget smaller than workers \u00d7 1 MiB is exceeded.\n- The runner's `max_total_workers` check uses estimates that follow the same logic.\n\nThe brief requires engines to honour ResourceBudget. The budget must be an upper bound, not a default.",
+   "suggested_fix": "Use min(params, budget) for workers and memory. When a parameter is reduced by the budget, add a note. Never raise anything above the budget."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/ram/patterns.rs",
+   "title": "modulo_stride walks the whole region without polling cancel, so cancellation takes longer than 100 ms on realistic region sizes",
+   "detail": "In `modulo_stride`, the complement loop `for (i, w) in self.buf.iter_mut().enumerate() { if i % n != r { *w = !p } }` covers the whole region with no stop check.\n- Measured in release: 54 ms per 64 MiB, so about 220 ms at 256 MiB per worker and about 1.7 s at 2 GiB per worker.\n- The QuickCheck preset gives 25% of MemAvailable split across at most 8 workers, which is 256 MiB or more per worker on a 16 GiB machine.\n- The cancellation tests use 32 MiB regions and assert under 150 ms rather than under 100 ms, so they cannot catch this.",
+   "suggested_fix": "Process the complement fill in CHUNK_WORDS slices with a stop check between them, like `fill`. Tighten the cancel tests to 100 ms and add a modulo_stride cancellation test."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/write.rs",
+   "title": "storage_write_throughput measures copies into the page cache, not the device",
+   "detail": "`write_time` covers only `write_all_at` calls into the page cache. `sync_all` is timed separately and left out of the throughput figure.\n- Probe on btrfs with 32 MiB: storage_write_throughput = 6379 MB/s, against an O_DIRECT read-back of 421 MB/s on the same disk.\n- For files up to the 64 MiB default cap, the score reports memory bandwidth for any disk, HDDs included. That is a wrong number shown as a storage benchmark.",
+   "suggested_fix": "Report throughput as written / (write_time + fsync_time), or use O_DIRECT or O_DSYNC writes. Keep the cached rate only under a clearly labelled name."
+  },
+  {
+   "severity": "major",
+   "file": "<repo>/crates/hypsicare-engines/src/ram/mod.rs",
+   "title": "Coverage reports allocated bytes as covered even when nothing was verified",
+   "detail": "`covered` is the sum of mapped region sizes, fixed before any pattern runs.\n- Probe with a pre-cancelled token: Interrupted, covered_bytes = requested, and the note says '0 completed pass(es). The requested amount was covered.'\n- StorageWriteTest has the same problem: it always sets `covered_bytes: size`. Probe: cancelled after the first write, read-back 0, coverage still full.\n- The brief asks for the bytes actually covered.",
+   "suggested_fix": "Count covered bytes as the region bytes that completed at least one full pattern sweep, or for the write test the bytes read back and compared. Say plainly when a run was interrupted before any coverage."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/verify.rs",
+   "title": "The third disambiguating read uses an unaligned stack buffer with 512-byte rounding under O_DIRECT",
+   "detail": "`let mut third = [0u8; DIFF_UNIT]` has alignment 1 and its length is rounded to 512. On ext4, xfs or 4Kn block devices opened with O_DIRECT, that pread can fail with EINVAL, and `.is_ok()` silently drops the transient/persistent classification.\n- On this btrfs it happened to work: the probe got 'third read matched read 2'.\n- So this is filesystem-dependent and plausible, not reproduced.\n- All routine storage tests run on tmpfs (/tmp), so no test checks the O_DIRECT path on a real filesystem.",
+   "suggested_fix": "Use an AlignedBuf of 4096 bytes for the third read. When it fails, record that in the mismatch detail."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/io.rs",
+   "title": "StorageIo labels bytes it never tried to read as 'inaccessible'",
+   "detail": "Coverage sets requested = the whole device size and inaccessible = size - sequentially read bytes, with a 256 MiB default. For a 1 TB disk, about 1 TB is reported as 'inaccessible', though the core definition is 'could not be tested (locked pages, bad ranges)'. Random reads are not counted in coverage at all.",
+   "suggested_fix": "Set requested to the planned sample size. Report untested bytes in the note, or as Reading::Unavailable(NotSampled), rather than as inaccessible."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/runner.rs",
+   "title": "Global max_errors undercounts, and combined aggregation hides failures",
+   "detail": "`global_errors` is incremented only through `TestSink::mismatch`. `RunCtx` stops forwarding to the sink after MISMATCH_CAP (1000) per run, so a global max_errors above 1000 never fires for a single noisy run.\n\n`aggregate`:\n- When any member has errors, the verdict is VerifiedErrors and Failed members' reasons are dropped from the combined notes. Only Unsupported reasons are copied.\n- A mix of Unsupported and CompletedNoErrors members aggregates to CompletedNoErrors, for example a QuickCheck whose storage member was denied.",
+   "suggested_fix": "Have RunCtx keep calling a cheap counter hook past the cap. In aggregate, copy Failed and Interrupted reasons into the notes, and consider making a partially unsupported combined run something other than a plain pass."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/cpu/stress.rs",
+   "title": "Burst periods can overflow into a modulo by zero, which panics",
+   "detail": "`ms % (load_ms + idle_ms)` panics on add overflow in debug, or wraps to 0 and panics on `% 0` in release, for example with load_ms = u64::MAX and idle_ms = 1. The panic is caught by run_workers and becomes Failed, so input that should get a clean error causes a panic instead.",
+   "suggested_fix": "Validate that load_ms + idle_ms does not overflow (checked_add), and cap both to sane bounds."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/ram/mod.rs",
+   "title": "Parameter structs use #[serde(default)] without deny_unknown_fields, so typos are silently ignored",
+   "detail": "A spec with `{\"size\": 16777216}` instead of `size_bytes` parses fine. The RAM test then sizes itself at 50% of MemAvailable, or the budget, instead of 16 MiB. This applies to every engine's params.",
+   "suggested_fix": "Add #[serde(deny_unknown_fields)] to the parameter structs. Allow `inject_fault` explicitly, for example as an ignored field."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/tests/source_guard.rs",
+   "title": "The source guard is easy to bypass",
+   "detail": "`production()` cuts each file at its *first* `#[cfg(test)]`, so anything after an early cfg(test) item is never scanned. The needle list misses `rustix::io::write`, `rustix::fs::openat`, `File::options()` with write options on another line, and `OpenOptionsExt::custom_flags`. The guard works today, but it would not catch a regression.",
+   "suggested_fix": "Strip only `mod tests` blocks, or parse with syn. Add needles for openat, io::write, custom_flags and File::options."
+  },
+  {
+   "severity": "minor",
+   "file": "<repo>/crates/hypsicare-engines/src/storage/target.rs",
+   "title": "A routine unit test opens real /dev block devices, and the 'hardware' write test writes to tmpfs",
+   "detail": "Under a privileged run, `real_block_device_without_privilege_is_reported_not_escalated` opens up to 3 real disks from /sys/block. That conflicts with \u00a79: no real-hardware data outside ignored, gated tests.\n\n`hw_storage_write_512mib_in_temp_dir` uses `tempfile::tempdir()`, which is /tmp = tmpfs on this machine. The 'real-disk' test therefore exercises RAM, not a disk.",
+   "suggested_fix": "Gate the /dev test behind #[ignore] and HYPSICARE_HW_TESTS. Let the hardware write test take its directory from an env var that points at a real filesystem."
+  }
+ ],
+ "spec_gaps": [
+  "CPU stress: there is no scalar FP reference computed once. References are self-computed per worker on the core under test, so stress is not 'compare against known answers' for FpMatrix, SHA-256, CRC and IntMix.",
+  "Engines do not honour ResourceBudget as a cap: params.threads and params.size_bytes override budget.workers and budget.memory_bytes.",
+  "The injected-fault tests do not prove correct location or ttfe for CpuBench. The fault is detected only through swapped expected/actual, and with warmup=false it is not detected at all.",
+  "No test exercises an intrinsic known-answer failure (LL, NTT or FFT). Disabling all intrinsic reporting leaves the suite green.",
+  "The cancellation-latency tests assert under 150 ms, not 100 ms, on small regions. modulo_stride exceeds 100 ms at preset sizes, and FIFO targets block cancellation entirely.",
+  "RAM Coverage reports allocated bytes rather than 'actually covered' bytes when a run is interrupted, and the write test does the same.",
+  "The storage O_DIRECT path, including unaligned tails and the third read, is never exercised by tests, because tempfiles live on tmpfs.",
+  "The duration-limited presets can report CompletedNoErrors for a RAM test that never finished a single pass.",
+  "The 'deliberately corrupted file between the two reads' test exists, but there is no test for read errors (EIO) in the verify engine, where the length handling is wrong."
+ ],
+ "overall": "I reproduced the implementer's results: fmt and clippy are clean, 113 lib tests and 3 source-guard tests pass, and 5 hardware tests are correctly ignored. Licences are fine (MIT and Apache only; num-bigint is a dev-dependency).\n\nThe crate is well structured, and much of it is correct:\n- Mersenne/LL arithmetic, checked against bigint.\n- The Goldilocks NTT.\n- SHA-256 and CRC known answers.\n- RAM patterns and their mismatch reporting with the flipped-bit mask.\n- The pagemap handling.\n- Read-only opens checked with F_GETFL.\n- The RAII temp-file cleanup.\n- Panic isolation.\n- Drop-oldest progress.\n\nAdversarial probes found real honesty and contract problems:\n\n**Blocker**\n- Any engine that reaches `duration_limit` returns CompletedNoErrors regardless of the work done (zero iterations, zero bytes, zero RAM passes). The presets rely on this.\n\n**Major**\n- The bench reference comes from the run itself, so an injected fault is either missed or reported with expected and actual swapped.\n- Per-worker self-referenced stress means consistent per-core errors go undetected.\n- The intrinsic checks are untested: the mutation survives.\n- A transient error during the reference phase floods the run with 'persistent' errors.\n- StorageVerify's read-error length handling is wrong.\n- The runner withholds a finished result while its event queue is full, and stop() does not help.\n- Opening a FIFO blocks forever, beyond cancellation.\n- ResourceBudget is not enforced.\n- modulo_stride cancels slowly at preset sizes.\n- Write throughput measures the page cache (6.4 GB/s against a 421 MB/s read-back).\n- RAM and write coverage overstate the bytes covered.\n\nI modified no repository files. The temporary probe tests/zz_review_probe.rs and its probe-tmp directory were deleted. The mutation run used a scratch copy at <scratch>"
+}

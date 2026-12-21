@@ -1,0 +1,76 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-store/src/segment.rs",
+   "title": "Sidecar index is trusted over the data: mid-file corruption is invisible in recovery(), info() and list_sessions()",
+   "detail": "`Segment::try_sidecar`/`anchor_matches` (segment.rs:90-124) only check that the sidecar's last frame (anchor) still validates. Everything else in the sidecar is taken as fact for the covered region: `corrupt_regions`, `undecodable`, `kind_counts`, `state`, `boots` and `last_metric_ts`. Damage that happens after the sidecar was written, such as bit rot or a torn sector anywhere before the anchor, is never reported. Reproduction (temporary test, since removed): `make_session(.., 60)`, flip one bit inside the 'event number 20' frame, keep `seg-000001.idx`, then open. `recovery()` gives `corrupt_regions: 0`, `skipped_frames: 0`, and `info().recovery.is_clean() == true`. `info().count(Event)` still reports 15, but only 14 events are readable. Only `verify_full()` reports `corrupt_regions: 1, corrupt_bytes: 298`. This contradicts index.rs's module doc ('never trusted over the data') and the assignment's 'reports torn_bytes and skipped frames'. The tests hide the problem: `flipped_bytes_lose_only_the_damaged_frame` asserts `r.recovery()` only when `!keep_sidecar`. `arbitrary_damage_never_panics...` damages a session whose sidecar `Drop` has just written, and discards `verify_full` with `let _`.",
+   "suggested_fix": "Store a CRC (or the first/last frame CRC and frame count) per block in the sidecar and check it whenever a block is read. Fold the skips actually seen during reads back into the report. Otherwise, mark `RecoveryReport` and `SessionInfo` as 'index-derived, not verified' whenever a sidecar was used, and have `list_sessions` say so. Add assertions on `recovery()` for the keep_sidecar case in the flip test."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-store/src/index.rs",
+   "title": "Clean end and session state come from the sidecar even when the SessionEnd frame is unreadable",
+   "detail": "Same root cause as the previous finding, but here the consequence is a wrong termination verdict. `TailState` is serialized into the sidecar, and `SessionReader::clean_end()` reads it without consulting the data. Reproduction: `make_session(.., 20)`, then flip one bit inside the `SessionEnd` frame. It is not the anchor, because a Checkpoint follows it. With the sidecar present the result is `clean_end=Some(CleanStop)`, `state=EndedCleanly(CleanStop)`, and 0 readable SessionEnd records. Delete the `.idx` and the same files give `clean_end=None`, `state=Unterminated`. So the reported state depends on whether a hint file exists, and the store claims a clean end that the data does not contain. `open_append` also refuses such a session with `SessionEnded` while a full scan says it is unterminated. ARCHITECTURE section 3 makes termination state significant ('A session without SessionEnd is \"unterminated\"').",
+   "suggested_fix": "Do not take `state` from the sidecar. Re-derive it from the frames of the last state-changing block, or verify that block's CRC as proposed in the previous finding. At minimum, `verify_full` should be able to correct `clean_end`."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-store/src/writer.rs",
+   "title": "Events lost from the I/O-failure buffer leave no Gap record (only an in-memory counter)",
+   "detail": "`buffer_push` (writer.rs:749-758) drops the OLDEST buffered records once 2048 records or 4 MiB are buffered. It increments `counters.dropped` but never calls `note_drop`, so nothing on disk records the loss. Reproduction with `LimitedIo`: set budget 0 and append 3000 events, which all return `AppendOutcome::Buffered`. Then restore the budget, append a few more and finish. Result: 2048 of the 3000 events are persisted, `records_dropped=952`, and `gaps()` returns `[]`. Those 952 events had been reported to the caller as `Buffered`, and the oldest ones are lost first. During a failing or full disk those are typically the first kernel/storage error events, which are the most diagnostic ones. A reader of the session cannot tell that anything is missing. This violates 'missing data is never a pass' and the writer's own docs ('Not persisted and lost (a Gap will say so)'). The loss is covered only when metrics happen to be dropped in the same interval.",
+   "suggested_fix": "Call `note_drop` (or extend the gap tracker with the evicted record's timestamp) when evicting from the buffer, and mention event loss in the Gap reason. Consider dropping the newest records instead of the oldest, or keep the first N error-severity events."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/reader.rs",
+   "title": "gaps(), tests(), inventories(), session_starts() discard skipped-frame counts; a corrupt Gap silently becomes NoSamples",
+   "detail": "`visit()` returns the number of corrupt or undecodable frames, but `gaps()` (reader.rs:557), `inventories()`, `session_starts()` and `tests()` drop it with `self.visit(...)?;`, and their result types have no skipped field. `metric_series` passes only `for_each_sample`'s skip count to `Series.skipped_frames`. If a Gap frame is damaged, the affected buckets are reported as `BucketStatus::NoSamples` instead of `Gap`, and nothing says a frame was skipped. If a `TestMismatch` or `TestFinished` frame is damaged, `tests()` undercounts mismatches, or reports a run as unfinished, with no indication. The core contract (lib.rs) says to 'skip that frame and count it'.",
+   "suggested_fix": "Return the skip count alongside these results, for example as a `skipped_frames` field on a wrapper struct or `TestRunInfo`. Add the gap-scan skips into `Series.skipped_frames`."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/segment.rs",
+   "title": "Live reader never sees a segment whose sequence number is reused by open_append (header-short recovery)",
+   "detail": "If the last segment is shorter than the header (a crash during rotation), `open_append` deletes it and creates a new file with the SAME sequence number (writer.rs:337-346). `SessionReader::refresh` matches old segments by seq only. `Segment::refresh` then calls `metadata()` on its stale fd, which points at the unlinked inode, and keeps rescanning the dead file. Reproduction: write 5 events, drop the writer, write a 4-byte `seg-000002.hyc`, open a reader, `open_append`, append 5 events and checkpoint, then `live.refresh()`. The live reader shows 5 events and `torn_bytes=4` permanently, while a fresh reader shows 10 events and torn 0. A long-lived GUI reader would silently miss all data in that segment.",
+   "suggested_fix": "In `Segment::refresh`, compare dev/ino of the fd against a fresh `symlink_metadata(path)` and reload on mismatch. Alternatively, never reuse a sequence number: leave the short file and continue at seq+1."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/format.rs",
+   "title": "Resync reads a whole candidate payload (up to 16 MiB) before the cheap '{' check: quadratic, uncancellable scans over garbage",
+   "detail": "`frame_at` calls `self.slice(off + 8, len)` before testing `p[0] != b'{'`. Within a garbage region, about 1 offset in 256 has a plausible length, which triggers a window refill of up to 16 MiB. Measured with a temporary release-mode probe: a 12 MiB segment with 512 KiB of xorshift garbage after the header took 1.02 s to scan. The equivalent clean data scans in milliseconds. The cost grows with garbage size times remaining segment length, is several times worse in debug builds, and cannot be cancelled. Segment loading takes no CancelToken, so `list_sessions` and `open_session` stall on such a file.",
+   "suggested_fix": "Read and check the single first payload byte (and optionally `len` against the remaining range) before fetching the full payload. Cap resync work, or poll a CancelToken."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/reader.rs",
+   "title": "Opening, listing and refreshing sessions take no CancelToken; retention at rotation runs with a never-cancelled token on the writer thread",
+   "detail": "`Store::open_session`, `list_sessions`, `session_info`, `SessionReader::refresh`, `info()` and `metric_table()` take no token, and `metric_table()` uses `CancelToken::new()` internally. They do full scans whenever a sidecar is absent or rejected, which is always the case for the unindexed tail of a SIGKILLed writer's segment (up to `segment_bytes`, 16 MiB by default). `verify_full` polls only once per segment. `SessionWriter::rotate` runs `retention_sweep(&policy, &CancelToken::new())`, which opens every session in the store, inside `append`. That blocks recording, and the time is counted as write latency. ARCHITECTURE section 1, rule 6, requires every long operation to take a token and poll it at least every 100 ms.",
+   "suggested_fix": "Add cancellable variants (`open_session_with(cancel)`, `list_sessions(cancel)`) that poll inside the frame scan, and run rotation-time retention off the append path or with a deadline token."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/writer.rs",
+   "title": "fsync counters under-report actual sync work",
+   "detail": "`timed_sync` times only the segment `fdatasync`. Every checkpoint also calls `persist_index` \u2192 `RealIo::write_atomic`, which does an untimed `sync_data` of the sidecar temp file (io.rs:118-131). Every `new_segment` also does an untimed `sync_dir`. In steady state the real number of syncs is about twice `fsync_count`, and `fsync_total`/`fsync_max` miss the sidecar syncs. The assignment lists 'fsync time' as a required overhead counter.",
+   "suggested_fix": "Time the `write_atomic` and `sync_dir` calls too, or report them as separate counters."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-store/src/writer.rs",
+   "title": "A later successful checkpoint can mark data as durable after an earlier fdatasync failure",
+   "detail": "Reasoning only, not reproduced. When `timed_sync` fails (EIO), `on_io_error` only backs off, and the writer keeps appending to the same segment. On Linux a writeback error is reported once, and the dirty pages may already have been dropped or marked clean. The next checkpoint's `fdatasync` can then succeed, and the writer writes a `Checkpoint` record whose `end_offset` tells readers that everything before it is synced. As a result, `RecoveryReport::unsynced_tail_bytes` can understate what a power cut would lose.",
+   "suggested_fix": "After a sync failure, poison the segment (rotate) and do not emit a Checkpoint that covers bytes written before the failed sync. Alternatively, record the failure in a Gap or Event."
+  }
+ ],
+ "spec_gaps": [
+  "The reader 'reports torn_bytes and skipped frames / torn/corrupt bytes' only for unindexed tails or after an explicit verify_full(). For sidecar-covered data, recovery(), SessionInfo and list_sessions present index-derived cleanliness, counts and clean-end state as fact, including after damage.",
+  "The crash-consistency tests do not prove that damage is reported when a sidecar exists. The byte-flip test checks recovery() only without the sidecar, and the proptest damage test ignores the verify_full result.",
+  "Skip-and-count is only partial. gaps(), tests(), inventories() and session_starts() drop the skipped-frame counts, and Series.skipped_frames excludes the gap scan.",
+  "Low-disk/ENOSPC degradation 'never loses data silently' does not hold for events evicted from the 2048-record I/O-failure buffer: no Gap is written.",
+  "Long operations (open, list, refresh, metric_table, rotation-time retention) are not cancellable, despite ARCHITECTURE section 1 rule 6.",
+  "The 'multi-hundred-MB session' index performance was not measured (the implementer acknowledged this). The resync path over garbage scales poorly, at 1 s for 512 KiB of garbage in a 12 MiB segment in release mode."
+ ],
+ "overall": "I verified the implementer's claims: 56/56 tests pass, run with CARGO_TARGET_DIR=target/agents/hypsicare-store-review. The frame format, the CRC scanner, rollback of partial writes, torn-tail truncation on reopen, the SIGKILL test, concurrent readers, rotation with metric-table re-emission, retention protections and the downsampling maths with explicit missing buckets are all sound. The main defect is that the per-segment sidecar index, described as a rebuildable hint 'never trusted over the data', is trusted for everything in its covered region except the last frame. With a sidecar present, a bit flip mid-file is reported as a clean session with the original record counts, and a corrupted SessionEnd frame is still reported as EndedCleanly. Without the sidecar the same files are reported as Unterminated. The tests sidestep both cases. Second, events evicted from the I/O-failure buffer during ENOSPC are lost with no Gap record: in a probe, 952 of 3000 'Buffered' events vanished with gaps()==[]. Minor issues: dropped skip counts in gaps() and tests(); a live reader stays stale after a header-short reopen reuses a segment number; costly, uncancellable resync over garbage; non-cancellable open/list; under-reported fsync counters; and a theoretical post-fsync-failure durability overstatement. I reproduced all findings except the last with temporary tests, which I have removed. The only change in crates/hypsicare-store is the implementer's existing edit to src/lib.rs. I found no unsafe code, no shell usage, no writes outside the store directory, and the dependency licences are all MIT/Apache-2.0."
+}

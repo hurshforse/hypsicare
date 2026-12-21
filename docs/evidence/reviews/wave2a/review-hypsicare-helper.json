@@ -1,0 +1,49 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-helper/src/output.rs",
+   "title": "smart-selftest reports ok:true and exit 0 when the drive refused to start or abort the test",
+   "detail": "`tool_succeeded` treats any smartctl exit status with bits 0 and 1 clear as success, for every smartctl verb (line 100: `s & 0b11 == 0`). The smartctl man page defines bit 2 as \"Some SMART or other ATA command to the disk failed\", and that is the bit smartctl sets when `-t short`, `-t long` or `-X` is rejected, for example because a test is already running, self-tests are unsupported, or there is no test to abort. I reproduced this with a temporary test that I then removed: a FakeExec returning exit 4 with valid JSON gives `exit_code=0 ok=true` for both `smart-selftest sda short` and `smart-selftest sda abort`. The GUI would announce a self-test that never started, which breaks ARCHITECTURE rule 2 (missing data must never show as a pass). For `smart-read`, treating bit 2 as ok with partial data is defensible; for the action verb it is not. No test covers selftest with a non-zero status.",
+   "suggested_fix": "Pass the verb, or a per-plan success mask, into `tool_succeeded`. For `Verb::SmartSelftest`, require `s & 0b111 == 0`, keep `data` in the envelope, and add a validation test that exit 4 on smart-selftest gives `ok:false` and exit code 1."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-helper/src/exec.rs",
+   "title": "After the child exits, a grandchild holding a pipe produces a false Timeout and is left running as root",
+   "detail": "Lines 125-127: once `try_wait` sees the child exit, each pipe gets `recv_timeout(2s)` one after the other. If either times out, the function returns `Err(Timeout)` without calling `kill_group`. I reproduced this with a temporary test, since removed, that ran `/usr/bin/bash -c 'sleep 4.321 & echo hi'` with a 10 s plan timeout. It returned `Err(Timeout)` after 4.01 s (both 2 s waits used up), although the tool had exited 0 almost at once, and pgrep still found the `sleep` process. As root, any process in the tool's group outlives the helper unbounded, and a finished tool is reported as `timeout` (exit 7). The four real tools normally do not fork, so the impact is limited. Still, the claims that the executor enforces the timeout and kills the whole group do not hold on this path.",
+   "suggested_fix": "Call `kill_group(&mut child)` (the pgid is still valid after a reap only while members remain; send SIGKILL to -pgid regardless) before the bounded pipe wait, or on its failure. Give the two receives one shared 2 s deadline, and report a distinct error such as `internal: pipe held open` instead of `Timeout`."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-helper/src/plan.rs",
+   "title": "reverify cannot detect a consistent device swap even though its documentation says it does",
+   "detail": "`ValidatedRequest::reverify` re-runs `validate_request` and compares with `==`. `VerifiedDevice` holds only `name`, `path` and `kind`, not the device number. If sysfs and the /dev node both change to a new, mutually consistent devnum between the two checks (for example a hot-swap that reuses `sda`), reverify passes. Its doc says it \"fails if anything changed\" and \"verifies as something different\". The FlippingProbe test passes only because its flipped node disagrees with sysfs. This is an overclaim, not an exploitable hole (only root can rewrite /dev and sysfs), but `DevNumMismatch` is also reused as the error for a change it would not detect.",
+   "suggested_fix": "Store the verified `DevNum` in `VerifiedDevice` so that `==` compares it, and add a test where sysfs and node change together between the two checks."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-helper/tests/props.rs",
+   "title": "The argv-safety proptest almost never reaches a device plan, so device verbs are effectively untested",
+   "detail": "`argv_only_contains_constants_or_the_validated_token` returns early when `validate_request` fails. The fixture probe knows only sda, sdb, nvme0n1, vda, mmcblk0, nvme0 and sdx. I re-ran the same `any_text()` strategy for 2000 cases with a temporary test, since removed: 252 inputs parsed as `smart-read <dev>` and only 1 out of 2000 passed device verification and reached `plan_command`. The property the assignment asked for (\"argv never contains attacker text other than the validated token\") is therefore exercised meaningfully for `service` but hardly at all for smart-read, smart-selftest or nvme-log.",
+   "suggested_fix": "Use a probe that accepts any syntactically valid DeviceName, with the right class and kind and a matching devnum, so that every parsed device reaches `plan_command`. Alternatively, assert directly on `plan_command` output for generated valid names."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-helper/src/harden.rs",
+   "title": "umask 077 is inherited by root child tools",
+   "detail": "`harden_process` sets umask 077 in the helper, and `ProcessExecutor` passes it on to the children, as POSIX always does; there is no reset before exec. The read-only tools do not care, but `systemctl enable` creates missing `*.wants`/`*.requires` directories under /etc/systemd/system with mkdir(\u2026, 0755), and under this umask they become 0700 unless systemctl resets its own umask. The helper's stated purpose is not to write files itself, so restricting the children's umask is a side effect, not a requirement.",
+   "suggested_fix": "Restore umask 022 for the child (in a `pre_exec`-free way, e.g. set umask to 022 right before spawn, since the helper itself never creates files), or document the intended child umask."
+  }
+ ],
+ "spec_gaps": [
+  "The polkit prompt does not name the exact action. The assignment asked for documentation that the prompt names the exact action. All four `<message>` texts are static, and the service message defers to \"the Hypsicare window\". pkexec supports a `$(command_line)` variable in messages (pkexec(1), VARIABLES section), so a same-user caller running `pkexec /usr/libexec/hypsicare/hypsicare-helper-service start reboot.target` gets the same generic \"Control a system service\" prompt as a harmless restart. Add `$(command_line)` to at least the service-control and drive-selftest messages.",
+  "Not every invocation is audited, though the spec says \"Log each invocation\". Only accepted requests reach `audit.record`. Rejected attempts, including class, usage, name and device rejections run as root, go only to stderr, and `escape_for_log` has no caller in the binary.",
+  "Supplementary groups are not dropped (the implementer disclosed this). The spec asked for it where practical.",
+  "Exit codes are not fully distinct per failure class. Exit 1 covers both `tool_failed` and `bad_tool_output`, and exit 10 covers both `spawn_failed` and `internal`. The JSON `error.code` does tell them apart.",
+  "The `exec_real` tests return early, so they pass silently, when /usr/bin/env, cat, pwd, echo, sleep, yes or false are missing. The env-clearing proof can be skipped without any signal.",
+  "The helper is not usable by its current consumers yet (the implementer disclosed this; still open). `hypsicare-health` invokes `pkexec hypsicare-helper` by bare name: the binary lives in /usr/libexec and only the per-class hard links match polkit actions. `parse_helper_output` also expects raw smartctl/nvme JSON, not the Envelope. ARCHITECTURE \u00a75 does not document the envelope, the exit codes, the per-class executable names or the extended -> `-t long` mapping.",
+  "Nit: the policy's `vendor_url` is the placeholder https://example.invalid/hypsicare."
+ ],
+ "overall": "The crate is mostly sound and its claims largely hold. `cargo test -p hypsicare-helper` passes (44 tests). Argument parsing is strict and covers count and length caps, NUL bytes, UTF-8, an exact verb grammar, `[a-z][a-z0-9]*` device names and a charset- and suffix-checked unit name passed after `--`. No shell is used, tools are resolved only from fixed root-owned directories, `env_clear` is applied with LC_ALL=C and a fixed PATH, and stdin is on /dev/null. Device checks use O_PATH|O_NOFOLLOW plus fstat, compare against the sysfs devnum and re-verify before the spawn. The exe-name class restriction and the not-root JSON error also work as claimed. I found no path-validation or option-injection hole for a hostile local user. The one real correctness bug: smart-selftest reports ok:true and exit 0 when smartctl sets bit 2, meaning the drive refused to start or abort the test, so the GUI would show a self-test that never ran (reproduced). Smaller verified problems:\n- A grandchild that holds an output pipe makes a finished tool report as Timeout and is never killed (reproduced, 4 s).\n- `reverify` cannot detect a consistent device swap, despite what its documentation says.\n- The argv-safety proptest reaches a device plan in only 1 of 2000 cases.\n- Children inherit umask 077.\nThe main spec gaps: the polkit messages do not name the exact command, although pkexec's `$(command_line)` makes that possible, and rejected invocations are not audited. I removed all temporary probe tests, and Cargo.lock is unchanged by my builds."
+}

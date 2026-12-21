@@ -1,0 +1,25 @@
+[package]
+name = "hypsicare-store"
+description = "On-disk session store: append, checkpoint, rotate, recover, read"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hypsicare-core.workspace = true
+serde.workspace = true
+# `float_roundtrip`: metric values must come back bit-exact (the default parser can be 1 ULP off).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+tracing.workspace = true
+crc32c.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

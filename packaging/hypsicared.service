@@ -1,0 +1,23 @@
+[Unit]
+Description=Hypsicare background recorder
+Documentation=man:hypsicared(1)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/hypsicared run
+# systemd's SIGTERM ends the session (as Signal, or Shutdown while the system goes down). Exit 2 is a
+# usage error, 3 means another recorder already runs, 4 a stop with problems: none of them is retried.
+Restart=on-failure
+RestartPreventExitStatus=2 3 4
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=default.target

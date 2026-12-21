@@ -1,0 +1,112 @@
+HYPSICARE: BUILDING, PACKAGING AND VERIFYING A RELEASE
+=====================================================
+
+This file is the exact command sequence behind the release artifacts. Everything below is run from the
+repository root. Nothing needs root, a display or the network except the container steps (they download
+base images and distribution packages inside rootless podman containers).
+
+0. Requirements
+---------------
+- Rust 1.98 or newer (rust-toolchain.toml selects the stable channel), a C linker (gcc), git, tar, zstd.
+- For packages: cargo-deb, ar, objdump (binutils), tar, zstd, gzip.
+- For THIRD-PARTY-NOTICES.md: cargo-about is tried first; when it cannot run offline the notices are
+  generated from `cargo metadata` and the licence files in the crate sources (same content, own layout).
+- For install verification: podman (rootless).
+
+`.cargo/config.toml` defines the alias `cargo xtask <cmd>`; the long form
+`cargo run -p xtask -- <cmd>` used below is equivalent.
+
+1. Gate: checks and evidence
+----------------------------
+    cargo run -p xtask -- check        # fmt --check, clippy -D warnings, tests, cargo deny, packaging files, release build
+    cargo run -p xtask -- evidence     # check + versions, GPU adapters, per-crate test counts, screenshots
+                                       # -> target/evidence/evidence.json and SUMMARY.md
+
+Tests run with RUST_TEST_THREADS=2, HYPSICARE_HOME set to a temporary directory, and DISPLAY and
+WAYLAND_DISPLAY removed from the environment.
+
+2. Reproducible release build
+-----------------------------
+The build command is packaging/build-release.sh; xtask, the container builds, the RPM spec and the PKGBUILD
+all call it, so there is one definition. By hand:
+
+    SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
+    CARGO_TARGET_DIR=/some/target \
+    sh packaging/build-release.sh /path/to/exported/source
+
+What it does:
+- cargo build --locked --profile dist -p hypsicare-app -p hypsicare-recorder -p hypsicare-mcp -p hypsicare-helper
+- profile "dist" is defined on the command line (the root Cargo.toml has no profile section):
+  inherits release, codegen-units=1, lto="thin", strip="symbols", debug=false.
+- CARGO_ENCODED_RUSTFLAGS maps every absolute path that can reach a binary to a fixed name:
+  --remap-path-prefix <source dir>=/usr/src/hypsicare, <target dir>=/usr/src/hypsicare-target,
+  <CARGO_HOME>=/usr/src/cargo-home (plus HYPSICARE_REMAP_EXTRA for vendor directories).
+- SOURCE_DATE_EPOCH (commit time of HEAD unless set), TZ=UTC, LC_ALL=C, CARGO_INCREMENTAL=0.
+
+Build from committed sources: export HEAD, do not build in a dirty working tree.
+
+    rm -rf /tmp/h && mkdir /tmp/h && git archive HEAD | tar -x -C /tmp/h
+    cd /tmp/h && SOURCE_DATE_EPOCH=$(git -C <repo> log -1 --format=%ct) sh packaging/build-release.sh
+
+Check reproducibility (two directories, two builds, SHA-256 compared; target/evidence/repro.md):
+
+    cargo run -p xtask -- repro
+
+3. Packages
+-----------
+    cargo run -p xtask -- notices      # packaging/THIRD-PARTY-NOTICES.md (tracked; commit it, the other commands only read it)
+    cargo run -p xtask -- dist         # target/dist/<version>/: source tarball; host-build/: tar.zst and deb (see below)
+    HYPSICARE_PKG_VERSION=0.1.1 cargo run -p xtask -- dist     # same for a bumped version (snapshot only)
+
+`dist`, `repro` and `verify-install` build from `git archive HEAD` plus the packaging layer. They refuse to run
+while `packaging/` or crates/hypsicare-app/Cargo.toml differ from HEAD (modified, staged or untracked files):
+commit first. HYPSICARE_ALLOW_DIRTY=1 overrides this for experiments and the dirty paths are then recorded in
+results.json and repro.json. Both files also record the HEAD commit.
+
+`dist` exports HEAD, lays packaging/, the notices file and the package-metadata table of
+crates/hypsicare-app/Cargo.toml on top, builds with section 2, and writes:
+- target/dist/<version>/hypsicare-<version>.tar.zst: the source tarball every container build starts from.
+- target/dist/<version>/host-build/: the generic tarball and the deb built from the binaries of THIS machine.
+  They need this machine's glibc, are not install-tested and are not release artefacts (NOT-FOR-RELEASE.txt).
+  The deb's `Depends: libc6 (>= N.M)` is written from the glibc the binaries need (measured with objdump; the
+  command fails if it cannot be measured), so apt refuses it on an older system.
+`dist` fails when the tarball and the deb ship different file lists. There is no host-built rpm: the rpm is built
+by rpmbuild from packaging/hypsicare.spec (below), which owns its directories, marks the licence as %license and
+carries the full Recommends list.
+- spec:     packaging/hypsicare.spec builds from the source tarball hypsicare-<version>.tar.zst:
+              rpmbuild -ba --define "hyp_version <version>" packaging/hypsicare.spec
+            (add --without distro_rust when the toolchain comes from rustup instead of the distribution)
+- Arch:     packaging/PKGBUILD:  HYP_VERSION=<version> makepkg -f   (not as root)
+
+Every format installs the same layout: binaries in /usr/bin, the privileged helper and its per-action
+names (hard links on rpm/arch/tarball, copies on deb) in /usr/libexec/hypsicare/, the polkit policy in
+/usr/share/polkit-1/actions, the desktop file, AppStream metainfo, hicolor icons (16 to 512), the systemd
+USER unit in /usr/lib/systemd/user (never enabled), the hypsicared(1) man page (gzip), licence and notices in
+/usr/share/doc/hypsicare. The prefix is /usr only: polkit selects an action from the exact helper path and the
+GUI names /usr/libexec/hypsicare/hypsicare-helper-<class> literally.
+
+4. Install, launch, upgrade and removal in containers
+-----------------------------------------------------
+    cargo run -p xtask -- verify-install            # fedora debian ubuntu arch cachyos, sequentially
+    cargo run -p xtask -- verify-install fedora     # one distribution
+
+For each distribution: a build container of that image builds the package for 0.1.0 and a version-bumped
+0.1.1 (the bump exists only in the exported snapshot; HYPSICARE_UPGRADE_VERSION overrides it), with the host's
+Rust toolchain mounted read-only and the host cargo registry as a throw-away overlay, no CPU limit (one cargo job per host CPU) and 10 GB.
+The generic tarball (and for Debian the deb) is assembled on the host around the binaries the container built.
+A clean container of the same image then installs the package with dnf, apt or pacman and runs
+packaging/verify/install-test.sh: file modes (helper not setuid, no file capabilities), polkit paths, man page,
+desktop file and metainfo validation, the glibc the binaries need against the image's, `hypsicare --version`,
+`hypsicared --once`, an MCP initialize + tools/list round trip, `hypsicare-helper capabilities`, a headless GUI
+screenshot on software Vulkan (a failure is a gap only when the image has no software adapter), an in-place
+upgrade with user data under HYPSICARE_HOME, a removal that must leave nothing but that data, and finally the
+generic tarball: install.sh as root, hard links, modes, polkit paths, uninstall.sh.
+A distribution whose test did not run to its end is SKIPPED or FAIL, never PASS, and the command exits non-zero.
+Logs: target/evidence/install/<distro>.log, results: results.json and results.md (with the image ids).
+Ubuntu installs the debs built in the Debian container, CachyOS the packages built in the Arch container.
+The portable, install-tested packages land in target/dist/<version>/<distro>/ with SHA256SUMS.
+
+5. Screenshots and sample report
+--------------------------------
+    cargo run -p xtask -- shots [--all-themes]      # target/evidence/shots/<view>-<theme>.png, software Vulkan only
+    cargo run -p xtask -- sample-report             # docs/samples/report-export and report-directory (redacted)

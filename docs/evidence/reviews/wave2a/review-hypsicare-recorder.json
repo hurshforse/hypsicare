@@ -1,0 +1,91 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-recorder/src/recorder.rs",
+   "title": "Lock-order deadlock between StartRecording and SetConfig/start_session wedges the daemon; SIGTERM cannot stop it",
+   "detail": "Inner::handle's StartRecording arm takes `settings` (line ~689) and, while still holding it, calls `self.session.lock()` (line ~693). Inner::set_config (lines 608-609) and Inner::start_session (461 then 471, and again inside sweep at 392) take `session` first and `settings` second. Reproduced in-process: StopRecording holds `session` while joining producers (up to 5 s; `reconfigure` toggling record_events holds it about 3 s). A SetConfig queues on `session`, then a StartRecording takes `settings` and queues on `session`. When the stop releases, SetConfig gets `session` and blocks on `settings`, while StartRecording blocks on `session`. Result: `REVIEW status after 5.0s: NO ANSWER (deadlock)`. Consequences: every Status hangs because Status locks settings first. Hung handler threads fill the 16-connection cap, after which every client gets Busy, probe() reports Unresponsive, and spawn_detached cannot recover. On SIGTERM, cmd_run -> rec.stop -> stop_session_for_exit -> self.session.lock() blocks forever. The second signal is swallowed by the installed handler, and under the shipped unit systemd SIGKILLs the daemon after TimeoutStopSec=20, leaving an unterminated session. Repro test: <scratch> (review_deadlock_start_vs_setconfig; it uses a Custom inventory provider whose snapshot sleeps 1.5 s to widen the window).",
+   "suggested_fix": "Use one lock order everywhere. In the StartRecording arm, take `session` before `settings` (or validate the new config, then let start_session install it while holding `session`). Never hold `settings` while waiting for `session`. Add a concurrency test that runs Stop/SetConfig/Start in parallel."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-recorder/src/lock.rs",
+   "title": "InstanceLock::probe makes a starting daemon falsely conclude another instance is running (spawn_detached self-race)",
+   "detail": "probe() takes a shared flock (NonBlockingLockShared) on recorder.lock, and acquire() takes a non-blocking exclusive flock. If the two overlap, acquire gets EWOULDBLOCK and returns AlreadyRunning. probe_with_timeout always calls InstanceLock::probe when the socket does not answer, which is always the case during startup. spawn_detached polls probe_with_timeout every ~25 ms while its own child runs acquire(), and GUI is_daemon_running() polls do the same. When the overlap hits, the child prints 'already running' and exits with code 3. spawn_detached then sees the exit, probes NotRunning, and returns Err(Spawn(\"exited with ... right after starting\")) although no other daemon exists. Measured: 28 of 5000 acquire() calls were refused while only a probe loop was running (review_probe_vs_acquire_race in the scratchpad file above).",
+   "suggested_fix": "In acquire(), retry EWOULDBLOCK for a short bounded time (e.g. 10 x 20 ms) before reporting AlreadyRunning. Alternatively, make probe decide liveness without taking a conflicting lock, for example from the socket plus a pid check, or with an OFD F_OFD_GETLK query."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-recorder/src/spawn.rs",
+   "title": "Shipped systemd unit records every logout/shutdown as CleanStop and restart-loops on exit code 3",
+   "detail": "ExecStop=hypsicared stop sends Request::Shutdown, which sets EndReason::CleanStop before systemd ever sends SIGTERM. Under the unit, a real session end or system shutdown is therefore recorded as CleanStop, and the Signal/Shutdown distinction the recorder implements (system_is_stopping) never applies. Restart=on-failure with RestartSec=5 treats exit 3 ('another instance holds the lock', e.g. the GUI already started one with --detach) as a failure. The result is a restart attempt every 5 s that never trips the default start-rate limit (5 starts per 10 s). Exit 1 after a stop with shutdown problems also triggers a restart.",
+   "suggested_fix": "Drop ExecStop and let systemd's SIGTERM drive the stop (the daemon already handles it), or pass the reason. Add RestartPreventExitStatus=2 3 (usage error, already running)."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-recorder/src/events.rs",
+   "title": "KmsgFollower and follower restarts lose kernel and journal events silently",
+   "detail": "KmsgFollower::follow delivers only `s > prev` and never checks for `s == prev+1`. The query limit is 5000, and KmsgReader keeps the newest entries, so a burst of more than 5000 lines between polls (2 s), or ring overwrite while the follower waits on writer back-pressure, drops lines with no counted event. After 3 read failures it returns Unavailable, and the restart re-baselines from the current ring tail, losing everything in between. run_follower likewise restarts JournalReader::follow without the last cursor (FollowSummary.last_cursor is discarded), so a journalctl outage plus up to 60 s of backoff is skipped. The 'source unavailable' event is emitted only once per distinct message and is never emitted for a sequence jump. This contradicts the brief's 'summarise with a counted Event rather than dropping silently' for kmsg storms, which are exactly when kernel lines matter.",
+   "suggested_fix": "Track the expected next seq and emit a counted 'N kernel messages were not recorded (ring overwritten / burst over limit)' event or Gap when s > prev+1. Keep last_seq and the journal cursor across follow restarts."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/recorder.rs",
+   "title": "previous_session can name an old unterminated session even when the most recent session ended cleanly",
+   "detail": "detect_previous filters to Unterminated sessions and reports the newest of those, without comparing against newer clean sessions. Example: a SIGKILLed session from weeks ago, followed by N clean sessions. Every daemon start then reports that old session in Status.previous_session as the 'previous session' with 'This session has no end marker', and hypsicared status prints 'previous session ... has no end marker'. Retention keeps it (keep_latest_unterminated: true), so the warning repeats on every start. tests/sources.rs:470 covers only clean-then-unterminated, not unterminated-then-clean.",
+   "suggested_fix": "Report only if the newest session overall (excluding the one being created) is unterminated, or add a field saying how many clean sessions followed it."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/writer.rs",
+   "title": "recorder.* self-metrics keep being written after the runtime session cap is hit",
+   "detail": "Once cap_degraded is set, the main loop drops Batch and Metrics/TestProgress/Inventory records. publish_self_metrics, however, calls self.writer.append(Record::MetricTable/Metrics) directly, every 1-10 s, without checking cap_degraded. The cap event ('metrics ... are no longer recorded') and the closing Gap ('records of metrics ... were not recorded') are therefore inaccurate, and the session keeps growing past the runtime-lowered cap.",
+   "suggested_fix": "Skip the recorder.* Metrics append, or count it in capped_drops, while cap_degraded is set."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/recorder.rs",
+   "title": "Status reports unmeasured counters as 0 (ARCHITECTURE rule 2)",
+   "detail": "In Inner::status, session_bytes, checkpoints, records_dropped and records_buffered are `stats.as_ref().map_or(0, ...)`. They are 0 for the first ~250 ms of a session, before the writer's first publish. QueueStatus depth/capacity/lag are 0/0 while idle. These are plausible values for data that was not measured.",
+   "suggested_fix": "Make these Reading<u64> (not_sampled until the first publish) or Option, and only show the queue while a session exists."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/session.rs",
+   "title": "SetConfig reports fields as 'applied' when the writer never received them",
+   "detail": "In reconfigure, record_metrics and max_session_bytes do `let _ = self.emitter.send_within(WriterMsg::SetRecordMetrics/SetSessionCap, 2s)` and push the field into `applied` regardless of the result. On a full queue (2 s timeout) the writer keeps the old behaviour while settings and ConfigReport say it changed. checkpoint_interval_secs handles this correctly by reporting it as deferred.",
+   "suggested_fix": "Do as checkpoint_interval_secs does: on send failure, report the field in `deferred` (or roll it back)."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/recorder.rs",
+   "title": "A refused StartRecording can still overwrite the stored settings",
+   "detail": "The StartRecording arm checks `self.session.lock().is_some()`, then sets `*s = next`, then calls start_session, which re-checks under the session lock. If two StartRecording requests race (or Start races with an internal start), the loser has already written its RecorderConfig into settings before it gets AlreadyRecording. Status then shows settings that the running session does not use, and later sessions inherit them.",
+   "suggested_fix": "Install the new recorder config inside start_session, under the session lock, only on success. This also fixes the lock order of the blocker finding."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/examples/overhead.rs",
+   "title": "Reported overhead numbers exclude the default daemon's event, kmsg, service and inventory work",
+   "detail": "The overhead example runs RecorderOptions::hermetic() with record_events=false. The reported 1.9 % / 5.3 % CPU and 10.7 / 41 kB/s therefore leave out the journalctl poll every 2 s, the full /dev/kmsg ring parse every 2 s, the systemctl poll every 15 s, and the inventory fingerprint every 60 s. A default `hypsicared run` performs all of these. The report presents the numbers as the recorder's cost on this machine without that caveat.",
+   "suggested_fix": "Either state the scope explicitly in the report, or add an option that measures the default configuration (events, services, inventory) in a tempdir home."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-recorder/src/cli.rs",
+   "title": "Config file name deviates from ARCHITECTURE \u00a73",
+   "detail": "Settings are read from <config>/recorder.toml, but ARCHITECTURE \u00a73 names `config.toml` as the config file in ~/.config/hypsicare/. The binding contract and the code disagree, and nothing in docs records the change.",
+   "suggested_fix": "Use config.toml (perhaps a [recorder] table) or update ARCHITECTURE.md in the same change."
+  }
+ ],
+ "spec_gaps": [
+  "The '>= 20 iterations kill during heavy appends' test SIGKILLs a child that writes the store directly (appender_child), not the hypsicared daemon. The recorder's own writer thread, checkpoint cadence and daemon-restart recovery are never killed repeatedly.",
+  "The SIGKILL test allows the last sample to be up to 2500 ms before the kill with a 1 s checkpoint period. The spec says 'within the checkpoint period of the kill'.",
+  "`--once` was only exercised with --no-inventory, so the real inventory path of the packaging smoke test never ran on this machine.",
+  "Monotonic stall (overload) gaps are covered only by clock.rs unit tests. No integration test makes the daemon emit a stall Gap. The pump's per-collector 'overload' Gap also uses Timestamp::now() instead of the injected clock.",
+  "SetConfig cannot change max_total_bytes, min_free_bytes or a raised session cap for the running session. These are deferred to the next session (disclosed, and blocked by the store API).",
+  "No test exercises concurrent control requests (Start/Stop/SetConfig in parallel), which is how the blocker deadlock went unnoticed.",
+  "Segment rotation is not exercised through the daemon (RecorderConfig cannot set the segment size), and the cap-hit retention sweep has no fast test (disclosed)."
+ ],
+ "overall": "Claims check out: `cargo test -p hypsicare-recorder` gave the same results as reported (45 lib, 7 daemon, 5 ipc_hardening, 11 process, 11 sources passed; soak ignored). The IPC framing, the peer-uid check, the 0600 socket in a 0700 dir, the forged-record refusal and the wording about the unterminated session (it does not claim a crash) all look sound. Two probes found real bugs: (1) a reproducible lock-order deadlock between StartRecording and SetConfig/start_session. It hangs Status, then the whole control socket, and makes SIGTERM shutdown hang until systemd SIGKILLs the daemon, leaving an unterminated session. This is a blocker. (2) InstanceLock::probe races with acquire, so spawn_detached can make its own child exit with 'already running' (28 of 5000 tries under a probe loop). The shipped systemd unit also defeats the Shutdown/Signal end reasons and restart-loops on exit code 3. kmsg and journal follower restarts lose events without saying so. Smaller issues: self-metrics bypass the runtime cap, zeros for unmeasured counters, 'applied' reported on failed sends, a stale previous_session, and the overhead scope. Reproduction tests are saved at <scratch> No repository files were left modified, and the temporary test file and the tempdirs it leaked were removed."
+}

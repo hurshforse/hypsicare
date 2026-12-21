@@ -1,0 +1,119 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-sysmgmt/src/events/journal.rs",
+   "title": "An unprivileged user can forge kernel and systemd events, which become Verified findings",
+   "detail": "journal.rs:236 sets `process` from SYSLOG_IDENTIFIER, a field any user controls with `logger -t`. `ClassifyInput::of` (classify.rs:199-201) then treats `process == \"kernel\"` as a kernel event, and `process == \"systemd\"` as systemd scope. `_TRANSPORT`, `_PID` and `_UID` are ignored for scoping. I reproduced this with a temporary test: a journal entry with `_TRANSPORT=syslog, SYSLOG_IDENTIFIER=kernel, _UID=1000, _COMM=logger` and MESSAGE 'BUG: soft lockup - CPU#1 stuck for 22s! [x:1]' was tagged [Lockup]. `analyze_stability` turned it into `stability.lockup.*` with Confidence::Verified and Severity::Critical. The same path forges UnitFailed with `-t systemd`, and Scope::Any rules such as modprobe or firmware failures need no spoofing at all. The assignment requires hostile log content to stay inert. The corpus scope test (tests/classifier_corpus.rs:66-84) only tries the identifier \"evil-app\" and allows up to a third of lines to leak, so it cannot catch this.",
+   "suggested_fix": "For journal events, decide kernel scope only from `_TRANSPORT=kernel`. Decide systemd scope from `_PID=1`, or from `_UID=0` together with `_COMM=systemd` for user managers, and carry it in a separate trusted field rather than in `process`. Add corpus tests that spoof the identifiers \"kernel\" and \"systemd\"."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/stability/probe.rs",
+   "title": "With default settings the fsync phase measures tmpfs and reports scores as if it had measured a disk",
+   "detail": "When `scratch_dir` is `None`, probe.rs:200-203 uses `tempfile::Builder::tempdir()`, which is the system temp dir. On this machine `stat -f -c %T /tmp` prints `tmpfs`, as on default Fedora and Arch installs. fsync on tmpfs does nothing, so the default probe reports tiny `fsync_p50/p99/max` values with `CompletedNoErrors` and never touches storage. That is a plausible number standing in for unmeasured data, which ARCHITECTURE \u00a71 rule 2 forbids. No filesystem-type check exists and no note is added. The unit test also runs inside a tempdir, so it cannot notice.",
+   "suggested_fix": "Default to a directory on persistent storage, for example under `hypsicare_core::paths` state or data. Check the filesystem type with statfs and skip the phase with a note, or report it as Unavailable, for tmpfs, ramfs and overlay-on-tmpfs. Record the filesystem type in the notes."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/events/journal.rs",
+   "title": "Follow mode loses events without any sign when a poll returns more than `query.limit` entries",
+   "detail": "`follow` reuses the caller's `limit` (`q = query.clone()`). When an after-cursor poll returns more entries than that, `parse_journal_output` (journal.rs:191-196) drops the oldest ones, and `next_cursor` moves past them. `follow` ignores `batch.truncated`, so those entries are never delivered and `FollowSummary` has no loss counter. Repro: `limit=2` with `after_cursor=s=a;i=0`, scripted journalctl returns m1..m5. Result: `got [\"m4\",\"m5\"]`, `FollowSummary{delivered:2, ..}`, and m1-m3 are gone. With the default limit of 10000, a burst of kernel errors (a storage error storm) is exactly the case that loses data. The recorder relies on this path.",
+   "suggested_fix": "In follow mode, do not truncate client-side. Either remove the limit, or page with `--lines`/`--after-cursor` until the batch is drained. If anything is dropped, count it in `FollowSummary` and tell the sink."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/stability/analysis.rs",
+   "title": "Pstore and file-log events are dropped from the stability analysis as soon as any event has a boot id",
+   "detail": "analysis.rs:437-438 and 460-461 skip every event with `boot_id == None` when `any_boot_id` is true, and no note is added. Pstore events always lack a boot id (pstore.rs), and so do file-log events. Repro: a PstoreReader fixture with 'Panic#1 Part1' and '[160.5] Kernel panic - not syncing: Fatal exception' gives 2 events. After one journal event is added, `analyze_stability` returns `findings []` and the only note is 'only one boot is present...'. The previous-boot panic dump, the most direct crash evidence available, disappears from the report without a trace.",
+   "suggested_fix": "Analyse boot-id-less events as their own group, or attach pstore records to the previous boot, and always add a note with the number of events excluded from the cross-boot comparison."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/stability/analysis.rs",
+   "title": "Crashes are attributed to the wrong process, so the report says the kernel crashed repeatedly",
+   "detail": "analysis.rs:467 uses `e.process` as the crash subject. For kernel-transport journal entries `process` is always \"kernel\" (journal.rs:262), and the same holds for kmsg and file logs. Repro: three real-format kernel lines 'gnome-shell[2345]: segfault at 0 ip ... error 4 in libmutter.so[...]' produce `stability.crash.kernel.*` with the title 'Repeated crashes of kernel (3x)' at Severity::Error. Segfaults from unrelated programs are merged into one subject. systemd-coredump lines are grouped under 'systemd-coredump' instead of the crashing binary. The unit test `repeated_crashes_are_split_by_process` passes only because it sets `e.process` by hand.",
+   "suggested_fix": "Take the subject from the message: `(\\S+)\\[\\d+\\]: segfault`, `traps: (\\S+)\\[`, or `Process \\d+ \\((\\S+)\\) of user`. Use a capture group in the pattern table, and test it with events built by `event_from_journal_json`."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/stability/analysis.rs",
+   "title": "Finding counts are log lines, not incidents, so titles show inflated numbers",
+   "detail": "Every classified line counts as one event (analysis.rs:458-475, title at 337-362). One real OOM kill logs 'invoked oom-killer', 'oom-kill:constraint=', 'Out of memory: Killed process' and 'oom_reaper: reaped process', and the report says '4 out-of-memory kill(s)'. One WARN splat ('[ cut here ]' plus 'WARNING: CPU: 3 PID: 1 at ...') becomes '2 kernel warning(s)'. One unit failure logged by PID 1 ('Main process exited, code=exited, status=1/FAILURE', 'Failed with result', 'Failed to start foo.service - Foo Daemon.') becomes 'Unit foo.service failed (3x)'. I reproduced all three. The rates fed into novelty are inflated in the same way. Storage error bursts from ata and scsi are multiplied too.",
+   "suggested_fix": "Count only one primary line per incident: the 'Killed process' line for OOM, 'WARNING: CPU' but not 'cut here', 'Failed with result' for units. Alternatively, collapse same-class lines within a short window or with the same pid. Keep the remaining lines as evidence only."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/stability/analysis.rs",
+   "title": "Confidence is inverted: real PID-1 events get Suspected while forged user-space lines get Verified",
+   "detail": "analysis.rs:516-540 gives Confidence::Verified only when every event's source is Kernel or Journal. journal.rs:250-257 assigns EventSource::Service to PID-1 and systemd messages. As a result, genuine unit-failure findings are Suspected (probe P4 showed `stability.unit-failed.foo.service.* Suspected`). Arbitrary user-space journal lines, including the spoofed ones above, get Verified.",
+   "suggested_fix": "Include EventSource::Service. Better, base confidence on trusted provenance (`_TRANSPORT=kernel`, `_PID=1`) instead of the source enum."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/events/classify.rs",
+   "title": "Storage regexes miss the block-layer and NVMe/SCSI error lines current kernels print",
+   "detail": "storage-io-error (classify.rs:433-439) needs the `blk_update_request:` prefix for every kind except `I/O`. Current kernels (blk_print_req_error) print '<kind> error, dev X, sector N op ...' with no prefix. The probe confirmed that these all classify to [] (no class): 'critical medium error, dev sda, sector 123456 op 0x0:(READ) ...', 'timeout error, dev sdc, sector 2048 ...', 'print_req_error: critical medium error, dev sdb, sector 1234', 'nvme0n1: Read(0x2) @ LBA 1234, 8 blocks, Unrecovered Read Error (sct 0x2 / sc 0x81) DNR', and 'sd 2:0:0:0: [sda] tag#5 Sense Key : Medium Error [current]'. Medium errors and NVMe unrecovered reads are the main signs of a failing disk. '[drm:amdgpu_dm_atomic_commit_tail [amdgpu]] *ERROR* Waiting for fences timed out!' is also missed, because `\\[drm:\\S*\\]` cannot cross the space in ' [amdgpu]]'.",
+   "suggested_fix": "Match `\\b(I/O|critical medium|critical target|critical nexus|critical space allocation|timeout|recoverable transport|protection) error, dev \\S+, sector \\d+` with the prefix optional. Add NVMe `nvme_log_error` lines ('... Error (sct 0x.. / sc 0x..)') and SCSI 'Sense Key : (Medium|Hardware) Error'. Add each to positive.tsv."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-sysmgmt/src/devices/analysis.rs",
+   "title": "A module-load finding wrongly says the module 'is not loaded now', at Error/Verified",
+   "detail": "analysis.rs:370-371 computes `loaded_now` as `snap.module(&module).is_some_and(|m| ... || true) && snap.module(&module).is_some()`. The `|| true` makes the closure always true, so the test reduces to whether the module appears in `snap.modules`. That list holds only modules behind a bound driver or with taint letters, not every loaded module. Repro: a fixture with /sys/module/vboxdrv/initstate='live' and no bound device, plus the event \"modprobe: ERROR: could not insert 'vboxdrv': Exec format error\", gives `dev-modload:vboxdrv Error Verified ... The module is not loaded now.` That claim is false. The downgrade test passes only because its module is a bound driver.",
+   "suggested_fix": "Check `/sys/module/<name>` directly (the scanner's `module_exists`), or keep the set of all loaded module names in DeviceSnapshot. Remove the `|| true`."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/events/classify.rs",
+   "title": "Each soft lockup also produces a separate 'watchdog event' finding",
+   "detail": "wd-clocksource (classify.rs:813) contains `\\bwatchdog: BUG: `. The kernel prefixes every soft lockup line with 'watchdog: BUG: soft lockup - CPU#3 stuck ...', so one lockup yields both Lockup and Watchdog, and two stability findings ('1 lockup/stall event(s)' plus '1 watchdog event(s)'). The positive corpus test only checks `got.contains(&want)`, so it never notices extra classes.",
+   "suggested_fix": "Remove `watchdog: BUG: ` from wd-clocksource, or add `unless: soft lockup|hard LOCKUP`. Make the corpus test assert the exact class set."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/events/filelog.rs",
+   "title": "Traditional syslog timestamps are read as UTC, so they are off by the local offset",
+   "detail": "`FileLogReader::new` uses `LogTimeConfig::now()` with `utc_offset_secs: 0` and never detects the local offset. Traditional syslog stamps are local time: rsyslog's default on RHEL-family systems, and on non-systemd systems (Void, Alpine, Devuan) where file logs are the main source. Every event there is shifted by the timezone offset. That breaks time-range queries, merging with journal events, and the 10-minute NearIncident window.",
+   "suggested_fix": "Detect the local UTC offset for the stamp's date (from `/etc/localtime` via `time`'s local-offset support, or a configured value). State the assumption in the batch notes."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/devices/updates.rs",
+   "title": "apt reports a downgrade as an available update",
+   "detail": "apt_update (updates.rs:265-271) reports `Available{version: candidate}` whenever Installed != Candidate. It never checks which is newer. Repro: Installed 560.35.03-1 with Candidate 560.28.03-0ubuntu1 gives `Value(Available { version: \"560.28.03-0ubuntu1\" })`. The finding would then propose `apt-get install --only-upgrade` to 'update' to an older version. The assignment says an uncertain result must be Unavailable, never a guess.",
+   "suggested_fix": "Compare versions with `dpkg --compare-versions <cand> gt <inst>` (argv only), or return Unavailable when the order is unknown."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/events/filelog.rs",
+   "title": "A cancelled file-log or pstore read returns a Value that looks complete",
+   "detail": "FileLogReader::read_file breaks out of the line loop on cancel (filelog.rs:343-345), and the next file starts anyway. PstoreReader (pstore.rs:81-83) also breaks out. Both then return `Reading::Value` with `truncated == false` and no note. Repro: a pre-cancelled token gives `Value((0 events, false, []))`, which callers cannot tell apart from 'the log is empty'. KmsgReader and JournalReader do report cancellation.",
+   "suggested_fix": "Return Unavailable('cancelled'), or set `truncated = true` and add a note, whenever cancellation cut the read short."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/events/journal.rs",
+   "title": "`kernel_only` silently restricts the query to the current boot, and range bounds are widened",
+   "detail": "`journal_args` maps kernel_only to `--dmesg`. `man journalctl` (systemd 259) says it 'implies --boot=0 unless explicitly specified otherwise', so a query with `BootSelector::Any` and kernel_only returns only the current boot. That defeats cross-boot comparison. The query should instead add the `_TRANSPORT=kernel` match. Separately, `--since=@floor(start/1000)` and `--until=@ceil(end/1000)` widen the window by up to 1 s on each side, and `run_once` never applies `query.accepts`, so events outside the requested TimeRange are returned.",
+   "suggested_fix": "Use the match `_TRANSPORT=kernel` instead of `--dmesg`, and filter batches with `query.accepts`."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-sysmgmt/src/stability/analysis.rs",
+   "title": "Novelty claimed without history, and a misleading comment about a conflict check",
+   "detail": "For a unit that is failed now but has no failure event in the data, analysis.rs:561-563 sets Novelty::New. Without history, Unknown is the honest value. Separately, devices/analysis.rs:507-511 says bound devices 'are covered by the loaded-module check below', but no such check exists: conflicts are only looked for on unbound devices. Finally, kmsg records are all labelled source Kernel and process 'kernel', even when their facility is a user-space one (for example systemd's early-boot messages to /dev/kmsg); `KmsgRecord::facility` is parsed but never used.",
+   "suggested_fix": "Use Novelty::Unknown when no event exists. Correct the comment, or add the check. Use the facility to set source and process for kmsg records."
+  }
+ ],
+ "spec_gaps": [
+  "Proptests on parsers: only systemd-analyze time, blame and timespan (boot.rs) and one analysis proptest exist. There are none for the journal JSON, /dev/kmsg, file-log line, pstore, systemctl JSON/show, modinfo, glob/modalias or PSI parsers, which the assignment requires.",
+  "Fault injection: ResponsivenessProbe never reads `spec.params`, so a supplied `inject_fault` is neither rejected nor marked 'FAULT INJECTION ACTIVE', which the core DiagnosticTest contract requires (the report admits it is ignored).",
+  "Suspected conflicts are detected only for unbound devices. A bound device whose alias is also claimed by a loaded, blacklisted module (for example one loaded from the initramfs) is never checked, despite the comment saying it is.",
+  "The OS-responsiveness fsync score does not measure storage by default, because the temp dir is tmpfs on this machine. The 'short fsync latency' item is therefore not really delivered.",
+  "Classifier coverage for 'storage timeout / I/O error' is incomplete on current kernels: medium, timeout and target error lines without the blk_update_request prefix, NVMe unrecovered read errors, and SCSI medium-error sense lines are all missed.",
+  "Repeated-crash detection groups by the logging process ('kernel', 'systemd-coredump') rather than the crashing program, so 'repeated crashes' per process does not work with real journal data.",
+  "Boot-time breakdown comes only from systemd-analyze text, with no D-Bus path and no critical-chain parsing (the report says so)."
+ ],
+ "overall": "I reviewed every file in crates/hypsicare-sysmgmt (src, tests, corpus, example); the crate has no shaders. The implementer's verification claims hold: 139 unit tests and 4 corpus tests pass, and clippy -D warnings and fmt --check are clean. Argv handling is careful: names are validated, there is no shell, and `--` separators are used. Services, kmsg and package ownership are reasonably defensive.\n\nThe diagnostic results themselves are not trustworthy yet. I confirmed each of these with temporary probe tests, since removed; the working tree is unchanged.\n- Any unprivileged user can forge kernel and systemd events with `logger -t`, and they become Verified or Critical findings.\n- One OOM is counted as 4 kills, one WARN as 2, one unit failure as 3.\n- Real segfaults come out as 'Repeated crashes of kernel'.\n- PID-1 unit failures are rated Suspected while ordinary user-space lines are rated Verified.\n- Previous-boot panics from pstore are silently dropped once any event has a boot id.\n- Journal follow mode loses bursts larger than the limit without telling anyone.\n- Modern block-layer medium and timeout errors and NVMe unrecovered reads are not classified.\n- A module that is loaded is reported as 'not loaded now' at Error/Verified (dead `|| true`).\n- The default fsync measurement runs on tmpfs on this machine and reports meaningless numbers as CompletedNoErrors.\n\nSeveral tests cannot catch these by construction. The corpus test only checks `contains`, the scope test only tries 'evil-app', the crash test sets `process` by hand, and the probe test also runs in a tempdir.\n\nRecommend fixing the blocker and the major items before any GUI or recorder depends on the stability or devices output."
+}

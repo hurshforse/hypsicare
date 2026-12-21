@@ -1,0 +1,353 @@
+# Install verification
+
+Generated 2026-12-21T08:48:56.971547161Z. Upgrade path 0.1.0 to 0.1.1. Sources: commit `b668aca7c2773d363288f89e46063f43d4024ac3` (packaging layer clean).
+
+| distro | image (digest) | packages built in | build | install | launch | upgrade | removal | overall |
+|---|---|---|---|---|---|---|---|---|
+| fedora | registry.fedoraproject.org/fedora:latest (60bbdfee13df) | fedora container | PASS | PASS | PASS | PASS | PASS | **PASS** |
+| debian | docker.io/library/debian:stable (5712f4963acc) | debian container | PASS | PASS | PASS | PASS | PASS | **PASS** |
+| ubuntu | docker.io/library/ubuntu:latest (5460c829cde1) | debian container (reused) | reused | PASS | PASS | PASS | PASS | **PASS** |
+| arch | docker.io/archlinux/archlinux:latest (bb27bd49b4aa) | arch container | PASS | PASS | PASS | PASS | PASS | **PASS** |
+| cachyos | docker.io/cachyos/cachyos:latest (4d666fb1e755) | arch container (reused) | reused | PASS | PASS | PASS | PASS | **PASS** |
+
+## Failures and gaps
+
+None.
+
+## Every check
+
+### fedora
+
+- PASS build: packages built in the fedora container in 5.1 min
+- INFO build-toolchain: rustc 1.98.1 (48a229cea 2026-09-01), Fedora Linux 45 (Container Image), glibc ldd (GNU libc) 2.44
+- INFO glibc-floor: binaries need glibc 2.44 or newer
+- INFO tarball-assembled: hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)
+- INFO environment: Fedora Linux 45 (Container Image), kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44
+- PASS clean-image: no hypsicare file before the install
+- PASS install: hypsicare-0.1.0-1.fc45.x86_64.rpm installed with the native package manager
+- INFO file-count: 24 paths in the package database
+- PASS binaries-modes: 4 binaries and 5 helper names are 0755 root:root
+- PASS helper-not-setuid: no setuid/setgid/sticky bit anywhere in the package
+- PASS not-writable-by-others: no group/world-writable file
+- INFO helper-links: hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)
+- PASS file:org.hypsicare.helper.policy: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.desktop: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.metainfo.xml: 644 root:root
+- PASS file:hypsicared.service: 644 root:root
+- PASS icons: hicolor 16..512 installed
+- PASS licence-doc: licence text in /usr/share/doc/hypsicare
+- PASS man-page: /usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+- PASS notices-doc: THIRD-PARTY-NOTICES.md installed
+- PASS polkit-paths: every exec.path in the policy exists (3 actions)
+- PASS unit-exec: ExecStart /usr/bin/hypsicared exists
+- PASS unit-not-enabled: no enablement link shipped
+- PASS ldd: all linked libraries resolve
+- PASS test-tools: installed desktop-file-validate, appstream, software Vulkan
+- PASS glibc-vs-image: binaries need glibc 2.44 or newer; this image has 2.44
+- PASS no-file-capabilities: no file capability on any installed binary
+- PASS gui-version: hypsicare 0.1.0
+- PASS daemon-version: hypsicared 0.1.0
+- PASS mcp-version: hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS helper-version: {"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+- PASS desktop-file-validate: valid
+- PASS appstream-validate: ✔ Validation was successful: pedantic: 1
+- PASS daemon-once: exit 0, 314 metrics declared, 280 with a value, session ended cleanly
+- PASS daemon-unavailable-states: 34 metrics reported as unavailable instead of a value
+- PASS mcp-roundtrip: initialize + tools/list over stdio, 13 tools with annotations
+- PASS helper-capabilities: exit 0, ok:true
+- INFO helper-class-name: {"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+- PASS helper-class-enforced: dmi-read name refuses smart-read (exit 9)
+- PASS gui-screenshot: overview rendered headless, 260930 bytes
+- PASS upgrade-precreate: session written under the old version
+- PASS upgrade-install: hypsicare-0.1.1-1.fc45.x86_64.rpm installed over 0.1.0
+- PASS upgrade-gui-version: hypsicare 0.1.1
+- PASS upgrade-daemon-version: hypsicared 0.1.1
+- PASS upgrade-mcp-version: hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS upgrade-db-version: package database says 0.1.1
+- PASS upgrade-user-data: 5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+- PASS upgrade-data-readable: new version writes a session next to the old data (exit 0)
+- PASS upgrade-data-preserved: all pre-existing files still present and unchanged after the new version ran
+- PASS upgrade-no-stale-files: files dropped by the new version are gone
+- PASS upgrade-not-setuid: still no setuid bit
+- PASS remove: package removed
+- PASS remove-db: package no longer registered
+- PASS remove-files: no file of the package remains
+- PASS remove-leftovers: no path named hypsicare remains outside user data
+- PASS remove-user-data: user data under HYPSICARE_HOME survived the removal
+- PASS tarball-install: hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+- PASS tarball-gui-version: hypsicare 0.1.0
+- PASS tarball-helper-links: the helper and its 3 action names are one inode (4 links)
+- PASS tarball-modes: 0755 root:root, no special bits
+- PASS tarball-polkit-paths: every exec.path in the policy exists
+- PASS tarball-manifest: every MANIFEST entry is installed
+- PASS tarball-uninstall: uninstall.sh removed every file and directory it installed
+- INFO end: complete
+
+### debian
+
+- PASS build: packages built in the debian container in 4.4 min
+- INFO build-toolchain: rustc 1.98.1 (48a229cea 2026-09-01), Debian GNU/Linux 13 (trixie), glibc ldd (Debian GLIBC 2.41-12+deb13u6) 2.41
+- INFO glibc-floor: binaries need glibc 2.39 or newer
+- INFO tarball-assembled: hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)
+- PASS deb-libc6-depends-0.1.0: binaries need glibc 2.39; the deb declares libc6 (>= 2.39)
+- INFO deb-assembled: hypsicare_0.1.0-1_amd64.deb (cargo-deb on the host around binaries built in the container)
+- PASS deb-libc6-depends-0.1.1: binaries need glibc 2.39; the deb declares libc6 (>= 2.39)
+- INFO deb-assembled: hypsicare_0.1.1-1_amd64.deb (cargo-deb on the host around binaries built in the container)
+- INFO environment: Debian GNU/Linux 13 (trixie), kernel 7.3.8-201.nobara.fc44.x86_64, ldd (Debian GLIBC 2.41-12+deb13u6) 2.41
+- PASS clean-image: no hypsicare file before the install
+- PASS install: hypsicare_0.1.0-1_amd64.deb installed with the native package manager
+- INFO file-count: 56 paths in the package database
+- PASS binaries-modes: 4 binaries and 5 helper names are 0755 root:root
+- PASS helper-not-setuid: no setuid/setgid/sticky bit anywhere in the package
+- PASS not-writable-by-others: no group/world-writable file
+- INFO helper-links: hypsicare-helper has 1 link(s) (hard links on rpm/arch, copies on deb)
+- PASS file:org.hypsicare.helper.policy: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.desktop: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.metainfo.xml: 644 root:root
+- PASS file:hypsicared.service: 644 root:root
+- PASS icons: hicolor 16..512 installed
+- PASS licence-doc: licence text in /usr/share/doc/hypsicare
+- PASS man-page: /usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+- PASS notices-doc: THIRD-PARTY-NOTICES.md installed
+- PASS polkit-paths: every exec.path in the policy exists (3 actions)
+- PASS unit-exec: ExecStart /usr/bin/hypsicared exists
+- PASS unit-not-enabled: no enablement link shipped
+- PASS ldd: all linked libraries resolve
+- PASS test-tools: installed desktop-file-validate, appstream, software Vulkan
+- PASS glibc-vs-image: binaries need glibc 2.39 or newer; this image has 2.41
+- PASS no-file-capabilities: no file capability on any installed binary
+- PASS gui-version: hypsicare 0.1.0
+- PASS daemon-version: hypsicared 0.1.0
+- PASS mcp-version: hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS helper-version: {"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+- PASS desktop-file-validate: valid
+- PASS appstream-validate: ? Validation was successful: pedantic: 1
+- PASS daemon-once: exit 0, 314 metrics declared, 280 with a value, session ended cleanly
+- PASS daemon-unavailable-states: 34 metrics reported as unavailable instead of a value
+- PASS mcp-roundtrip: initialize + tools/list over stdio, 13 tools with annotations
+- PASS helper-capabilities: exit 0, ok:true
+- INFO helper-class-name: {"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+- PASS helper-class-enforced: dmi-read name refuses smart-read (exit 9)
+- PASS gui-screenshot: overview rendered headless, 261145 bytes
+- PASS upgrade-precreate: session written under the old version
+- PASS upgrade-install: hypsicare_0.1.1-1_amd64.deb installed over 0.1.0
+- PASS upgrade-gui-version: hypsicare 0.1.1
+- PASS upgrade-daemon-version: hypsicared 0.1.1
+- PASS upgrade-mcp-version: hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS upgrade-db-version: package database says 0.1.1-1
+- PASS upgrade-user-data: 5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+- PASS upgrade-data-readable: new version writes a session next to the old data (exit 0)
+- PASS upgrade-data-preserved: all pre-existing files still present and unchanged after the new version ran
+- PASS upgrade-no-stale-files: files dropped by the new version are gone
+- PASS upgrade-not-setuid: still no setuid bit
+- PASS remove: package removed
+- PASS remove-db: package no longer registered
+- PASS remove-files: no file of the package remains
+- PASS remove-leftovers: no path named hypsicare remains outside user data
+- PASS remove-user-data: user data under HYPSICARE_HOME survived the removal
+- PASS tarball-install: hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+- PASS tarball-gui-version: hypsicare 0.1.0
+- PASS tarball-helper-links: the helper and its 3 action names are one inode (4 links)
+- PASS tarball-modes: 0755 root:root, no special bits
+- PASS tarball-polkit-paths: every exec.path in the policy exists
+- PASS tarball-manifest: every MANIFEST entry is installed
+- PASS tarball-uninstall: uninstall.sh removed every file and directory it installed
+- INFO end: complete
+
+### ubuntu
+
+- INFO debian-build: reusing the packages built in the debian container
+- INFO packages-from: installs the packages built in the debian container (same format, glibc not newer than this image's)
+- INFO environment: Ubuntu 26.04.1 LTS, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (Ubuntu GLIBC 2.43-2ubuntu2.7) 2.43
+- PASS clean-image: no hypsicare file before the install
+- PASS install: hypsicare_0.1.0-1_amd64.deb installed with the native package manager
+- INFO file-count: 56 paths in the package database
+- PASS binaries-modes: 4 binaries and 5 helper names are 0755 root:root
+- PASS helper-not-setuid: no setuid/setgid/sticky bit anywhere in the package
+- PASS not-writable-by-others: no group/world-writable file
+- INFO helper-links: hypsicare-helper has 1 link(s) (hard links on rpm/arch, copies on deb)
+- PASS file:org.hypsicare.helper.policy: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.desktop: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.metainfo.xml: 644 root:root
+- PASS file:hypsicared.service: 644 root:root
+- PASS icons: hicolor 16..512 installed
+- PASS licence-doc: licence text in /usr/share/doc/hypsicare
+- PASS man-page: /usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+- PASS notices-doc: THIRD-PARTY-NOTICES.md installed
+- PASS polkit-paths: every exec.path in the policy exists (3 actions)
+- PASS unit-exec: ExecStart /usr/bin/hypsicared exists
+- PASS unit-not-enabled: no enablement link shipped
+- PASS ldd: all linked libraries resolve
+- PASS test-tools: installed desktop-file-validate, appstream, software Vulkan
+- PASS glibc-vs-image: binaries need glibc 2.39 or newer; this image has 2.43
+- PASS no-file-capabilities: no file capability on any installed binary
+- PASS gui-version: hypsicare 0.1.0
+- PASS daemon-version: hypsicared 0.1.0
+- PASS mcp-version: hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS helper-version: {"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+- PASS desktop-file-validate: valid
+- PASS appstream-validate: ✔ Validation was successful: pedantic: 1
+- PASS daemon-once: exit 0, 314 metrics declared, 284 with a value, session ended cleanly
+- PASS daemon-unavailable-states: 30 metrics reported as unavailable instead of a value
+- PASS mcp-roundtrip: initialize + tools/list over stdio, 13 tools with annotations
+- PASS helper-capabilities: exit 0, ok:true
+- INFO helper-class-name: {"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+- PASS helper-class-enforced: dmi-read name refuses smart-read (exit 9)
+- PASS gui-screenshot: overview rendered headless, 261016 bytes
+- PASS upgrade-precreate: session written under the old version
+- PASS upgrade-install: hypsicare_0.1.1-1_amd64.deb installed over 0.1.0
+- PASS upgrade-gui-version: hypsicare 0.1.1
+- PASS upgrade-daemon-version: hypsicared 0.1.1
+- PASS upgrade-mcp-version: hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS upgrade-db-version: package database says 0.1.1-1
+- PASS upgrade-user-data: 5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+- PASS upgrade-data-readable: new version writes a session next to the old data (exit 0)
+- PASS upgrade-data-preserved: all pre-existing files still present and unchanged after the new version ran
+- PASS upgrade-no-stale-files: files dropped by the new version are gone
+- PASS upgrade-not-setuid: still no setuid bit
+- PASS remove: package removed
+- PASS remove-db: package no longer registered
+- PASS remove-files: no file of the package remains
+- PASS remove-leftovers: no path named hypsicare remains outside user data
+- PASS remove-user-data: user data under HYPSICARE_HOME survived the removal
+- PASS tarball-install: hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+- PASS tarball-gui-version: hypsicare 0.1.0
+- PASS tarball-helper-links: the helper and its 3 action names are one inode (4 links)
+- PASS tarball-modes: 0755 root:root, no special bits
+- PASS tarball-polkit-paths: every exec.path in the policy exists
+- PASS tarball-manifest: every MANIFEST entry is installed
+- PASS tarball-uninstall: uninstall.sh removed every file and directory it installed
+- INFO end: complete
+
+### arch
+
+- PASS build: packages built in the arch container in 4.6 min
+- INFO build-toolchain: rustc 1.98.1 (48a229cea 2026-09-01), Arch Linux, glibc ldd (GNU libc) 2.44
+- INFO glibc-floor: binaries need glibc 2.44 or newer
+- INFO tarball-assembled: hypsicare-0.1.0-x86_64-linux.tar.zst (install.sh and uninstall.sh around the binaries built in the container)
+- INFO environment: Arch Linux, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44
+- PASS clean-image: no hypsicare file before the install
+- PASS install: hypsicare-0.1.0-1-x86_64.pkg.tar.zst installed with the native package manager
+- INFO file-count: 22 paths in the package database
+- PASS binaries-modes: 4 binaries and 5 helper names are 0755 root:root
+- PASS helper-not-setuid: no setuid/setgid/sticky bit anywhere in the package
+- PASS not-writable-by-others: no group/world-writable file
+- INFO helper-links: hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)
+- PASS file:org.hypsicare.helper.policy: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.desktop: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.metainfo.xml: 644 root:root
+- PASS file:hypsicared.service: 644 root:root
+- PASS icons: hicolor 16..512 installed
+- PASS licence-doc: licence text in /usr/share/doc/hypsicare
+- PASS man-page: /usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+- PASS notices-doc: THIRD-PARTY-NOTICES.md installed
+- PASS polkit-paths: every exec.path in the policy exists (3 actions)
+- PASS unit-exec: ExecStart /usr/bin/hypsicared exists
+- PASS unit-not-enabled: no enablement link shipped
+- PASS ldd: all linked libraries resolve
+- PASS test-tools: installed desktop-file-validate, appstream, software Vulkan
+- PASS glibc-vs-image: binaries need glibc 2.44 or newer; this image has 2.44
+- PASS no-file-capabilities: no file capability on any installed binary
+- PASS gui-version: hypsicare 0.1.0
+- PASS daemon-version: hypsicared 0.1.0
+- PASS mcp-version: hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS helper-version: {"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+- PASS desktop-file-validate: valid
+- PASS appstream-validate: ✔ Validation was successful: pedantic: 1
+- PASS daemon-once: exit 0, 314 metrics declared, 284 with a value, session ended cleanly
+- PASS daemon-unavailable-states: 30 metrics reported as unavailable instead of a value
+- PASS mcp-roundtrip: initialize + tools/list over stdio, 13 tools with annotations
+- PASS helper-capabilities: exit 0, ok:true
+- INFO helper-class-name: {"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+- PASS helper-class-enforced: dmi-read name refuses smart-read (exit 9)
+- PASS gui-screenshot: overview rendered headless, 260801 bytes
+- PASS upgrade-precreate: session written under the old version
+- PASS upgrade-install: hypsicare-0.1.1-1-x86_64.pkg.tar.zst installed over 0.1.0
+- PASS upgrade-gui-version: hypsicare 0.1.1
+- PASS upgrade-daemon-version: hypsicared 0.1.1
+- PASS upgrade-mcp-version: hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS upgrade-db-version: package database says 0.1.1
+- PASS upgrade-user-data: 5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+- PASS upgrade-data-readable: new version writes a session next to the old data (exit 0)
+- PASS upgrade-data-preserved: all pre-existing files still present and unchanged after the new version ran
+- PASS upgrade-no-stale-files: files dropped by the new version are gone
+- PASS upgrade-not-setuid: still no setuid bit
+- PASS remove: package removed
+- PASS remove-db: package no longer registered
+- PASS remove-files: no file of the package remains
+- PASS remove-leftovers: no path named hypsicare remains outside user data
+- PASS remove-user-data: user data under HYPSICARE_HOME survived the removal
+- PASS tarball-install: hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+- PASS tarball-gui-version: hypsicare 0.1.0
+- PASS tarball-helper-links: the helper and its 3 action names are one inode (4 links)
+- PASS tarball-modes: 0755 root:root, no special bits
+- PASS tarball-polkit-paths: every exec.path in the policy exists
+- PASS tarball-manifest: every MANIFEST entry is installed
+- PASS tarball-uninstall: uninstall.sh removed every file and directory it installed
+- INFO end: complete
+
+### cachyos
+
+- INFO arch-build: reusing the packages built in the arch container
+- INFO packages-from: installs the packages built in the arch container (same format, glibc not newer than this image's)
+- INFO environment: CachyOS, kernel 7.3.8-201.nobara.fc44.x86_64, ldd (GNU libc) 2.44
+- PASS clean-image: no hypsicare file before the install
+- PASS install: hypsicare-0.1.0-1-x86_64.pkg.tar.zst installed with the native package manager
+- INFO file-count: 22 paths in the package database
+- PASS binaries-modes: 4 binaries and 5 helper names are 0755 root:root
+- PASS helper-not-setuid: no setuid/setgid/sticky bit anywhere in the package
+- PASS not-writable-by-others: no group/world-writable file
+- INFO helper-links: hypsicare-helper has 4 link(s) (hard links on rpm/arch, copies on deb)
+- PASS file:org.hypsicare.helper.policy: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.desktop: 644 root:root
+- PASS file:org.hypsicare.Hypsicare.metainfo.xml: 644 root:root
+- PASS file:hypsicared.service: 644 root:root
+- PASS icons: hicolor 16..512 installed
+- PASS licence-doc: licence text in /usr/share/doc/hypsicare
+- PASS man-page: /usr/share/man/man1/hypsicared.1.gz is a 0644 root:root man page for hypsicared(1), the unit's Documentation= target
+- PASS notices-doc: THIRD-PARTY-NOTICES.md installed
+- PASS polkit-paths: every exec.path in the policy exists (3 actions)
+- PASS unit-exec: ExecStart /usr/bin/hypsicared exists
+- PASS unit-not-enabled: no enablement link shipped
+- PASS ldd: all linked libraries resolve
+- PASS test-tools: installed desktop-file-validate, appstream, software Vulkan
+- PASS glibc-vs-image: binaries need glibc 2.44 or newer; this image has 2.44
+- PASS no-file-capabilities: no file capability on any installed binary
+- PASS gui-version: hypsicare 0.1.0
+- PASS daemon-version: hypsicared 0.1.0
+- PASS mcp-version: hypsicare-mcp 0.1.0 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS helper-version: {"ok":true,"verb":"--version","data":{"name":"hypsicare-helper","version":"0.1.0"},"tool":null,"exit_status":null,"helper_version":"0.1.0"}
+- PASS desktop-file-validate: valid
+- PASS appstream-validate: ✔ Validation was successful: pedantic: 1
+- PASS daemon-once: exit 0, 314 metrics declared, 280 with a value, session ended cleanly
+- PASS daemon-unavailable-states: 34 metrics reported as unavailable instead of a value
+- PASS mcp-roundtrip: initialize + tools/list over stdio, 13 tools with annotations
+- PASS helper-capabilities: exit 0, ok:true
+- INFO helper-class-name: {"ok":true,"verb":"capabilities","data":{"installation":"hypsicare-helper-dmi-read","root":true,"tool_dirs":["/usr/sbin","/usr/bin","/sbin","/bin"],"tools":{"dm
+- PASS helper-class-enforced: dmi-read name refuses smart-read (exit 9)
+- PASS gui-screenshot: overview rendered headless, 260852 bytes
+- PASS upgrade-precreate: session written under the old version
+- PASS upgrade-install: hypsicare-0.1.1-1-x86_64.pkg.tar.zst installed over 0.1.0
+- PASS upgrade-gui-version: hypsicare 0.1.1
+- PASS upgrade-daemon-version: hypsicared 0.1.1
+- PASS upgrade-mcp-version: hypsicare-mcp 0.1.1 (MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+- PASS upgrade-db-version: package database says 0.1.1
+- PASS upgrade-user-data: 5 data files (runtime/ lock files excluded) byte-identical after the upgrade
+- PASS upgrade-data-readable: new version writes a session next to the old data (exit 0)
+- PASS upgrade-data-preserved: all pre-existing files still present and unchanged after the new version ran
+- PASS upgrade-no-stale-files: files dropped by the new version are gone
+- PASS upgrade-not-setuid: still no setuid bit
+- PASS remove: package removed
+- PASS remove-db: package no longer registered
+- PASS remove-files: no file of the package remains
+- PASS remove-leftovers: no path named hypsicare remains outside user data
+- PASS remove-user-data: user data under HYPSICARE_HOME survived the removal
+- PASS tarball-install: hypsicare-0.1.0-x86_64-linux.tar.zst installed with install.sh as root
+- PASS tarball-gui-version: hypsicare 0.1.0
+- PASS tarball-helper-links: the helper and its 3 action names are one inode (4 links)
+- PASS tarball-modes: 0755 root:root, no special bits
+- PASS tarball-polkit-paths: every exec.path in the policy exists
+- PASS tarball-manifest: every MANIFEST entry is installed
+- PASS tarball-uninstall: uninstall.sh removed every file and directory it installed
+- INFO end: complete
+

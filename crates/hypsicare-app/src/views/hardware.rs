@@ -1,0 +1,575 @@
+//! The Hardware view: what this machine is, exactly. CPU and topology, caches, memory modules and timings,
+//! GPUs with their driver block, PCIe devices with the current and the maximum link (a degraded link is
+//! flagged), motherboard, BIOS/UEFI, firmware, drives, network adapters, USB, and the kernel, distribution and
+//! loaded drivers, all from `hypsicare-inventory`.
+//!
+//! The inventory is read by a background job (it can run optional tools such as `nvidia-smi`), never on the UI
+//! thread. The header offers `Save snapshot` and `Compare with`: a snapshot is the whole inventory written to
+//! the snapshot directory, and compare mode lists only what differs from it (old to new), with notable
+//! changes such as a new BIOS, microcode, kernel, GPU driver, memory module, PCIe link or drive firmware
+//! highlighted.
+//!
+//! Values that need root (DIMM details, board serial numbers) show as `needs permission`. For the DIMM details
+//! the view explains the privileged helper and shows its exact command behind an `Unlock...` button; the button
+//! asks for confirmation (the shell's confirm dialog shows the command and the password notice). In this
+//! build the live provider does not run the helper, and the demo records the call on a fake: nothing here ever
+//! starts `pkexec`.
+
+#[path = "hardware/compare.rs"]
+mod compare;
+#[path = "hardware/demo.rs"]
+mod demo;
+#[path = "hardware/provider.rs"]
+mod provider;
+#[path = "hardware/sections.rs"]
+mod sections;
+
+use super::{View, ViewCtx};
+use crate::nav::ViewId;
+use crate::services::jobs::Async;
+use crate::units::format_utc_datetime;
+use crate::widgets::{
+    ConfirmRequest, Glyph, PasswordPrompt, StateHints, caption, chip, describe_missing, glyph, page_title,
+    sanitize_inline, state_label,
+};
+use compare::Compare;
+use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui};
+use hypsicare_core::{Missing, Paths, SysRoot};
+use hypsicare_inventory::InventorySnapshot;
+use provider::{
+    DemoHardwareProvider, DemoMode, HardwareProvider, LiveHardwareProvider, StoredSnapshot, dmi_unlock_command,
+};
+use sections::Action;
+use std::sync::Arc;
+
+/// Id of the confirmation for the DIMM unlock.
+const UNLOCK_CONFIRM_ID: &str = "hardware-unlock-dmi";
+
+/// The Hardware view.
+#[derive(Default)]
+pub struct HardwareView {
+    provider: Option<Arc<dyn HardwareProvider>>,
+    fake: Option<Arc<DemoHardwareProvider>>,
+    started: bool,
+    scan: Async<InventorySnapshot>,
+    scan_error: Option<Missing>,
+    current: Option<Arc<InventorySnapshot>>,
+    scans: u64,
+    list: Async<Vec<StoredSnapshot>>,
+    list_error: Option<Missing>,
+    stored: Vec<StoredSnapshot>,
+    stored_loaded: bool,
+    save: Async<StoredSnapshot>,
+    cmp_job: Async<Compare>,
+    cmp_pending: Option<String>,
+    cmp_error: Option<Missing>,
+    compare: Option<Compare>,
+    notable_only: bool,
+    unlock: Async<String>,
+    open_all: Option<bool>,
+}
+
+impl std::fmt::Debug for HardwareView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HardwareView")
+            .field("scans", &self.scans)
+            .field("stored", &self.stored.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// `detail (reason)` for a missing reading, with untrusted text cleaned.
+fn why(m: &Missing) -> String {
+    let d = sanitize_inline(&m.detail, 240);
+    if d.is_empty() { m.kind.label().to_string() } else { format!("{d} ({})", m.kind.label()) }
+}
+
+impl HardwareView {
+    fn with_provider(p: Arc<dyn HardwareProvider>) -> Self {
+        Self { provider: Some(p), ..Self::default() }
+    }
+
+    fn with_demo(p: DemoHardwareProvider) -> Self {
+        let p = Arc::new(p);
+        Self { provider: Some(p.clone()), fake: Some(p), ..Self::default() }
+    }
+
+    /// A view over the synthetic demo machine: one baseline snapshot saved two days earlier and one unreadable
+    /// snapshot file in the store. Nothing is read from or written to the machine.
+    #[must_use]
+    pub fn demo() -> Self {
+        Self::with_demo(DemoHardwareProvider::new())
+    }
+
+    /// The demo machine with an empty snapshot store.
+    #[must_use]
+    pub fn demo_empty_store() -> Self {
+        Self::with_demo(DemoHardwareProvider::with_mode(DemoMode::EmptyStore))
+    }
+
+    /// The demo machine whose inventory scan fails with `why`.
+    #[must_use]
+    pub fn demo_scan_fails(why: Missing) -> Self {
+        Self::with_demo(DemoHardwareProvider::with_mode(DemoMode::CollectFails(why)))
+    }
+
+    /// The demo machine whose snapshots cannot be written (`why`).
+    #[must_use]
+    pub fn demo_save_fails(why: Missing) -> Self {
+        Self::with_demo(DemoHardwareProvider::with_mode(DemoMode::SaveFails(why)))
+    }
+
+    /// The real collector over a fixture directory tree (no tools are run) with snapshots kept under `paths`.
+    #[must_use]
+    pub fn over_fixture(root: SysRoot, paths: Paths) -> Self {
+        Self::with_provider(Arc::new(LiveHardwareProvider::over_fixture(root, paths)))
+    }
+
+    /// The helper commands (as argv) that the user confirmed so far. Only the demo provider records them.
+    #[must_use]
+    pub fn unlock_calls(&self) -> Vec<Vec<String>> {
+        self.fake.as_ref().map(|f| f.unlock_calls()).unwrap_or_default()
+    }
+
+    /// Whether a finished inventory scan is on screen.
+    #[must_use]
+    pub fn has_scan(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// How many scans finished so far.
+    #[must_use]
+    pub fn scans(&self) -> u64 {
+        self.scans
+    }
+
+    /// The reason of the last failed scan, if the last scan failed.
+    #[must_use]
+    pub fn scan_error(&self) -> Option<&Missing> {
+        self.scan_error.as_ref()
+    }
+
+    /// How many snapshots the store listed (readable or not).
+    #[must_use]
+    pub fn stored_count(&self) -> usize {
+        self.stored.len()
+    }
+
+    /// Whether the snapshot list was loaded at least once.
+    #[must_use]
+    pub fn stored_loaded(&self) -> bool {
+        self.stored_loaded
+    }
+
+    /// Whether compare mode is on and its result is on screen.
+    #[must_use]
+    pub fn is_comparing(&self) -> bool {
+        self.compare.is_some()
+    }
+
+    /// The number of changes shown by compare mode, and how many of them are notable.
+    #[must_use]
+    pub fn compare_counts(&self) -> Option<(usize, usize)> {
+        self.compare.as_ref().map(|c| (c.changes.len(), c.changes.iter().filter(|x| x.notable).count()))
+    }
+
+    fn ensure_provider(&mut self, ctx: &ViewCtx<'_>) {
+        if self.provider.is_none() {
+            self.provider = Some(if ctx.state.synthetic {
+                let p = Arc::new(DemoHardwareProvider::new());
+                self.fake = Some(p.clone());
+                p
+            } else {
+                Arc::new(LiveHardwareProvider::new(ctx.state.paths.clone()))
+            });
+        }
+    }
+
+    fn start_scan(&mut self, ctx: &ViewCtx<'_>) {
+        let Some(p) = self.provider.clone() else { return };
+        self.scan.start(&ctx.services.jobs, "hardware-scan", move |cancel| p.collect(cancel));
+    }
+
+    fn start_list(&mut self, ctx: &ViewCtx<'_>) {
+        let Some(p) = self.provider.clone() else { return };
+        self.list.start(&ctx.services.jobs, "hardware-snapshots", move |_| p.list());
+    }
+
+    fn start_compare(&mut self, ctx: &ViewCtx<'_>, id: String) {
+        let (Some(p), Some(cur)) = (self.provider.clone(), self.current.clone()) else { return };
+        self.cmp_pending = Some(id.clone());
+        self.cmp_error = None;
+        self.cmp_job.start(&ctx.services.jobs, "hardware-compare", move |cancel| {
+            let old = p.load(&id)?;
+            cancel.check().map_err(|_| Missing::error("the comparison was cancelled"))?;
+            let changes = hypsicare_inventory::diff(&old, &cur);
+            Ok(Compare { with: id, old_taken_ms: old.taken_at.wall_ms, changes })
+        });
+    }
+
+    fn start_save(&mut self, ctx: &ViewCtx<'_>) {
+        let (Some(p), Some(cur)) = (self.provider.clone(), self.current.clone()) else { return };
+        let snap = InventorySnapshot::clone(&cur);
+        self.save.start(&ctx.services.jobs, "hardware-save", move |_| p.save(&snap));
+    }
+
+    fn start_unlock(&mut self, ctx: &ViewCtx<'_>) {
+        let Some(p) = self.provider.clone() else { return };
+        let argv: Vec<String> = provider::DMI_UNLOCK_ARGV.iter().map(|s| (*s).to_string()).collect();
+        self.unlock.start(&ctx.services.jobs, "hardware-unlock", move |_| p.unlock(&argv));
+    }
+
+    /// Moves finished jobs into the view.
+    fn absorb(&mut self, ctx: &mut ViewCtx<'_>) {
+        if self.scan.poll() {
+            if let Some(snap) = self.scan.take_value() {
+                self.current = Some(Arc::new(snap));
+                self.scan_error = None;
+                self.scans += 1;
+                if let Some(id) = self.compare.as_ref().map(|c| c.with.clone()) {
+                    self.start_compare(ctx, id);
+                }
+            } else if let Some(e) = self.scan.error() {
+                self.scan_error = Some(e.clone());
+            }
+        }
+        if self.list.poll() {
+            if let Some(v) = self.list.take_value() {
+                self.stored = v;
+                self.list_error = None;
+                self.stored_loaded = true;
+            } else if let Some(e) = self.list.error() {
+                self.list_error = Some(e.clone());
+            }
+        }
+        if self.save.poll() {
+            if let Some(s) = self.save.take_value() {
+                let when =
+                    s.taken.as_ref().map_or_else(|_| s.id.clone(), |ms| format!("{} UTC", format_utc_datetime(*ms)));
+                ctx.toast_ok(format!("Snapshot saved ({when})"));
+                self.start_list(ctx);
+            } else if let Some(e) = self.save.error() {
+                ctx.toast_error(format!("Could not save the snapshot: {}", why(e)));
+            }
+        }
+        if self.cmp_job.poll() {
+            self.cmp_pending = None;
+            if let Some(c) = self.cmp_job.take_value() {
+                self.compare = Some(c);
+                self.cmp_error = None;
+            } else if let Some(e) = self.cmp_job.error() {
+                self.cmp_error = Some(e.clone());
+                self.compare = None;
+            }
+        }
+        if self.unlock.poll() {
+            if let Some(out) = self.unlock.take_value() {
+                let _ = out;
+                ctx.toast_ok("The helper finished; re-reading the inventory");
+                self.start_scan(ctx);
+            } else if let Some(e) = self.unlock.error() {
+                ctx.toast_warn(format!("Memory details were not unlocked: {}", why(e)));
+            }
+        }
+        if ctx.confirmed(UNLOCK_CONFIRM_ID) == Some(true) {
+            self.start_unlock(ctx);
+        }
+    }
+
+    fn newest_saved_ms(&self) -> Option<i64> {
+        self.stored.iter().filter_map(|s| s.taken.as_ref().ok().copied()).max()
+    }
+
+    fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let t = ctx.tokens();
+        let origin = self.provider.as_ref().map_or("", |p| p.origin());
+        ui.horizontal(|ui| {
+            page_title(ui, self.title());
+            if origin == "demo" {
+                chip(ui, "synthetic data", t.info, true)
+                    .on_hover_text("Demo mode: this is a made-up machine. Nothing was read from yours.");
+            }
+            if self.scan.is_loading() && self.current.is_some() {
+                ui.spinner();
+            }
+            if self.scan_error.is_some() && self.current.is_some() {
+                chip(ui, "scan failed", t.warn, true)
+                    .on_hover_text("The last re-scan failed; the previous scan is shown.");
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let saved = if let Some(ms) = self.newest_saved_ms() {
+                format!("Snapshot saved {} UTC", format_utc_datetime(ms))
+            } else if self.list_error.is_some() {
+                "Snapshots unavailable".to_string()
+            } else if self.stored_loaded {
+                "No snapshot saved yet".to_string()
+            } else {
+                "Looking for saved snapshots\u{2026}".to_string()
+            };
+            ui.label(RichText::new(saved).color(t.text));
+            ui.label(RichText::new("\u{b7}").color(t.text_faint));
+            let ready = self.current.is_some();
+            if ui
+                .add_enabled(ready && !self.save.is_loading(), egui::Button::new("Save snapshot"))
+                .on_hover_text("Writes the inventory shown here to the snapshot folder.")
+                .clicked()
+            {
+                self.start_save(ctx);
+            }
+            ui.label(RichText::new("\u{b7}").color(t.text_faint));
+            let mut chosen: Option<String> = None;
+            ui.add_enabled_ui(ready, |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.menu_button("Compare with", |ui| {
+                    if self.stored.is_empty() {
+                        ui.label(RichText::new("No saved snapshots").color(t.text_dim));
+                    }
+                    for s in &self.stored {
+                        match &s.taken {
+                            Ok(ms) => {
+                                let active = self.compare.as_ref().is_some_and(|c| c.with == s.id);
+                                if ui.selectable_label(active, format!("{} UTC", format_utc_datetime(*ms))).clicked() {
+                                    chosen = Some(s.id.clone());
+                                    ui.close();
+                                }
+                            }
+                            Err(e) => {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Label::new(format!("{} (unreadable)", sanitize_inline(&s.id, 30))),
+                                )
+                                .on_disabled_hover_text(sanitize_inline(e, 200));
+                            }
+                        }
+                    }
+                });
+                glyph(ui, Glyph::CaretDown, t.text_dim, 10.0);
+            });
+            if let Some(id) = chosen {
+                self.start_compare(ctx, id);
+            }
+            ui.label(RichText::new("\u{b7}").color(t.text_faint));
+            if ui
+                .add_enabled(!self.scan.is_loading(), egui::Button::new("Re-scan"))
+                .on_hover_text("Reads the inventory again.")
+                .clicked()
+            {
+                self.start_scan(ctx);
+            }
+            if ui.button("Expand all").clicked() {
+                self.open_all = Some(true);
+            }
+            if ui.button("Collapse all").clicked() {
+                self.open_all = Some(false);
+            }
+        });
+        let store = self.provider.as_ref().map(|p| p.store_description()).unwrap_or_default();
+        let scanned = self.current.as_ref().map(|s| format!("Scanned {} UTC", format_utc_datetime(s.taken_at.wall_ms)));
+        caption(
+            ui,
+            format!(
+                "{}Read-only: nothing here changes the system. Snapshots are kept in {}.",
+                scanned.map(|s| format!("{s} \u{b7} ")).unwrap_or_default(),
+                sanitize_inline(&store, 200)
+            ),
+        );
+        ui.add_space(4.0);
+    }
+
+    fn failure_box(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, m: &Missing) {
+        let t = ctx.tokens();
+        let tint = egui::Color32::from_rgba_unmultiplied(t.crit.r(), t.crit.g(), t.crit.b(), 22);
+        Frame::new()
+            .fill(tint)
+            .stroke(Stroke::new(1.0, t.crit))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Could not read the hardware inventory").strong());
+                ui.label(RichText::new(why(m)).color(t.text_dim));
+                ui.add_space(4.0);
+                if ui.button("Try again").clicked() {
+                    self.start_scan(ctx);
+                }
+            });
+    }
+
+    fn saved_list(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let t = ctx.tokens();
+        let mut compare_with: Option<String> = None;
+        egui::CollapsingHeader::new(format!("Saved snapshots ({})", self.stored.len()))
+            .id_salt("hardware-saved-snapshots")
+            .default_open(false)
+            .open(self.open_all.map(|_| false))
+            .show(ui, |ui| {
+                if let Some(e) = &self.list_error {
+                    state_label(ui, &describe_missing(e, &StateHints::thing("snapshot list")));
+                }
+                if self.stored.is_empty() && self.list_error.is_none() {
+                    caption(
+                        ui,
+                        "Nothing saved yet. Press Save snapshot to keep the current inventory for later comparison.",
+                    );
+                }
+                for s in &self.stored {
+                    ui.horizontal(|ui| match &s.taken {
+                        Ok(ms) => {
+                            ui.label(format!("{} UTC", format_utc_datetime(*ms)));
+                            ui.label(RichText::new(sanitize_inline(&s.id, 40)).monospace().color(t.text_faint));
+                            if ui.add_enabled(self.current.is_some(), egui::Button::new("Compare").small()).clicked() {
+                                compare_with = Some(s.id.clone());
+                            }
+                        }
+                        Err(e) => {
+                            ui.label(RichText::new(sanitize_inline(&s.id, 40)).monospace());
+                            let st = crate::widgets::reading::describe_state(
+                                crate::widgets::DataState::ReadFailed,
+                                Some(e),
+                                &StateHints::thing("snapshot"),
+                            );
+                            state_label(ui, &st);
+                        }
+                    });
+                }
+            });
+        if let Some(id) = compare_with {
+            self.start_compare(ctx, id);
+        }
+    }
+
+    fn compare_body(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let t = ctx.tokens();
+        if let Some(cmp) = self.compare.clone() {
+            let old_label = format!("Snapshot of {} UTC", format_utc_datetime(cmp.old_taken_ms));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Compare mode").strong());
+                if self.cmp_pending.is_some() {
+                    ui.spinner();
+                }
+                if ui.button("Exit compare").clicked() {
+                    self.compare = None;
+                }
+            });
+            ui.add_space(4.0);
+            if self.compare.is_some() {
+                compare::show(ui, &t, &cmp, &mut self.notable_only, &old_label);
+            }
+        } else if self.cmp_pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Comparing\u{2026}");
+            });
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        if let Some(e) = self.cmp_error.clone() {
+            let t = ctx.tokens();
+            ui.horizontal_wrapped(|ui| {
+                chip(ui, "compare failed", t.warn, true);
+                ui.label(RichText::new(why(&e)).color(t.text_dim));
+                if ui.small_button("Dismiss").clicked() {
+                    self.cmp_error = None;
+                }
+            });
+            ui.add_space(4.0);
+        }
+        self.saved_list(ui, ctx);
+        ui.add_space(6.0);
+        let Some(cur) = self.current.clone() else {
+            if let Some(e) = self.scan_error.clone() {
+                self.failure_box(ui, ctx, &e);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Reading the hardware inventory\u{2026}").color(ctx.tokens().text_dim));
+                });
+            }
+            return;
+        };
+        if self.compare.is_some() || self.cmp_pending.is_some() {
+            self.compare_body(ui, ctx);
+            return;
+        }
+        if let Some(e) = self.scan_error.clone() {
+            let t = ctx.tokens();
+            ui.horizontal_wrapped(|ui| {
+                chip(ui, "re-scan failed", t.warn, true);
+                ui.label(RichText::new(why(&e)).color(t.text_dim));
+                if ui.small_button("Try again").clicked() {
+                    self.start_scan(ctx);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let command = dmi_unlock_command();
+        let env = sections::Env {
+            tokens: ctx.tokens(),
+            unlock_command: &command,
+            can_unlock: self.provider.as_ref().is_some_and(|p| p.can_unlock()),
+            open: self.open_all.take(),
+            driver_facts: &|g| match &self.provider {
+                Some(p) => p.driver_facts(g),
+                None => crate::driver::DriverFacts::from_gpu(g),
+            },
+        };
+        let mut actions = Vec::new();
+        sections::show_all(ui, &env, &cur, &mut actions);
+        for a in actions {
+            match a {
+                Action::Unlock => ctx.confirm(ConfirmRequest {
+                    id: UNLOCK_CONFIRM_ID.into(),
+                    title: "Unlock memory module details".into(),
+                    summary: "Runs Hypsicare's read-only helper once to read the SMBIOS memory tables (maker, part number, serial, \
+                              voltage, rated speed). It changes nothing on this machine."
+                        .into(),
+                    command: Some(command.clone()),
+                    password: PasswordPrompt::Pkexec,
+                    confirm_label: "Run helper".into(),
+                    destructive: false,
+                }),
+            }
+        }
+    }
+}
+
+impl View for HardwareView {
+    fn id(&self) -> ViewId {
+        ViewId::Hardware
+    }
+
+    fn on_show(&mut self, ctx: &mut ViewCtx<'_>) {
+        self.ensure_provider(ctx);
+        if !self.started {
+            self.started = true;
+            self.start_scan(ctx);
+        }
+        self.start_list(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        self.ensure_provider(ctx);
+        if !self.started {
+            self.started = true;
+            self.start_scan(ctx);
+            self.start_list(ctx);
+        }
+        self.absorb(ctx);
+        self.header(ui, ctx);
+        ScrollArea::vertical().id_salt("hardware-body").auto_shrink([false, false]).show(ui, |ui| {
+            ui.with_layout(Layout::top_down(Align::Min), |ui| self.body(ui, ctx));
+        });
+        if self.scan.is_loading()
+            || self.list.is_loading()
+            || self.cmp_job.is_loading()
+            || self.save.is_loading()
+            || self.unlock.is_loading()
+        {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}

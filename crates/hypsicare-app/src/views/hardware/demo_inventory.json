@@ -1,0 +1,1556 @@
+{
+  "schema_version": 1,
+  "taken_at": {
+    "wall_ms": 1766000000000,
+    "boot_ns": 42000000000
+  },
+  "host": {
+    "hostname": {
+      "Value": "demo-desktop"
+    },
+    "kernel_release": {
+      "Value": "7.3.8-201.nobara.fc44.x86_64"
+    },
+    "os_pretty_name": {
+      "Value": "Nobara Linux 44 (GNOME Edition)"
+    },
+    "arch": "x86_64"
+  },
+  "sections": {
+    "cpu": {
+      "vendor": {
+        "Value": "AuthenticAMD"
+      },
+      "model_name": {
+        "Value": "AMD Ryzen 9 3950X 16-Core Processor"
+      },
+      "family": {
+        "Value": 23
+      },
+      "model": {
+        "Value": 113
+      },
+      "stepping": {
+        "Value": 0
+      },
+      "microcode": {
+        "Value": "0x8701034"
+      },
+      "sockets": {
+        "Value": 1
+      },
+      "physical_cores": {
+        "Value": 2
+      },
+      "threads": {
+        "Value": 4
+      },
+      "smt_active": {
+        "Value": true
+      },
+      "hybrid": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "not a hybrid CPU (no cpu_core/cpu_atom devices, uniform cpu_capacity)"
+        }
+      },
+      "topology": {
+        "Value": [
+          {
+            "cpu": 0,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 0
+            },
+            "smt_siblings": {
+              "Value": [
+                0,
+                2
+              ]
+            },
+            "numa_node": {
+              "Value": 0
+            }
+          },
+          {
+            "cpu": 1,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 1
+            },
+            "smt_siblings": {
+              "Value": [
+                1,
+                3
+              ]
+            },
+            "numa_node": {
+              "Value": 0
+            }
+          },
+          {
+            "cpu": 2,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 0
+            },
+            "smt_siblings": {
+              "Value": [
+                0,
+                2
+              ]
+            },
+            "numa_node": {
+              "Value": 0
+            }
+          },
+          {
+            "cpu": 3,
+            "online": {
+              "Value": true
+            },
+            "package": {
+              "Value": 0
+            },
+            "die": {
+              "Value": 0
+            },
+            "core_id": {
+              "Value": 1
+            },
+            "smt_siblings": {
+              "Value": [
+                1,
+                3
+              ]
+            },
+            "numa_node": {
+              "Value": 0
+            }
+          }
+        ]
+      },
+      "caches": {
+        "Value": [
+          {
+            "name": "L1d#0",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "0,2"
+            }
+          },
+          {
+            "name": "L1d#1",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Data"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "1,3"
+            }
+          },
+          {
+            "name": "L1i#0",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "0,2"
+            }
+          },
+          {
+            "name": "L1i#1",
+            "level": {
+              "Value": 1
+            },
+            "kind": {
+              "Value": "Instruction"
+            },
+            "size_bytes": {
+              "Value": 32768
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "1,3"
+            }
+          },
+          {
+            "name": "L2#0",
+            "level": {
+              "Value": 2
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 524288
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "0,2"
+            }
+          },
+          {
+            "name": "L2#1",
+            "level": {
+              "Value": 2
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 524288
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 8
+            },
+            "shared_cpus": {
+              "Value": "1,3"
+            }
+          },
+          {
+            "name": "L3",
+            "level": {
+              "Value": 3
+            },
+            "kind": {
+              "Value": "Unified"
+            },
+            "size_bytes": {
+              "Value": 16777216
+            },
+            "line_size": {
+              "Value": 64
+            },
+            "ways": {
+              "Value": 16
+            },
+            "shared_cpus": {
+              "Value": "0-3"
+            }
+          }
+        ]
+      },
+      "flags_of_interest": {
+        "Value": [
+          "adx",
+          "aes",
+          "avx",
+          "avx2",
+          "bmi1",
+          "bmi2",
+          "fma",
+          "pclmulqdq",
+          "rdrand",
+          "rdseed",
+          "sev",
+          "sev_es",
+          "sha_ni",
+          "sse4_1",
+          "sse4_2",
+          "svm"
+        ]
+      },
+      "freq_min_khz": {
+        "Value": 573935
+      },
+      "freq_max_khz": {
+        "Value": 4763656
+      },
+      "freq_base_khz": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "cpufreq driver does not expose base_frequency"
+        }
+      }
+    },
+    "memory": {
+      "total_bytes": {
+        "Value": 33620971520
+      },
+      "swap_total_bytes": {
+        "Value": 45552234496
+      },
+      "slots_total": {
+        "Value": 4
+      },
+      "ecc_type": {
+        "Value": "None"
+      },
+      "modules": {
+        "Value": [
+          {
+            "slot": "P0 CHANNEL A/DIMM 1",
+            "locator": {
+              "Value": "DIMM 1"
+            },
+            "bank_locator": {
+              "Value": "P0 CHANNEL A"
+            },
+            "size_bytes": {
+              "Value": 17179869184
+            },
+            "mem_type": {
+              "Value": "DDR4"
+            },
+            "form_factor": {
+              "Value": "DIMM"
+            },
+            "speed_mts": {
+              "Value": 3200
+            },
+            "configured_speed_mts": {
+              "Value": 3200
+            },
+            "configured_voltage_mv": {
+              "Value": 1350
+            },
+            "min_voltage_mv": {
+              "Value": 1200
+            },
+            "max_voltage_mv": {
+              "Value": 1350
+            },
+            "manufacturer": {
+              "Value": "Corsair"
+            },
+            "part_number": {
+              "Value": "CMK32GX4M2B3200C16"
+            },
+            "serial_number": {
+              "Value": "0A1B2C3D"
+            },
+            "rank": {
+              "Value": 2
+            },
+            "data_width_bits": {
+              "Value": 64
+            },
+            "total_width_bits": {
+              "Value": 64
+            }
+          },
+          {
+            "slot": "P0 CHANNEL B/DIMM 3",
+            "locator": {
+              "Value": "DIMM 3"
+            },
+            "bank_locator": {
+              "Value": "P0 CHANNEL B"
+            },
+            "size_bytes": {
+              "Value": 17179869184
+            },
+            "mem_type": {
+              "Value": "DDR4"
+            },
+            "form_factor": {
+              "Value": "DIMM"
+            },
+            "speed_mts": {
+              "Value": 3200
+            },
+            "configured_speed_mts": {
+              "Value": 3200
+            },
+            "configured_voltage_mv": {
+              "Value": 1350
+            },
+            "min_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Minimum Voltage not reported"
+              }
+            },
+            "max_voltage_mv": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "Maximum Voltage not reported"
+              }
+            },
+            "manufacturer": {
+              "Value": "Corsair"
+            },
+            "part_number": {
+              "Value": "CMK32GX4M2B3200C16"
+            },
+            "serial_number": {
+              "Value": "0A1B2C3E"
+            },
+            "rank": {
+              "Value": 2
+            },
+            "data_width_bits": {
+              "Value": 64
+            },
+            "total_width_bits": {
+              "Value": 64
+            }
+          }
+        ]
+      },
+      "edac": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "no EDAC memory controller driver loaded"
+        }
+      },
+      "spd": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "ee1004 (DDR4 SPD) driver not loaded; module timings are not exposed"
+        }
+      }
+    },
+    "gpus": {
+      "Value": [
+        {
+          "pci_address": "0000:08:00.0",
+          "vendor_id": {
+            "Value": "10de"
+          },
+          "device_id": {
+            "Value": "2208"
+          },
+          "vendor_name": {
+            "Value": "NVIDIA Corporation"
+          },
+          "device_name": {
+            "Value": "GA102 [GeForce RTX 3080 Ti]"
+          },
+          "subsystem_name": {
+            "Value": "GeForce RTX 3080 Ti Gaming OC"
+          },
+          "model": {
+            "Value": "NVIDIA GeForce RTX 3080 Ti"
+          },
+          "vram_total_bytes": {
+            "Value": 12884901888
+          },
+          "vbios_version": {
+            "Value": "94.02.71.40.e0"
+          },
+          "drm_card": {
+            "Value": "card1"
+          },
+          "boot_vga": {
+            "Value": true
+          },
+          "driver": {
+            "kernel_driver": {
+              "Value": "nvidia"
+            },
+            "module_version": {
+              "Value": "615.78.08"
+            },
+            "module_srcversion": {
+              "Value": "0F3458C24F0ED330FF96532"
+            },
+            "in_tree": {
+              "Value": false
+            },
+            "module_taint": {
+              "Value": "OE"
+            },
+            "nvidia_flavor": {
+              "Value": "OpenKernelModule"
+            },
+            "nvidia_driver_version": {
+              "Value": "615.78.08"
+            },
+            "nvml_driver_version": {
+              "Value": "615.78.08"
+            },
+            "mesa_version": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "GPU is not served by a Mesa Vulkan driver"
+              }
+            },
+            "vulkan": {
+              "Value": {
+                "device_name": {
+                  "Value": "NVIDIA GeForce RTX 3080 Ti"
+                },
+                "driver_name": {
+                  "Value": "NVIDIA"
+                },
+                "driver_info": {
+                  "Value": "615.78.08"
+                },
+                "api_version": {
+                  "Value": "1.4.351"
+                },
+                "conformance_version": {
+                  "Value": "1.4.3.3"
+                }
+              }
+            },
+            "opengl_renderer": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "needs a GL context (display connection); the inventory never connects to a display"
+              }
+            },
+            "firmware_files": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "loaded firmware is visible only in debugfs or the kernel log (collected by the events layer)"
+              }
+            },
+            "cmdline_params": {
+              "Value": [
+                "nvidia-drm.modeset=1",
+                "amd_iommu=on"
+              ]
+            },
+            "package": {
+              "Unavailable": {
+                "kind": "NotPresent",
+                "detail": "module file is not owned by any package (DKMS, akmods or manual install)"
+              }
+            },
+            "update_available": {
+              "Unavailable": {
+                "kind": "Unsupported",
+                "detail": "repository update checks need package-manager metadata and are not done by the read-only inventory"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pci_devices": {
+      "Value": [
+        {
+          "address": "0000:00:00.0",
+          "vendor_id": {
+            "Value": "1022"
+          },
+          "device_id": {
+            "Value": "1480"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:00.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:00.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 393216
+          },
+          "class_name": {
+            "Value": "Host bridge"
+          },
+          "vendor_name": {
+            "Value": "Advanced Micro Devices, Inc. [AMD]"
+          },
+          "device_name": {
+            "Value": "Starship/Matisse Root Complex"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no driver bound"
+            }
+          },
+          "link": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "device exposes no PCIe link attributes"
+            }
+          }
+        },
+        {
+          "address": "0000:00:01.3",
+          "vendor_id": {
+            "Value": "1022"
+          },
+          "device_id": {
+            "Value": "1483"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:01.3/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:01.3/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 394240
+          },
+          "class_name": {
+            "Value": "PCI bridge"
+          },
+          "vendor_name": {
+            "Value": "Advanced Micro Devices, Inc. [AMD]"
+          },
+          "device_name": {
+            "Value": "Matisse GPP Bridge"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "pcieport"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 8000
+              },
+              "max_speed_mts": {
+                "Value": 8000
+              },
+              "current_width": {
+                "Value": 4
+              },
+              "max_width": {
+                "Value": 4
+              },
+              "upstream_port": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_speed_mts": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_width": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "degraded": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_speed": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_width": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:00:03.1",
+          "vendor_id": {
+            "Value": "1022"
+          },
+          "device_id": {
+            "Value": "1483"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:03.1/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:00:03.1/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "00"
+          },
+          "class_code": {
+            "Value": 394240
+          },
+          "class_name": {
+            "Value": "PCI bridge"
+          },
+          "vendor_name": {
+            "Value": "Advanced Micro Devices, Inc. [AMD]"
+          },
+          "device_name": {
+            "Value": "Matisse GPP Bridge"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "pcieport"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 8000
+              },
+              "max_speed_mts": {
+                "Value": 8000
+              },
+              "current_width": {
+                "Value": 16
+              },
+              "max_width": {
+                "Value": 16
+              },
+              "upstream_port": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_speed_mts": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "upstream_max_width": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "attached to the root complex (no upstream PCI port)"
+                }
+              },
+              "degraded": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_speed": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "degraded_width": {
+                "Unavailable": {
+                  "kind": "Unsupported",
+                  "detail": "downstream port: its link is judged on the device behind it"
+                }
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:04:00.0",
+          "vendor_id": {
+            "Value": "10ec"
+          },
+          "device_id": {
+            "Value": "8168"
+          },
+          "subsystem_vendor_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:04:00.0/subsystem_vendor"
+            }
+          },
+          "subsystem_device_id": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/pci/devices/0000:04:00.0/subsystem_device"
+            }
+          },
+          "revision": {
+            "Value": "15"
+          },
+          "class_code": {
+            "Value": 131072
+          },
+          "class_name": {
+            "Value": "Ethernet controller"
+          },
+          "vendor_name": {
+            "Value": "Realtek Semiconductor Co., Ltd."
+          },
+          "device_name": {
+            "Value": "RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no subsystem ids"
+            }
+          },
+          "driver": {
+            "Value": "r8169"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 2500
+              },
+              "max_speed_mts": {
+                "Value": 2500
+              },
+              "current_width": {
+                "Value": 1
+              },
+              "max_width": {
+                "Value": 1
+              },
+              "upstream_port": {
+                "Value": "0000:00:01.3"
+              },
+              "upstream_max_speed_mts": {
+                "Value": 8000
+              },
+              "upstream_max_width": {
+                "Value": 4
+              },
+              "degraded": {
+                "Value": false
+              },
+              "degraded_speed": {
+                "Value": false
+              },
+              "degraded_width": {
+                "Value": false
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:08:00.0",
+          "vendor_id": {
+            "Value": "10de"
+          },
+          "device_id": {
+            "Value": "2208"
+          },
+          "subsystem_vendor_id": {
+            "Value": "19da"
+          },
+          "subsystem_device_id": {
+            "Value": "2612"
+          },
+          "revision": {
+            "Value": "a1"
+          },
+          "class_code": {
+            "Value": 196608
+          },
+          "class_name": {
+            "Value": "VGA compatible controller"
+          },
+          "vendor_name": {
+            "Value": "NVIDIA Corporation"
+          },
+          "device_name": {
+            "Value": "GA102 [GeForce RTX 3080 Ti]"
+          },
+          "subsystem_name": {
+            "Value": "GeForce RTX 3080 Ti Gaming OC"
+          },
+          "driver": {
+            "Value": "nvidia"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 8000
+              },
+              "max_speed_mts": {
+                "Value": 16000
+              },
+              "current_width": {
+                "Value": 16
+              },
+              "max_width": {
+                "Value": 16
+              },
+              "upstream_port": {
+                "Value": "0000:00:03.1"
+              },
+              "upstream_max_speed_mts": {
+                "Value": 8000
+              },
+              "upstream_max_width": {
+                "Value": 16
+              },
+              "degraded": {
+                "Value": false
+              },
+              "degraded_speed": {
+                "Value": false
+              },
+              "degraded_width": {
+                "Value": false
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        },
+        {
+          "address": "0000:08:00.1",
+          "vendor_id": {
+            "Value": "10de"
+          },
+          "device_id": {
+            "Value": "1aef"
+          },
+          "subsystem_vendor_id": {
+            "Value": "19da"
+          },
+          "subsystem_device_id": {
+            "Value": "2612"
+          },
+          "revision": {
+            "Value": "a1"
+          },
+          "class_code": {
+            "Value": 262912
+          },
+          "class_name": {
+            "Value": "Audio device"
+          },
+          "vendor_name": {
+            "Value": "NVIDIA Corporation"
+          },
+          "device_name": {
+            "Value": "GA102 High Definition Audio Controller"
+          },
+          "subsystem_name": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "id not listed in pci.ids"
+            }
+          },
+          "driver": {
+            "Value": "snd_hda_intel"
+          },
+          "link": {
+            "Value": {
+              "current_speed_mts": {
+                "Value": 8000
+              },
+              "max_speed_mts": {
+                "Value": 16000
+              },
+              "current_width": {
+                "Value": 16
+              },
+              "max_width": {
+                "Value": 16
+              },
+              "upstream_port": {
+                "Value": "0000:00:03.1"
+              },
+              "upstream_max_speed_mts": {
+                "Value": 8000
+              },
+              "upstream_max_width": {
+                "Value": 16
+              },
+              "degraded": {
+                "Value": false
+              },
+              "degraded_speed": {
+                "Value": false
+              },
+              "degraded_width": {
+                "Value": false
+              },
+              "note": {
+                "Unavailable": {
+                  "kind": "NotPresent",
+                  "detail": "no remark"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "board": {
+      "system_vendor": {
+        "Value": "Gigabyte Technology Co., Ltd."
+      },
+      "product_name": {
+        "Value": "AB350M-DS3H"
+      },
+      "product_family": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "product_family: firmware left it empty or a placeholder"
+        }
+      },
+      "product_version": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "product_version: firmware left it empty or a placeholder"
+        }
+      },
+      "product_sku": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_sku"
+        }
+      },
+      "product_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_serial"
+        }
+      },
+      "product_uuid": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/product_uuid"
+        }
+      },
+      "board_vendor": {
+        "Value": "Gigabyte Technology Co., Ltd."
+      },
+      "board_name": {
+        "Value": "AB350M-DS3H-CF"
+      },
+      "board_version": {
+        "Value": "x.x"
+      },
+      "board_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/board_serial"
+        }
+      },
+      "chassis_type": {
+        "Value": "Desktop"
+      },
+      "chassis_vendor": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "chassis_vendor: firmware left it empty or a placeholder"
+        }
+      },
+      "chassis_serial": {
+        "Unavailable": {
+          "kind": "NotPresent",
+          "detail": "/sys/class/dmi/id/chassis_serial"
+        }
+      }
+    },
+    "bios": {
+      "vendor": {
+        "Value": "American Megatrends International, LLC."
+      },
+      "version": {
+        "Value": "F53d"
+      },
+      "date": {
+        "Value": "09/02/2024"
+      },
+      "release": {
+        "Value": "5.17"
+      },
+      "firmware_mode": {
+        "Value": "Uefi"
+      },
+      "secure_boot": {
+        "Value": false
+      },
+      "setup_mode": {
+        "Value": false
+      }
+    },
+    "firmware": {
+      "Unavailable": {
+        "kind": "ServiceAbsent",
+        "detail": "fwupd daemon is not running; the inventory will not start it (it would be D-Bus activated)"
+      }
+    },
+    "drives": {
+      "Value": [
+        {
+          "name": "sda",
+          "model": {
+            "Value": "CT1000MX500SSD1"
+          },
+          "vendor": {
+            "Value": "ATA"
+          },
+          "serial": {
+            "Value": "1948E22A6FEC"
+          },
+          "firmware_rev": {
+            "Value": "023"
+          },
+          "wwid": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "no wwid attribute"
+            }
+          },
+          "size_bytes": {
+            "Value": 1000204886016
+          },
+          "rotational": {
+            "Value": false
+          },
+          "transport": {
+            "Value": "Sata"
+          },
+          "logical_block_size": {
+            "Value": 512
+          },
+          "physical_block_size": {
+            "Value": 4096
+          },
+          "removable": {
+            "Value": false
+          }
+        }
+      ]
+    },
+    "network": {
+      "Value": [
+        {
+          "name": "enp4s0",
+          "kind": {
+            "Value": "Ethernet"
+          },
+          "mac": {
+            "Value": "aa:bb:cc:dd:ee:01"
+          },
+          "driver": {
+            "Value": "r8169"
+          },
+          "bus": {
+            "Value": "pci"
+          },
+          "bus_address": {
+            "Value": "0000:04:00.0"
+          },
+          "current_speed_mbps": {
+            "Value": 1000
+          },
+          "supported_speeds_mbps": {
+            "Value": [
+              10,
+              100,
+              1000
+            ]
+          },
+          "driver_version": {
+            "Value": "7.3.8-201.nobara.fc44.x86_64"
+          },
+          "firmware_version": {
+            "Value": "rtl8168g-2_0.0.1 02/06/13"
+          }
+        }
+      ]
+    },
+    "usb": {
+      "Value": [
+        {
+          "bus_id": "3-4",
+          "vendor_id": {
+            "Value": "2109"
+          },
+          "product_id": {
+            "Value": "2811"
+          },
+          "manufacturer": {
+            "Value": "VIA Labs, Inc."
+          },
+          "product": {
+            "Value": "USB2.0 Hub"
+          },
+          "serial": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/bus/usb/devices/3-4/serial"
+            }
+          },
+          "usb_version": {
+            "Value": "2.10"
+          },
+          "speed_mbps": {
+            "Value": "480"
+          },
+          "device_class": {
+            "Value": "09"
+          },
+          "max_power": {
+            "Value": "100mA"
+          }
+        },
+        {
+          "bus_id": "3-4.1",
+          "vendor_id": {
+            "Value": "0bda"
+          },
+          "product_id": {
+            "Value": "0567"
+          },
+          "manufacturer": {
+            "Value": "Generic"
+          },
+          "product": {
+            "Value": "NexiGo N660P FHD Webcam"
+          },
+          "serial": {
+            "Value": "20210726905926"
+          },
+          "usb_version": {
+            "Value": "2.00"
+          },
+          "speed_mbps": {
+            "Value": "480"
+          },
+          "device_class": {
+            "Value": "ef"
+          },
+          "max_power": {
+            "Value": "500mA"
+          }
+        },
+        {
+          "bus_id": "usb3",
+          "vendor_id": {
+            "Value": "1d6b"
+          },
+          "product_id": {
+            "Value": "0002"
+          },
+          "manufacturer": {
+            "Value": "Linux 7.3.8 xhci-hcd"
+          },
+          "product": {
+            "Value": "xHCI Host Controller"
+          },
+          "serial": {
+            "Value": "0000:01:00.0"
+          },
+          "usb_version": {
+            "Value": "2.00"
+          },
+          "speed_mbps": {
+            "Value": "480"
+          },
+          "device_class": {
+            "Value": "09"
+          },
+          "max_power": {
+            "Value": "0mA"
+          }
+        }
+      ]
+    },
+    "kernel": {
+      "release": {
+        "Value": "7.3.8-201.nobara.fc44.x86_64"
+      },
+      "version": {
+        "Value": "#1 SMP PREEMPT_DYNAMIC Wed Dec 10 09:00:00 UTC 2026"
+      },
+      "cmdline": {
+        "Value": "BOOT_IMAGE=(hd0,gpt2)/vmlinuz-7.3.8-201.nobara.fc44.x86_64 root=UUID=3c79da5a-7a8f-4367-acd7-c12765508b67 ro quiet splash nvidia-drm.modeset=1 amd_iommu=on"
+      },
+      "taint_mask": {
+        "Value": 12288
+      },
+      "taint_flags": {
+        "Value": [
+          {
+            "bit": 12,
+            "letter": "O",
+            "description": "externally-built (out-of-tree) module was loaded"
+          },
+          {
+            "bit": 13,
+            "letter": "E",
+            "description": "unsigned module was loaded"
+          }
+        ]
+      },
+      "lockdown": {
+        "Unavailable": {
+          "kind": "Unsupported",
+          "detail": "kernel built without the lockdown LSM"
+        }
+      }
+    },
+    "os": {
+      "distro": {
+        "id": {
+          "Value": "nobara"
+        },
+        "id_like": {
+          "Value": "rhel centos fedora"
+        },
+        "name": {
+          "Value": "Nobara Linux"
+        },
+        "pretty_name": {
+          "Value": "Nobara Linux 44 (GNOME Edition)"
+        },
+        "version": {
+          "Value": "44 (GNOME Edition)"
+        },
+        "version_id": {
+          "Value": "44"
+        },
+        "variant_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "VARIANT_ID not set in os-release"
+          }
+        },
+        "build_id": {
+          "Unavailable": {
+            "kind": "NotPresent",
+            "detail": "BUILD_ID not set in os-release"
+          }
+        }
+      },
+      "display": {
+        "server": {
+          "Value": "Wayland"
+        },
+        "desktop": {
+          "Value": "GNOME"
+        }
+      },
+      "init": {
+        "Value": "Systemd"
+      }
+    },
+    "modules": {
+      "Value": [
+        {
+          "name": "ahci",
+          "size_bytes": {
+            "Value": 49152
+          },
+          "version": {
+            "Value": "3.0"
+          },
+          "srcversion": {
+            "Value": "CCCCCCCCCCCCCCCCCCCCCCC"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "nvidia",
+          "size_bytes": {
+            "Value": 14000000
+          },
+          "version": {
+            "Value": "615.78.08"
+          },
+          "srcversion": {
+            "Value": "0F3458C24F0ED330FF96532"
+          },
+          "in_tree": {
+            "Value": false
+          },
+          "taint": {
+            "Value": "OE"
+          }
+        },
+        {
+          "name": "nvidia_drm",
+          "size_bytes": {
+            "Value": 139264
+          },
+          "version": {
+            "Value": "615.78.08"
+          },
+          "srcversion": {
+            "Value": "F94FFA7BD9FF8CD0BDA69AA"
+          },
+          "in_tree": {
+            "Value": false
+          },
+          "taint": {
+            "Value": "OE"
+          }
+        },
+        {
+          "name": "r8169",
+          "size_bytes": {
+            "Value": 126976
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/r8169/version"
+            }
+          },
+          "srcversion": {
+            "Value": "BBBBBBBBBBBBBBBBBBBBBBB"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        },
+        {
+          "name": "snd_hda_intel",
+          "size_bytes": {
+            "Value": 69632
+          },
+          "version": {
+            "Unavailable": {
+              "kind": "NotPresent",
+              "detail": "/sys/module/snd_hda_intel/version"
+            }
+          },
+          "srcversion": {
+            "Value": "AAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "in_tree": {
+            "Value": true
+          },
+          "taint": {
+            "Value": ""
+          }
+        }
+      ]
+    }
+  }
+}

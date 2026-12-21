@@ -1,0 +1,58 @@
+# cargo-deny policy for the contract in docs/ARCHITECTURE.md (section 1 rule 9, section 2).
+# Run:  cargo deny --offline check licenses bans        (advisories need the network and are run separately)
+
+[graph]
+all-features = true
+
+[licenses]
+# GPL-3-compatible licences allowed by section 1 rule 9, plus our own licence.
+# An SPDX expression with `OR` passes when any one alternative is allowed.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "GPL-3.0-or-later",
+]
+confidence-threshold = 0.9
+
+# PENDING MAINTAINER DECISION (not on the section 1 rule 9 allowlist). epaint's embedded default fonts
+# (Hack, Ubuntu-Light, NotoEmoji, emoji-icon-font) carry OFL-1.1 and the Ubuntu font licence; both are
+# free font licences that apply to the font files only, but nobody has signed that off yet. The exception is
+# scoped to exactly this crate so no other crate can pick the licences up silently. Removing the eframe
+# `default_fonts` feature (and shipping our own font) would remove the need for it.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Section 2: the four egui crates and wgpu must each resolve to ONE version (the renderer shares the
+# device with eframe). Everything else may have duplicates.
+deny = [
+    { crate = "egui", deny-multiple-versions = true },
+    { crate = "egui-wgpu", deny-multiple-versions = true },
+    { crate = "egui_extras", deny-multiple-versions = true },
+    { crate = "egui_plot", deny-multiple-versions = true },
+    { crate = "eframe", deny-multiple-versions = true },
+    { crate = "wgpu", deny-multiple-versions = true },
+    { crate = "wgpu-core", deny-multiple-versions = true },
+    { crate = "wgpu-hal", deny-multiple-versions = true },
+    { crate = "wgpu-types", deny-multiple-versions = true },
+    { crate = "naga", deny-multiple-versions = true },
+    # Self-inflicted duplicate seen before: the workspace pin must stay on the version eframe's chain uses.
+    { crate = "parking_lot", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

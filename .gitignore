@@ -1,0 +1,16 @@
+# build output
+/target/
+
+# Hypsicare test and recording artefacts
+*.hyc
+*.hyc.tmp
+/tests/tmp/
+/.hypsicare-test-home/
+
+# editors / OS
+*.swp
+*~
+.idea/
+.vscode/
+.DS_Store
+.claude/

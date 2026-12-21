@@ -1,0 +1,26 @@
+[package]
+name = "hypsicare-collect"
+description = "Live metric collectors and process tree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hypsicare-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "system", "time", "param"] }
+# ISC licence. Used only by the NVML loader (src/gpu/nvml.rs) to dlopen libnvidia-ml.so.1 at run time.
+libloading = "0.8.9"
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

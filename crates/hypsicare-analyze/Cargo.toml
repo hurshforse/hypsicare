@@ -1,0 +1,31 @@
+[package]
+name = "hypsicare-analyze"
+description = "Timelines, previous-run reconstruction, incident reports, comparisons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hypsicare-core.workspace = true
+hypsicare-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+# Test only: decodes suggested-test parameters into the engines' own `deny_unknown_fields` structs, so a
+# renamed engine key fails here instead of at run time. Not linked into the library.
+hypsicare-engines.workspace = true
+# Test only: builds real snapshots for fixtures. Not linked into the library (the MCP server links this
+# crate and must not link inventory collection, ARCHITECTURE section 7).
+hypsicare-inventory.workspace = true
+# Test only: decode the GPU and network suggestions against the engines' own parameter types.
+hypsicare-gpu.workspace = true
+hypsicare-net.workspace = true
+
+[lints]
+workspace = true

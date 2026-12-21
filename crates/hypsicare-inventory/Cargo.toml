@@ -1,0 +1,27 @@
+[package]
+name = "hypsicare-inventory"
+description = "Read-only hardware and OS inventory, snapshots and snapshot diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# Fixture trees mimic /sys and contain the same symlink loops (device -> parent, subsystem -> bus); keep
+# cargo's file walker (doc, package) out of them. The tests read them at run time.
+exclude = ["tests/fixtures"]
+
+[dependencies]
+hypsicare-core.workspace = true
+hypsicare-sysmgmt.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

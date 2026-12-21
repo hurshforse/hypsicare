@@ -1,0 +1,17 @@
+{
+  "session": "20261221T082907Z-d68afbcf",
+  "collectors": [
+    "cpu",
+    "memory",
+    "hwmon",
+    "disk",
+    "net",
+    "gpu"
+  ],
+  "collectors_unavailable": [],
+  "metrics": 311,
+  "metrics_with_value": 299,
+  "inventory": true,
+  "inventory_error": null,
+  "clean_end": true
+}

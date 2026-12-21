@@ -1,0 +1,88 @@
+{
+ "findings": [
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-net/src/conclude.rs",
+   "title": "Without a probed gateway, total DNS failure is reported as 'No fault observed' and 100% destination loss as 'minor loss'",
+   "detail": "Every fault branch in conclude() (dns, dns_partial, upstream_or_destination, destination_service) requires `gw_ok`. When the gateway is Unavailable, all of them are skipped. This happens with no default route, a dev-only default such as PPP, a gateway-prober error, or an ICMP-only method that is refused. Verified with a temporary integration test that I have since removed: (P1) gateway missing, one resolver with 20 queries and 0 answers, no destination -> primary finding `net.guided.no_fault_observed`, Severity Info, 'Everything probed answered within normal bounds'. (P2) gateway missing, destination 40 sent and 0 answered -> `net.guided.minor_loss`, which says 'A small share of probes was lost (... loss 100.0% ...). Below the problem threshold of 5% but not zero.' Both are false negatives, and the second contradicts itself. The minor_loss branch also never checks that the loss is below LOSS_BAD_PCT.",
+   "suggested_fix": "Add branches for an unknown gateway: DNS failing or the destination bad with the gateway unknown should give a DNS or upstream finding at Suspected confidence, noting that the gateway was not probed. Guard minor_loss with `l < LOSS_BAD_PCT`. Never fall through to no_fault_observed while any probed target is failing."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-net/src/dnsconf.rs",
+   "title": "IPv6 link-local resolvers and gateways lose their scope id, so every query or probe fails with EINVAL and produces false DNS or gateway faults",
+   "detail": "parse_resolv_conf strips `%iface` from `nameserver fe80::1%wlan0`, and parse_resolvectl_dns strips `%2`. guided.rs and monitor.rs then build `SocketAddr::new(ip, 53)` with scope_id 0. routes::default_gateways likewise yields `fe80::1` (iface known but unused), and make_prober/IcmpProber/TcpProber connect without a scope. On Linux, connect() to fe80:: with scope 0 returns EINVAL locally. Verified: query_udp([fe80::1]:53) -> `IoError(\"Invalid argument (os error 22)\")`; make_prober(fe80::1, Auto) -> note 'ICMP unavailable (ICMP connect: Invalid argument)', and the probe returns `Error(\"Invalid argument (os error 22)\")`. Consequences: on networks that advertise a link-local RDNSS (common with ISP routers), that resolver counts as 100% failing, giving a Verified `net.guided.dns_partial` finding or a DNS-failure period in NetMonitor. On IPv6-only or v6-preferred default routes, the gateway always looks unreachable, giving a `net.guided.local_link` finding at Severity Error.",
+   "suggested_fix": "Keep the scope: parse the `%iface` or `%index` suffix and resolve it to an ifindex via /sys/class/net/<if>/ifindex. For the gateway, use DefaultGateway.iface. Carry SocketAddrV6 with scope_id through probe_targets, make_prober and query_udp. Until then, mark such entries Unsupported instead of probing them."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-net/src/throughput.rs",
+   "title": "Responsiveness hides total loss under load and ignores loss in the non-worst phase",
+   "detail": "compute_responsiveness only keeps loaded series whose p50 is a Value. If the destination loses every probe under load, its series is dropped and the code falls back to the gateway basis. Verified with a temporary test (destination Timeout during Download, gateway 10 ms): loaded destination loss = 100.0%, but `responsiveness = Value { basis: Gateway, loaded_loss_pct: 0.0, grade: Good, rpm: 6000 }`, and the verdict is CompletedNoErrors. Severe bufferbloat or drops under load are therefore reported as 'Good'. Separately, the grade takes `loss` only from the phase with the highest p50. With download at p50 40 ms and 0% loss and upload at p50 35 ms and 30% loss, the result is Fair, not Poor.",
+   "suggested_fix": "Treat a loaded series with sent>0 and received==0 (or loss >= 2%) as Poor for that basis rather than discarding it. Compute the grade from the maximum loss across all loaded phases and targets. Do not switch basis silently when the destination failed under load."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-net/src/conclude.rs",
+   "title": "A gateway that ignores probes is blamed as a local-link fault (Severity Error) even when DNS through that gateway works",
+   "detail": "`others_fine` requires `dst.is_some()`. The default GuidedConfig has no destination, and it uses TCP:80 when ICMP is not permitted. A router that drops SYNs to port 80, or rate-limits ICMP, therefore gives `net.guided.local_link` 'Problem on the local link or gateway' at Severity Error, even when the resolvers (e.g. 8.8.8.8, reached through that gateway) answer 100%. Verified (P3): gateway 40/0, resolver 20/20 answered, no destination -> local_link, Suspected, Error. Healthy off-link resolvers are independent proof that the link works, and the code ignores that evidence. The code's own doc acknowledges that routers often ignore probes to themselves.",
+   "suggested_fix": "Count non-loopback resolvers that answered and are not on-link as traffic through the gateway in `others_fine`, and downgrade to gateway_probe_loss_only. Consider not defaulting gateway_tcp_port to 80 without stating that a filtered port looks like loss."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-net/src/guided.rs",
+   "title": "Verdict is CompletedNoErrors even when the test verified a fault",
+   "detail": "DiagnosticTest::run sets CompletedNoErrors whenever the run was not cancelled and something was probed, regardless of the findings. Verified (P6): with scripted gateway and destination outages, the primary finding is `net.guided.local_link`, Confidence Verified, Severity Error, and the verdict is `CompletedNoErrors`. TestProgress.errors is always 0 and sink.mismatch is never called. Per ARCHITECTURE \u00a73, CompletedNoErrors means 'no errors detected', so a consumer that looks only at the verdict (recorder, previous-run view, MCP list_test_results) sees a clean pass for a run that detected a verified outage. The throughput test has the same pattern: CompletedNoErrors when one configured direction failed entirely (e.g. upload HTTP 500), because `any_ok` is enough.",
+   "suggested_fix": "Map Verified/Suspected findings of Severity Warning or worse to a non-pass verdict: either VerifiedErrors { count } with a TestMismatch per fault, or at least Failed/Interrupted-style semantics agreed with core. Count faults in TestProgress.errors. For throughput, do not report CompletedNoErrors when a configured direction failed."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/conclude.rs",
+   "title": "HTTP 5xx from the destination is reported as 'No fault observed'",
+   "detail": "stages::run_stages marks FirstByte Ok for any parsable status, and conclude never looks at http_status. Verified (P5): a destination answering `503 Service Unavailable` gives http_status Some(503), finding `net.guided.no_fault_observed` 'No fault observed in this test window', and verdict CompletedNoErrors. The application stage exists to localise destination-service problems, and a 5xx is exactly that.",
+   "suggested_fix": "Treat 5xx (and possibly 4xx other than 405 for HEAD) as a destination_service finding with the status as evidence."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/conclude.rs",
+   "title": "A destination name that does not exist (NXDOMAIN) is reported as 'every configured resolver failed'",
+   "detail": "The dns branch fires on `dns_stage_failed` even when every resolver answered. NXDOMAIN counts as answered in probe_resolver. Verified (P4): gateway healthy, resolver 20/20 answered, stage DNS failed with 'NxDomain' -> `net.guided.dns`, Severity Error, summary 'Every configured resolver failed to answer reliably while the gateway answered normally. Names will not load even though the connection itself is up.' A mistyped host name is thus presented as a resolver outage.",
+   "suggested_fix": "When the DNS stage failed with NxDomain/NoData and the resolvers answered, emit a separate 'destination name does not exist' finding instead of the resolver-failure text."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/throughput.rs",
+   "title": "A download the server cuts short is reported as StopReason::Completed",
+   "detail": "In do_download, `Ok(0) => break StopReason::Completed` runs without comparing `total` to `head.content_length`. Verified (P8): the server advertises Content-Length 4000000 and closes after 100000 bytes -> verdict CompletedNoErrors, bytes 100000, stopped_by Completed. A connection reset or truncation, which is a network symptom, is hidden. Chunked framing bytes are also counted as body bytes.",
+   "suggested_fix": "If content_length is known and total < cl on EOF, report a distinct 'ConnectionClosedEarly' stop reason or a note, and do not present it as a clean completion."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/monitor.rs",
+   "title": "NetMonitor emits no event when an interface disappears or is re-created (driver reset, USB NIC unplug)",
+   "detail": "Link events are only derived for names present in both samples, comparing operstate and carrier_changes. Verified (P10): eth0 up -> eth0 directory removed -> sample: no events. eth0 re-created up with carrier_changes reset 5->1 and counters reset -> no events (b > a fails, and the rate is silently NotSampled). A netdev unregister/register cycle, which is exactly the 'driver reset' pattern the correlation helper is meant to catch, leaves no trace. Stale entries also stay in `prev` forever.",
+   "suggested_fix": "Emit 'interface removed' (NetLinkDown) when a previously seen name is missing, and 'interface (re)appeared' with a DriverReset-like hint when counters or carrier_changes go backwards. Drop vanished names from `prev`."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/conns.rs",
+   "title": "Socket owner reported as NotPresent ('no process holds this socket') when other users' PIDs are hidden (hidepid)",
+   "detail": "PermissionDenied is only chosen when some `/proc/<pid>/fd` listing failed with EACCES. With /proc mounted hidepid=2/invisible, other users' PIDs are not listed at all, so unreadable_pids is 0. Sockets owned by other uids (Connection.uid is known) then get NotPresent 'no process holds this socket', which is a confident false statement rather than PermissionDenied as the assignment requires.",
+   "suggested_fix": "If the lookup fails and c.uid != getuid() (and we are not root), return PermissionDenied regardless of unreadable_pids."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-net/src/guided.rs",
+   "title": "thin() can keep up to 3000 samples although the field doc says at most 1500",
+   "detail": "`thin` keeps every lost probe plus every step-th probe and then `.take(MAX_KEPT_SAMPLES * 2)`. The ProbeRun.samples doc says 'thinned to at most 1500 entries'. Also, samples beyond 3000 lost probes are silently dropped, so outages late in a long run are missing from the kept series (the summary is still correct).",
+   "suggested_fix": "Fix the doc or the cap, and prefer keeping outage boundaries over arbitrary truncation."
+  }
+ ],
+ "spec_gaps": [
+  "Test harness: the assignment asks for a 'deliberately lossy/delaying UDP/TCP proxy to simulate loss, outage and jitter'. Only a UDP proxy exists (testkit::LossyUdpProxy). There is no TCP proxy, the proxy's delay knob is never used by any test, and jitter and outages for reachability probes are tested only with ScriptedProber, never over real sockets.",
+  "Conclusion logic is reported as localising gateway/local link vs DNS vs upstream vs destination, but no localisation happens when the gateway could not be probed (see the conclude.rs findings). Destination-service localisation ignores HTTP status codes.",
+  "Network tests run only on 127.0.0.1. IPv6 handling, in particular link-local resolvers and gateways (the scope id is dropped), is untested and broken.",
+  "Traceroute-like TTL probing is not implemented (optional in the assignment, disclosed). Per-process bandwidth is Unsupported with a reason (acceptable and honestly documented)."
+ ],
+ "overall": "The implementer's figure of 115 unit tests plus 3 integration tests checks out: I reran them and all pass. The parsers, DNS wire handling, cancellation, the TLS-as-data path, the URL safety checks and the \"nothing contacted by default\" guarantee are solid and well tested. No unsafe code, no shell use, no writes outside temp dirs. The dependency licences (socket2, rustls with ring, rustls-native-certs, and rcgen as a dev dependency) are GPL-3-compatible.\n\nThe weak spot is the diagnostic logic that turns measurements into verdicts. I confirmed the following with temporary 127.0.0.1-only probe tests, which I have since removed:\n- **Fault hidden when the gateway wasn't probed:** the guided conclusion reports \"No fault observed\" when every resolver is dead, and \"minor loss below 5%\" for 100% destination loss.\n- **Link-local IPv6 always fails:** link-local resolvers and gateways lose their scope id, so they fail with EINVAL. They are then reported as failing DNS or an unreachable gateway.\n- **Responsiveness grade can be wrong:** the throughput grade comes out \"Good\" when the destination loses every probe under load.\n- **Router that ignores probes gets blamed:** a gateway that drops probes is reported as a local-link Error, even when DNS through it works.\n- **Verdict says pass on a verified fault:** the guided test returns CompletedNoErrors even when it has a Verified, Severity Error fault.\n\nSmaller confirmed misses:\n- HTTP 503 is treated as \"no fault\".\n- A destination name that does not exist is reported as \"every resolver failed\".\n- A download the server cut short is reported as Completed.\n- The monitor emits nothing when an interface disappears or is re-created.\n\nSo, contrary to the report, the logic that localises faults is not finished. A user with an IPv6 link-local resolver, no default route, or a router that filters port 80 would get wrong conclusions. The repository is unchanged by this review apart from my temporary test file, which I deleted; guided.rs and throughput.rs were already modified before the review started."
+}

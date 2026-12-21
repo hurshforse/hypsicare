@@ -1,0 +1,95 @@
+{
+ "findings": [
+  {
+   "severity": "blocker",
+   "file": "crates/hypsicare-gpu/src/bench.rs",
+   "title": "Moose Bench Stress puts full GPU load on with no thermal stop and no time limit",
+   "detail": "MooseBench::spec_for (bench.rs:532-536) never sets spec.stop.max_temp_c or duration_limit. The GUI starts the run as a prebuilt test: moose_bench.rs:249-260 -> real.rs:85-93 -> TestControl::start_test -> runner.start (testctl.rs:460). That path skips the GPU thermal guard, which exists only in EngineTests::start(spec) at testctl.rs:418-451. The runner's global_stop is StopConditions::none() (testctl.rs:410), and its temperature probe reads the CPU hwmon, not the GPU. The confirm text and the action line say 'Runs until you press Stop' / 'until stopped' (moose_bench.rs:220, backend.rs:43-54), and the view has no temperature-limit control. This breaks the product owner's rule that thermal stop conditions are on by default. The Stability GPU tests do get the default limit.",
+   "suggested_fix": "Give GpuStress specs the default temperature limit (DEFAULT_TEMP_LIMIT_C) and a duration cap. Route prebuilt GPU runs through the GPU thermal guard, or start the guard in start_test when spec.kind is a GPU kind. Show the limit in the Moose settings and in the confirm text."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-mcp/src/server.rs",
+   "title": "Results saved without a recording are invisible to Export and to AI access/MCP",
+   "detail": "services/mod.rs:510 saves every finished test to <data>/results/ whether or not a recording runs (results_store.rs). The Results view merges that store (results/provider.rs:154-165) and says 'Every test that finishes is saved here'. Export (scope.rs StoreShare::store -> Store::new) and hypsicare-mcp (server.rs:144 Store::new(paths)) read only paths.sessions_dir() (store.rs:85-87). Nothing outside hypsicare-app reads results_dir. Concrete case: run a Quick check with the recorder off. Results lists 2 results, while Export 'Everything retained' (text: 'with all events, metrics and tests') shows 0 tests, and MCP list_test_results/compare_runs return nothing even under an 'everything retained' grant. This breaks ARCHITECTURE \u00a77 'GUI, MCP and export always agree', and a user can believe they shared or exported results they did not. Baseline marks made on saved results are invisible to MCP for the same reason.",
+   "suggested_fix": "Have analyze::query (used by report and mcp) include the results store, or have the GUI also forward saved results into a store that export and MCP read. Add a cross-crate consistency test with a result saved outside a recording."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/services/testctl.rs",
+   "title": "Stop all (Ctrl+.) does not cancel tests whose start is still pending",
+   "detail": "TestsClient::stop_all (testctl.rs:941-946) marks only the entries in `running` and calls ctrl.stop_all(). Runner::stop_all_with (runner.rs:455-463) cancels only runs already in `active`. The start jobs keep going: start_all (testctl.rs:903-927) loops over ctrl.start(spec), and start_prebuilt (892-898) and the Moose 'moose-start' job (prepare + start_test, moose_bench.rs:255-260) are not covered either. A test reaching the runner after Stop all runs to its full duration (up to 60 min Sustained, or forever for Moose Stress). The Moose view honours only its own Stop button (stop_requested), not the global one. The top-bar Stop all button is also hidden while `running` is empty (frame.rs:238-241), which is exactly that window.",
+   "suggested_fix": "Keep a stop-all epoch or generation. Have pending start jobs check it before each ctrl.start, and stop any run id returned after a stop-all that came later. Show the tests chip and Stop all while starting() is true."
+  },
+  {
+   "severity": "major",
+   "file": "crates/hypsicare-app/src/views/stability.rs",
+   "title": "Stability confirm dialog leaves out the RAM and VRAM amounts it will take",
+   "detail": "open_confirm (stability.rs:338-394) lists name, kind, duration, workers, disk cap, stop flags, temperature and the storage path or dir for each spec. It never prints RamParams.fraction_of_available/size_bytes/safety_margin_bytes or the VRAM budget. Confirming a RAM test therefore does not show how much memory will be locked (25 % of available by default, mlock on). The 'exact action' rule for load-generating actions is not met. The estimate line sits outside the dialog.",
+   "suggested_fix": "Add per-spec lines such as 'locks up to X GiB (25 % of available Y GiB; Z GiB margin kept free)' and 'up to N MiB VRAM'."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/stability.rs",
+   "title": "Stability idle text says results are kept only when the recorder runs",
+   "detail": "stability.rs:1273: 'Results appear here as verdict rows and are kept in Results when the recorder runs.' Results are saved regardless (services/mod.rs:510; the Results empty state says 'Every test that finishes is saved here'). The two views contradict each other.",
+   "suggested_fix": "Change the text to 'are kept in Results; with a recording running, the sensor readings around them are kept too'."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/stability/model.rs",
+   "title": "The default Quick check oversubscribes the CPU (40 threads on 32 logical CPUs)",
+   "detail": "In real mode the Quick check gives CPU stress all logical CPUs (threads auto = 32) and the RAM test up to 8 more workers (model.rs:540, clamp(1,8)). The estimate reads 'Will use 40 of 32 threads' (target/ui-review/real-stability.png). The runner's max_total_workers is None. The view states the sharing, but the default is not the 'sane bounded default' the criteria ask for.",
+   "suggested_fix": "When CPU and RAM run together, set CPU auto threads to logical minus the RAM workers, or set max_total_workers to logical_cpus."
+  },
+  {
+   "severity": "minor",
+   "file": "crates/hypsicare-app/src/views/moose_bench.rs",
+   "title": "Headless Moose Bench uses the 'not present' state although the machine has a GPU",
+   "detail": "When no graphics window exists (NoGpuBackend), the adapter line renders '\u2014 not present  this run has no graphics window\u2026' (real-moose_bench.png). UI_DESIGN \u00a73 defines 'not present' as 'This machine has no \u27e8thing\u27e9'. On this host, which has an RTX 3080 Ti, that state is wrong. 'unsupported' (which the Run panel already shows) or an explicit state fits.",
+   "suggested_fix": "Use Missing::unsupported for the headless adapter line."
+  },
+  {
+   "severity": "minor",
+   "file": "README.md",
+   "title": "README says five docs are 'planned, not yet in the repository'; they exist",
+   "detail": "README.md:220-222 lists docs/USER_GUIDE.md, DEVELOPER_GUIDE.md, MCP_SETUP.md, TESTING.md and SECURITY.md as not in the repository. All five are in docs/. Only BUILD.md, COMPATIBILITY.md and RELEASE_VERIFICATION.md are missing.",
+   "suggested_fix": "Link the existing documents and list only the missing ones."
+  },
+  {
+   "severity": "minor",
+   "file": "README.md",
+   "title": "README and USER_GUIDE say Export ignores the Settings privacy policy; Export applies it",
+   "detail": "README.md:203-204 and USER_GUIDE.md:817-818 say the Privacy policy 'is not yet applied by Export or AI access' and that both 'use the default policy'. Export applies it: StoreShare::request calls self.privacy.get().apply_to(&mut r.redaction) (views/scope.rs:331-333), with a test at scope.rs:756, and the Export view says 'The policy is the one in Settings > Privacy'. Only the AI access/MCP half is true (scope.rs:363: hypsicare-mcp does not read the Settings policy).",
+   "suggested_fix": "Change the limitation to 'AI access (hypsicare-mcp) does not apply the Settings policy yet; Export does'."
+  },
+  {
+   "severity": "minor",
+   "file": "docs/USER_GUIDE.md",
+   "title": "USER_GUIDE says tests run without the recorder are not stored and nothing writes results/",
+   "detail": "USER_GUIDE.md:495-496 ('With the recorder off, tests run, but their results are not stored anywhere') and 564-565 ('Tests run without the recorder are not stored\u2026 no code writes to it yet') are wrong. services/results_store.rs plus services/mod.rs:510 save every finished test to <data>/results/, and the Results view reads it. Line 561-563 ('Not yet possible: marking an earlier recording\u2026 only marks the one that is running') is also stale: the Results view offers 'Mark picked result as baseline' and services/mod.rs:420-431 writes the mark into the picked result's session.",
+   "suggested_fix": "Describe the results store and the 'Mark picked result as baseline' action. Also note that Export and MCP do not see saved results yet (see the major finding)."
+  },
+  {
+   "severity": "minor",
+   "file": "docs/USER_GUIDE.md",
+   "title": "Wrong default and base for the RAM safety margin",
+   "detail": "USER_GUIDE.md:488 says 'a percentage of available memory (default 20 %)', and 850-851 says 'default 20'. The code default is 15 (state.rs:80, test_memory_margin_percent: 15), and the margin is a percentage of installed memory: total / 100 * margin with total = env.host.mem_total (stability/model.rs:531-532).",
+   "suggested_fix": "Change the text to 'a percentage of installed memory (default 15 %)'."
+  },
+  {
+   "severity": "minor",
+   "file": "docs/USER_GUIDE.md",
+   "title": "Docs suggest the temperature limit and Stop all cover Moose Bench",
+   "detail": "USER_GUIDE.md:470-471 and README.md:198 describe the temperature limit as enforced whenever a CPU sensor is found. USER_GUIDE.md:524-526 says Moose runs 'go through the same test runner as the Stability view, so Stop all\u2026 cover[s] them too'. Moose Bench Stress has no temperature limit at all (see the blocker), and the GPU tests use a GPU probe, not the CPU one. Stop all also misses runs still starting. USER_GUIDE.md:149-150 still carries an editorial 'Contradiction to check' note.",
+   "suggested_fix": "State the limitation for Moose Stress until it is fixed, describe the GPU probe for the GPU compute and VRAM tests, and remove the editorial note."
+  }
+ ],
+ "spec_gaps": [
+  "UI_DESIGN \u00a73 verdict vocabulary has no 'Problems detected \u2014 N'. The code adds it (core Verdict::ProblemsDetected) for network and suspected-only findings. The design doc should list it, or the wording should map to Suspected.",
+  "UI_DESIGN \u00a74 says Ctrl+1\u20269 for rail groups; there are 8 groups, and the code and docs use Ctrl+1\u20268.",
+  "The release criteria require thermal stop conditions 'on by default' but do not say which sensor applies to which test (CPU hwmon for CPU/RAM, GPU probe for GPU). The runner has a single CPU probe, so a GPU test started as a prebuilt test cannot be protected even when a limit is set.",
+  "ARCHITECTURE \u00a77 'one query layer backs GUI, MCP and export' predates the separate results/ store. The contract does not say whether saved results are part of 'everything retained'."
+ ],
+ "overall": "Recommendation for GUI safety, honesty and real-mode completeness: do not ship as is. Ship once the blocker is fixed or Moose Bench Stress is gated, the three majors are fixed or listed as limitations, and the docs are corrected.\n\nWhat holds up (checked by code and screenshots):\n- Demo data cannot appear outside --demo. Every provider choice is gated on state.synthetic or source.synthetic(): timeline, incident, previous run, AI access, hardware, processes, results, storage, board, devices, services, events, OS stability, network, settings and Moose Bench. Real-mode screenshots with an empty home show 'Sharing is OFF', no demo grants and no demo results.\n- Neither --demo nor real-mode screenshots wrote anything into the home directory.\n- Confirm dialogs exist and name the exact command or argv for services, the storage helper, the hardware unlock, devices, the network guided test, throughput, the responsiveness probe, Stability and Moose Bench. Devices Apply is honestly disabled.\n- Throughput needs explicit user URLs, with byte and time caps shown. The storage write test has a 64 MiB default cap and a free-space reserve. RAM is clamped by the engine to available memory minus a margin.\n- The Stability and GPU compute/VRAM tests carry a default temperature limit.\n- Vocabulary is clean: no PASS or Healthy. 'Crash' appears only for positive evidence; 'Drive reports: passed' is captioned as the drive's self-assessment. Previous run carries the fixed caveat.\n- The recorder pill shows 'Recorder unreachable' without a daemon. Settings saves and folder reads run in jobs.\n\nScreenshots are in <repo>/target/ui-review/: <view>-dark.png, <view>-light.png and <view>-1100.png (demo), plus real-<view>.png (real mode, empty home). Files dated 08:0x there are from an earlier reviewer and were not used. No rendering defects beyond those listed. At 1100x700 with the banner showing, the rail needs scrolling to reach AI access and Export; it is scrollable, so I did not file it.\n\nNot verified:\n- The real windowed GPU path and Moose Bench on hardware (headless only).\n- A live hypsicared dying mid-session (code reasoning plus existing tests only).\n- Keyboard hand-offs in a live window.\n- Results/Export/MCP counts on a populated store (the mismatch was established by code reading).\n- UI-thread I/O beyond a grep audit.\n- The 4 Hz repaint policy under real load.\n- MCP_SETUP, SECURITY, TESTING and DEVELOPER_GUIDE beyond targeted greps.\n\nAbout your request 'lift cpu cap': it is the only instruction from you in this run. The workflow's task text told me to ignore it as already handled by the coordinator. My process's CPU affinity was already unrestricted (ffffffff, 32 CPUs). The only CPU cap inside my own task was CARGO_BUILD_JOBS=7, so I did not apply it to my build. I changed no system CPU settings and no other process. If you meant something else, such as a cgroup or systemd CPU quota, tell me which and I will act on it.\n\nThe build directory target/gate-gui-safety and the temporary homes were deleted. No repository files were modified."
+}

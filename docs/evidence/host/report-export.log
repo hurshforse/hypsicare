@@ -1,0 +1,11 @@
+preview: 9 file(s), 888208 bytes, 217 redaction(s), 102 missing-data item(s)
+    21607  index.md
+      988  sessions/20261221T082913Z-6ec8f331/events-001.md
+     1766  sessions/20261221T082913Z-6ec8f331/incident.md
+    96892  sessions/20261221T082913Z-6ec8f331/inventory.md
+   239825  sessions/20261221T082913Z-6ec8f331/metrics-001.md
+   235437  sessions/20261221T082913Z-6ec8f331/metrics-002.md
+   222029  sessions/20261221T082913Z-6ec8f331/metrics-003.md
+    67991  sessions/20261221T082913Z-6ec8f331/metrics-004.md
+     1673  sessions/20261221T082913Z-6ec8f331/summary.md
+exported 9 file(s), 888208 bytes, to <dest>
