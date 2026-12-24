@@ -1,8 +1,8 @@
 //! Mascot geometry and plumage tests that run without a GPU.
 
 use glam::Vec3;
-use hypsicare_gpu::moose::coat::{CoatGenerator, CoatSpec, DensityPreset, FLAG_UNDERFUR, Root, hash_roots};
-use hypsicare_gpu::moose::mesh::MeshQuality;
+use hypsicare_gpu::moose::coat::{CoatGenerator, CoatSpec, DensityPreset, FLAG_UNDERFUR, Root, barb_angle, hash_roots};
+use hypsicare_gpu::moose::mesh::{Mesh, MeshQuality, Vertex};
 use hypsicare_gpu::moose::render::MooseAssets;
 use hypsicare_gpu::testutil::shared_assets;
 
@@ -176,4 +176,287 @@ fn presets_increase_feather_geometry_and_strand_density_together() {
         assert!(mesh.vertices.iter().all(|v| v.attr == 0. || (1.0..=2.0).contains(&v.attr)));
         previous = (count, settings.total_strands());
     }
+}
+
+const QUALITIES: [MeshQuality; 4] = [MeshQuality::Low, MeshQuality::Medium, MeshQuality::High, MeshQuality::Ultra];
+
+/// The triangles of each connected part of a mesh.
+fn parts(mesh: &Mesh) -> Vec<Vec<[u32; 3]>> {
+    fn root(parent: &mut [u32], mut i: u32) -> u32 {
+        while parent[i as usize] != i {
+            parent[i as usize] = parent[parent[i as usize] as usize];
+            i = parent[i as usize];
+        }
+        i
+    }
+    let mut parent: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
+    let triangles = mesh.indices.as_chunks::<3>().0;
+    for t in triangles {
+        let a = root(&mut parent, t[0]);
+        for &i in &t[1..] {
+            let b = root(&mut parent, i);
+            parent[b as usize] = a;
+        }
+    }
+    let mut out = std::collections::BTreeMap::<u32, Vec<[u32; 3]>>::new();
+    for t in triangles {
+        out.entry(root(&mut parent, t[0])).or_default().push(*t);
+    }
+    out.into_values().collect()
+}
+
+fn corners(mesh: &Mesh, t: [u32; 3]) -> [Vec3; 3] {
+    t.map(|i| Vec3::from(mesh.vertices[i as usize].pos))
+}
+
+/// Six times the signed volume about the part's own centre: positive when it faces outwards.
+fn signed_volume(mesh: &Mesh, triangles: &[[u32; 3]]) -> f64 {
+    let centre = triangles.iter().flat_map(|&t| corners(mesh, t)).sum::<Vec3>() / (triangles.len() * 3).max(1) as f32;
+    triangles
+        .iter()
+        .map(|&t| {
+            let [a, b, c] = corners(mesh, t).map(|p| (p - centre).as_dvec3());
+            a.cross(b).dot(c)
+        })
+        .sum()
+}
+
+#[test]
+fn every_feather_and_solid_faces_outwards_and_every_quality_has_the_same_feathers() {
+    let mut feathers = Vec::new();
+    for quality in QUALITIES {
+        let assets = MooseAssets::build(quality, 1);
+        let m = &assets.meshes;
+        let (mut count, mut solids, mut inside_out) = (0, 0, 0);
+        for mesh in [&m.body, &m.antlers, &m.hooves, &m.eyes, &m.lids] {
+            for part in parts(mesh) {
+                if mesh.vertices[part[0][0] as usize].attr >= 1. {
+                    count += 1;
+                } else {
+                    solids += 1;
+                }
+                inside_out += usize::from(signed_volume(mesh, &part) <= 0.0);
+            }
+        }
+        assert!(solids > 80, "{quality:?}: only {solids} solids");
+        assert_eq!(inside_out, 0, "{quality:?}: {inside_out} of {} parts are inside out", count + solids);
+        feathers.push(count);
+    }
+    eprintln!("feathers at each quality: {feathers:?}");
+    assert!((5000..5250).contains(&feathers[0]), "{feathers:?}");
+    assert!(feathers.iter().all(|&n| n == feathers[0]), "{feathers:?}");
+}
+
+/// Feather coordinates of a vertex: along the shaft and across it.
+fn feather_uv(v: &Vertex) -> (f32, f32) {
+    (v.attr - 1., (v.color >> 24) as f32 * 2. / 255. - 1.)
+}
+
+/// Positive on a feather's outer face, negative underneath, zero on a cap.
+fn face_side(mesh: &Mesh, t: [u32; 3]) -> f32 {
+    let [a, b, c] = t.map(|i| feather_uv(&mesh.vertices[i as usize]));
+    (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)
+}
+
+#[test]
+fn feather_normals_are_those_of_the_outer_face_on_both_sides() {
+    for quality in QUALITIES {
+        let assets = MooseAssets::build(quality, 1);
+        let mesh = &assets.meshes.body;
+        let (mut top, mut under, mut flat, mut wrong) = (0, 0, 0, 0);
+        for &t in mesh.indices.as_chunks::<3>().0 {
+            let side = face_side(mesh, t);
+            if t.iter().any(|&i| mesh.vertices[i as usize].attr < 1.) || side.abs() <= 1e-6 {
+                continue;
+            }
+            let [a, b, c] = corners(mesh, t);
+            let face = (b - a).cross(c - a);
+            if face.length() < 1e-10 {
+                flat += 1;
+                continue;
+            }
+            if side > 0. {
+                top += 1;
+            } else {
+                under += 1;
+            }
+            wrong +=
+                usize::from(t.iter().any(|&i| face.dot(Vec3::from(mesh.vertices[i as usize].normal)) * side <= 0.));
+        }
+        eprintln!("{quality:?}: {top} top, {under} under, {flat} degenerate, {wrong} disagreeing");
+        assert!(top > 50_000 && under > 10_000);
+        assert!(flat * 1000 < top, "{flat} degenerate triangles");
+        assert_eq!(wrong, 0, "{quality:?}");
+    }
+}
+
+#[test]
+fn the_finest_mesh_stays_under_64_mebibytes() {
+    assert_eq!(std::mem::size_of::<Vertex>(), 40);
+    let assets = MooseAssets::build(MeshQuality::Ultra, 1);
+    let m = &assets.meshes;
+    let bytes: usize = [&m.body, &m.antlers, &m.hooves, &m.eyes, &m.lids]
+        .iter()
+        .map(|mesh| mesh.vertices.len() * 40 + mesh.indices.len() * 4)
+        .sum();
+    eprintln!("Ultra: {:.1} MiB, {} triangles", bytes as f64 / 1_048_576.0, m.triangle_count());
+    assert!(bytes < 64 * 1024 * 1024, "{bytes}");
+}
+
+fn distance_to_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> f32 {
+    let n = (b - a).cross(c - a).normalize_or_zero();
+    let q = p - n * n.dot(p - a);
+    let inside = [(a, b), (b, c), (c, a)].iter().all(|&(u, v)| (v - u).cross(q - u).dot(n) >= -1e-10);
+    if inside {
+        return n.dot(p - a).abs();
+    }
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .map(|&(u, v)| {
+            let along = ((p - u).dot(v - u) / (v - u).length_squared().max(1e-12)).clamp(0., 1.);
+            p.distance(u.lerp(v, along))
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+#[test]
+fn strands_grow_on_the_outer_faces_along_the_barbs() {
+    const CELL: f32 = 0.02;
+    let assets = shared_assets();
+    let mesh = &assets.meshes.body;
+    let key = |p: Vec3| (p / CELL).floor().as_ivec3();
+    let mut grid = std::collections::HashMap::<_, Vec<[u32; 3]>>::new();
+    for &t in mesh.indices.as_chunks::<3>().0 {
+        if t.iter().any(|&i| mesh.vertices[i as usize].attr < 1.) || face_side(mesh, t).abs() <= 1e-6 {
+            continue;
+        }
+        let [a, b, c] = corners(mesh, t);
+        let (lo, hi) = (key(a.min(b).min(c) - 1e-4), key(a.max(b).max(c) + 1e-4));
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push(t);
+                }
+            }
+        }
+    }
+    // The barb leaves the shaft at an angle that closes towards the tip.
+    let barb = |t: [u32; 3]| {
+        let [a, b, c] = corners(mesh, t);
+        let [ua, ub, uc] = t.map(|i| feather_uv(&mesh.vertices[i as usize]));
+        let (e1, e2) = (b - a, c - a);
+        let (dt1, dx1, dt2, dx2) = (ub.0 - ua.0, ub.1 - ua.1, uc.0 - ua.0, uc.1 - ua.1);
+        let det = face_side(mesh, t);
+        let pt = (e1 * dx2 - e2 * dx1) / det;
+        let px = (e2 * dt1 - e1 * dt2) / det;
+        let phi = barb_angle((ua.0 + ub.0 + uc.0) / 3.);
+        (pt.normalize() * phi.cos() + px.normalize() * (ua.1 + ub.1 + uc.1).signum() * phi.sin()).normalize()
+    };
+    let generator = generator(40_000, 2);
+    let guards = generator.guard_roots(0..10_000, 2);
+    let unders = generator.under_roots(0..10_000, 2);
+    let mut worst = 0.0f32;
+    for (roots, directed) in [(&guards, true), (&unders, false)] {
+        for r in roots.iter() {
+            let p = Vec3::from(r.pos);
+            let angle = grid
+                .get(&key(p))
+                .into_iter()
+                .flatten()
+                .filter(|&&t| face_side(mesh, t) > 0. && distance_to_triangle(p, corners(mesh, t)) < 2e-6)
+                .map(|&t| barb(t).angle_between(Vec3::from(r.dir)).to_degrees())
+                .min_by(f32::total_cmp)
+                .unwrap_or_else(|| panic!("a root off the outer faces at {p:?}"));
+            if directed {
+                worst = worst.max(angle);
+            }
+        }
+    }
+    eprintln!("largest angle between a strand and its barb: {worst} degrees");
+    assert!(worst < 25.0, "{worst}");
+}
+
+/// Distance from `p` to a triangle in the plane, 0 inside it.
+fn distance_in_plane(p: glam::Vec2, t: [glam::Vec2; 3]) -> f32 {
+    let cross = |a: glam::Vec2, b: glam::Vec2| a.perp_dot(b);
+    let sides = [0, 1, 2].map(|i| cross(t[(i + 1) % 3] - t[i], p - t[i]));
+    if sides.iter().all(|&s| s >= 0.) || sides.iter().all(|&s| s <= 0.) {
+        return 0.;
+    }
+    [0, 1, 2]
+        .into_iter()
+        .map(|i| {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            let along = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0., 1.);
+            p.distance(a.lerp(b, along))
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+#[test]
+fn guard_barbs_fray_the_edge_of_their_own_feather() {
+    let assets = shared_assets();
+    let mesh = &assets.meshes.body;
+    // The outer faces of each feather.
+    let feathers: Vec<Vec<[u32; 3]>> = parts(mesh)
+        .into_iter()
+        .map(|p| {
+            p.into_iter()
+                .filter(|&t| t.iter().all(|&i| mesh.vertices[i as usize].attr >= 1.) && face_side(mesh, t) > 1e-6)
+                .collect()
+        })
+        .collect();
+    let mut owners = std::collections::HashMap::<[i32; 3], Vec<(usize, [u32; 3])>>::new();
+    const CELL: f32 = 0.02;
+    let key = |p: Vec3| (p / CELL).floor().as_ivec3();
+    for (f, triangles) in feathers.iter().enumerate() {
+        for &t in triangles {
+            let [a, b, c] = corners(mesh, t);
+            let (lo, hi) = (key(a.min(b).min(c) - 1e-4), key(a.max(b).max(c) + 1e-4));
+            for x in lo.x..=hi.x {
+                for y in lo.y..=hi.y {
+                    for z in lo.z..=hi.z {
+                        owners.entry([x, y, z]).or_default().push((f, t));
+                    }
+                }
+            }
+        }
+    }
+    let guards = generator(40_000, 2).guard_roots(0..10_000, 2);
+    let (mut beyond, mut aligned, mut near) = (0, 0, 0);
+    for r in &guards {
+        let p = Vec3::from(r.pos);
+        let &(feather, t) = owners
+            .get(&key(p).to_array())
+            .into_iter()
+            .flatten()
+            .find(|&&(_, t)| distance_to_triangle(p, corners(mesh, t)) < 2e-6)
+            .expect("a root on a feather");
+        let [a, b, c] = corners(mesh, t);
+        let n = (b - a).cross(c - a).normalize();
+        // The local barb, from the feather coordinates of the root's triangle.
+        let [ua, ub, uc] = t.map(|i| feather_uv(&mesh.vertices[i as usize]));
+        let (e1, e2) = (b - a, c - a);
+        let det = face_side(mesh, t);
+        let pt = (e1 * (uc.1 - ua.1) - e2 * (ub.1 - ua.1)) / det;
+        let px = (e2 * (ub.0 - ua.0) - e1 * (uc.0 - ua.0)) / det;
+        let phi = barb_angle((ua.0 + ub.0 + uc.0) / 3.);
+        let barb = pt.normalize() * phi.cos() + px.normalize() * (ua.1 + ub.1 + uc.1).signum() * phi.sin();
+        aligned += usize::from(barb.angle_between(Vec3::from(r.dir)).to_degrees() < 15.);
+        // The tip at rest, seen along the normal of the root's triangle.
+        let clump = [0, 8, 16].map(|s| f32::from((r.clump >> s) as u8 as i8) / 127. * 0.04);
+        let tip = p + Vec3::from(r.dir) * r.len - Vec3::Y * r.bend * r.len + Vec3::from(clump);
+        let (x, y) = n.any_orthonormal_pair();
+        let flat = |q: Vec3| glam::Vec2::new(x.dot(q - p), y.dot(q - p));
+        let out = feathers[feather]
+            .iter()
+            .map(|&t| distance_in_plane(flat(tip), corners(mesh, t).map(flat)))
+            .fold(f32::MAX, f32::min);
+        beyond += usize::from(out > 0.0002);
+        near += usize::from(out < 0.02);
+    }
+    eprintln!("guards beyond the edge {beyond}, within 20 mm of it {near}, within 15 degrees of the barb {aligned}");
+    assert!(beyond * 10 >= guards.len() * 9, "{beyond} tips beyond the edge");
+    assert!(near * 100 >= guards.len() * 98, "{near} tips near the edge");
+    assert!(aligned * 100 >= guards.len() * 99, "{aligned} along their barbs");
 }

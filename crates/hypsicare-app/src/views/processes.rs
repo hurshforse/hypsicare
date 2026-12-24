@@ -21,8 +21,8 @@ use crate::theme::{self, Tokens};
 use crate::units::{UnitPrefs, format_bytes, format_utc_clock, format_value};
 use crate::widgets::reading::describe_state;
 use crate::widgets::{
-    DataState, StateHints, caption, chip, describe_missing, glyph, page_title, reading_label, sanitize_inline,
-    section_heading, severity_dot, state_label,
+    DataState, MasterDetail, Pane, StateHints, caption, chip, describe_missing, glyph, master_detail, page_header,
+    page_scroll, reading_label, row_keys, sanitize_inline, section_heading, severity_dot, state_label,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use egui_extras::{Column as XColumn, TableBuilder};
@@ -42,6 +42,13 @@ const DEMO_SHOWCASE_PID: u32 = 2211;
 /// How many recent events are searched for ones that mention the selected process.
 const EVENT_LOOKBACK: usize = 500;
 
+/// Width of the details panel beside the table.
+const PANEL_WIDTH: f32 = 330.0;
+/// The narrowest the table may get beside the panel; under this the details take the whole width.
+const MIN_LIST_WIDTH: f32 = 500.0;
+/// Under this height the whole page scrolls, so that the table is not squeezed away.
+const PAGE_MIN_HEIGHT: f32 = 500.0;
+
 /// The Processes view.
 pub struct ProcessesView {
     provider: Option<Arc<dyn ProcessProvider>>,
@@ -55,6 +62,8 @@ pub struct ProcessesView {
     model_version: u64,
     notes: Option<FeedNotes>,
     text: String,
+    /// Focus the search field when it is next drawn (Ctrl+F pressed over the details of a narrow window).
+    focus_pending: bool,
     tree: bool,
     hide_kernel: bool,
     gpu_only: bool,
@@ -69,6 +78,8 @@ pub struct ProcessesView {
     events: Async<Reading<Vec<Event>>>,
     events_for: Option<(u32, u64)>,
     rendered_rows: usize,
+    /// How the table was last laid out (columns, name width, details shown), to keep the selection in view.
+    layout: Option<(usize, u32, bool)>,
     refreshes: u64,
 }
 
@@ -96,6 +107,7 @@ impl Default for ProcessesView {
             model_version: 0,
             notes: None,
             text: String::new(),
+            focus_pending: false,
             tree: true,
             hide_kernel: true,
             gpu_only: false,
@@ -110,6 +122,7 @@ impl Default for ProcessesView {
             events: Async::default(),
             events_for: None,
             rendered_rows: 0,
+            layout: None,
             refreshes: 0,
         }
     }
@@ -339,29 +352,32 @@ impl ProcessesView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, "Processes");
-            ui.add_space(8.0);
-            if let (Some(m), Some(n)) = (&self.model, &self.notes) {
-                caption(
-                    ui,
-                    format!(
-                        "{} processes \u{b7} {} threads \u{b7} snapshot {} UTC",
-                        m.procs().len(),
-                        n.threads,
-                        format_utc_clock(n.taken_ms)
-                    ),
-                );
-                if n.origin == "demo" {
+        let summary = match (&self.model, &self.notes) {
+            (Some(m), Some(n)) => format!(
+                "{} processes \u{b7} {} threads \u{b7} snapshot {} UTC",
+                m.procs().len(),
+                n.threads,
+                format_utc_clock(n.taken_ms)
+            ),
+            _ => "What is running now, and what it uses".to_string(),
+        };
+        let notes = self.notes.as_ref().map(|n| (n.origin, n.skipped));
+        let loading = self.feed.is_loading() && self.model.is_some();
+        page_header(ui, &t, "Processes", &summary, |ui| {
+            // the spinner's room is kept, so that the header does not move each time the table is read
+            if loading {
+                ui.add(egui::Spinner::new().size(12.0));
+            } else {
+                ui.allocate_space(vec2(12.0, 12.0));
+            }
+            if let Some((origin, skipped)) = notes {
+                if origin == "demo" {
                     chip(ui, "synthetic data", t.info, false);
                 }
-                if n.skipped > 0 {
-                    caption(ui, format!("{} vanished while reading", n.skipped))
+                if skipped > 0 {
+                    caption(ui, format!("{skipped} vanished while reading"))
                         .on_hover_text("Processes that exited between listing /proc and reading them.");
                 }
-            }
-            if self.feed.is_loading() && self.model.is_some() {
-                ui.add(egui::Spinner::new().size(12.0));
             }
         });
     }
@@ -370,62 +386,93 @@ impl ProcessesView {
         let t = ctx.tokens();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            let width = ui.available_width().min(300.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .id_salt("processes-search")
                     .hint_text("Search name, PID, user, unit, command line")
-                    .desired_width(300.0),
+                    .desired_width(width),
             );
+            if std::mem::take(&mut self.focus_pending) || ctx.state.focus_search {
+                r.request_focus();
+            }
             if self.text.chars().count() > 200 {
                 self.text = self.text.chars().take(200).collect();
             }
-            if !self.text.is_empty() && ui.small_button("Clear").clicked() {
+            if !self.text.is_empty() && ui.button("Clear").clicked() {
                 self.text.clear();
                 r.request_focus();
             }
-            ui.separator();
-            if ui.selectable_label(self.tree, "Tree").clicked() {
+            if crate::widgets::selectable_label(ui, self.tree, "Tree")
+                .on_hover_text("Children are listed under the process that started them.")
+                .clicked()
+            {
                 self.tree = true;
             }
-            if ui.selectable_label(!self.tree, "Flat").clicked() {
+            if crate::widgets::selectable_label(ui, !self.tree, "Flat")
+                .on_hover_text("One list, sorted as a whole.")
+                .clicked()
+            {
                 self.tree = false;
             }
-            ui.separator();
-            ui.checkbox(&mut self.hide_kernel, "Hide kernel threads");
+            ui.checkbox(&mut self.hide_kernel, "Hide kernel threads")
+                .on_hover_text("Kernel threads are the kernel's own workers. They have no command line.");
             ui.checkbox(&mut self.paused, "Pause").on_hover_text("Stop refreshing so that the table holds still.");
             let gpu_known = self.notes.as_ref().is_none_or(|n| n.gpu.is_value());
-            ui.add_enabled_ui(gpu_known, |ui| {
-                ui.checkbox(&mut self.gpu_only, "GPU users only");
-            })
-            .response
-            .on_disabled_hover_text("This machine reports no per-process GPU use.");
+            // added directly, not in a disabled child `Ui`, which would not move to the next line
+            ui.add_enabled(gpu_known, egui::Checkbox::new(&mut self.gpu_only, "GPU users only"))
+                .on_hover_text("Show only processes the GPU driver reports as using the GPU.")
+                .on_disabled_hover_text("This machine reports no per-process GPU use.");
             if self.tree {
-                ui.separator();
-                if ui.small_button("Expand all").clicked() {
-                    self.collapsed.clear();
-                    self.collapse_version += 1;
-                }
-                if ui.small_button("Collapse all").clicked() {
-                    if let Some(m) = &self.model {
-                        self.collapsed =
-                            m.parents().filter(|&i| m.parent_of(i).is_some()).map(|i| m.procs()[i].pid).collect();
-                    }
-                    self.collapse_version += 1;
-                }
+                // one group of known width: the pair wraps as a whole and never runs past the edge
+                let style = egui::TextStyle::Button;
+                let pair = crate::widgets::text_width(ui, "Expand allCollapse all", &style)
+                    + 4.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x;
+                ui.allocate_ui(vec2(pair, ui.spacing().interact_size.y), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Expand all").clicked() {
+                            self.collapsed.clear();
+                            self.collapse_version += 1;
+                        }
+                        if ui.button("Collapse all").clicked() {
+                            if let Some(m) = &self.model {
+                                self.collapsed = m
+                                    .parents()
+                                    .filter(|&i| m.parent_of(i).is_some())
+                                    .map(|i| m.procs()[i].pid)
+                                    .collect();
+                            }
+                            self.collapse_version += 1;
+                        }
+                    });
+                });
             }
         });
+        let width = ui.available_width();
         if let Some(m) = self.model.as_ref().filter(|m| !m.procs().is_empty()) {
             let total = m.procs().len();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Showing {} of {} processes", self.rows.len(), total))
-                        .size(theme::SIZE_CAPTION)
-                        .color(t.text_faint),
-                );
+            let shown = visible_columns(table_width(width)).0;
+            let hidden: Vec<&str> = Col::ALL.iter().filter(|c| !shown.contains(c)).map(|c| c.title()).collect();
+            let order_note = "Sorting orders siblings, children stay under their parent.";
+            ui.horizontal_wrapped(|ui| {
+                let r = ui
+                    .label(RichText::new(format!("Showing {} of {} processes", self.rows.len(), total)).color(t.text));
                 if self.tree {
-                    caption(ui, "\u{b7} sorting orders siblings, children stay under their parent");
+                    if width < 600.0 {
+                        r.on_hover_text(order_note);
+                    } else {
+                        caption(ui, "\u{b7} sorting orders siblings, children stay under their parent");
+                    }
                 }
             });
+            if !hidden.is_empty() {
+                let mut note = format!("Hidden at this width: {}. Select a process to see them.", hidden.join(", "));
+                if let Some((c, _)) = self.sort.filter(|(c, _)| !shown.contains(c)) {
+                    note = format!("{note} Still sorted by {}.", c.title());
+                }
+                ui.add(egui::Label::new(RichText::new(note).size(theme::SIZE_CAPTION).color(t.text_faint)).wrap());
+            }
         }
     }
 
@@ -433,8 +480,7 @@ impl ProcessesView {
 
     fn waiting(&self, ui: &mut Ui) {
         ui.add_space(16.0);
-        state_label(ui, &describe_state(DataState::Waiting, None, &StateHints::default()));
-        caption(ui, "Reading the process table\u{2026}");
+        crate::widgets::loading(ui, "Reading the process table\u{2026}");
     }
 
     fn failure(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, m: &Missing) {
@@ -458,14 +504,15 @@ impl ProcessesView {
             });
     }
 
-    fn table(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let (Some(model), Some(notes)) = (&self.model, &self.notes) else { return };
+    /// Draws the table; `true` when the user chose a row.
+    fn table(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
+        let (Some(model), Some(notes)) = (&self.model, &self.notes) else { return false };
         let t = ctx.tokens();
         if model.procs().is_empty() {
             ui.add_space(16.0);
             ui.label("The system reported no processes.");
             caption(ui, "The process table was read, but it is empty.");
-            return;
+            return false;
         }
         if self.rows.is_empty() {
             ui.add_space(16.0);
@@ -480,12 +527,40 @@ impl ProcessesView {
                 self.gpu_only = false;
                 self.hide_kernel = false;
             }
-            return;
+            return false;
         }
-        let cols = visible_columns(ui.available_width());
-        let env = CellEnv { t, gpu: &notes.gpu, network: &notes.network, tree: self.tree };
+        let (cols, name_width) = visible_columns(table_width(ui.available_width()));
+        let env = CellEnv { t, gpu: &notes.gpu, network: &notes.network, tree: self.tree, name_width };
         let selected_idx = self.selected.and_then(|(p, s)| model.find(p, s));
-        let out = draw_table(ui, model, &self.rows, &cols, &env, self.sort, selected_idx);
+        // Up, Down and Enter move through the rows when no control has the keyboard.
+        let free = ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx());
+        let (up, down, enter) = if free {
+            ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                )
+            })
+        } else {
+            (false, false, false)
+        };
+        let at = selected_idx.and_then(|s| self.rows.iter().position(|r| r.idx == s));
+        let step = if up {
+            Some(at.map_or(0, |a| a.saturating_sub(1)))
+        } else if down {
+            Some(at.map_or(0, |a| (a + 1).min(self.rows.len() - 1)))
+        } else {
+            None
+        };
+        // choosing a row may open the details and narrow the table: its scroll position starts again then
+        let layout = (cols.len(), (name_width / 24.0) as u32, self.selected.is_some());
+        let reveal = at.filter(|_| self.layout != Some(layout));
+        self.layout = Some(layout);
+        let out = draw_table(ui, model, &self.rows, &cols, &env, self.sort, selected_idx, step.or(reveal));
+        let key_pick = step.map(|i| self.rows[i].idx);
+        let opened = out.clicked.is_some() || (enter && at.is_some());
         self.rendered_rows = out.rendered;
         if let Some(col) = out.sort_click {
             self.sort = next_sort(self.sort, col);
@@ -496,15 +571,17 @@ impl ProcessesView {
             }
             self.collapse_version += 1;
         }
-        if let Some(idx) = out.clicked {
+        if let Some(idx) = out.clicked.or(key_pick) {
             self.select(idx, ctx);
         }
+        opened
     }
 
-    // ---- the side panel ------------------------------------------------------------------------------
+    // ---- the details ---------------------------------------------------------------------------------
 
-    fn side_panel(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let Some(p) = self.selected_info.clone() else { return };
+    /// Draws the details of the selected process; `true` when the user closed them.
+    fn details(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, narrow: bool) -> bool {
+        let Some(p) = self.selected_info.clone() else { return false };
         let t = ctx.tokens();
         let prefs = ctx.prefs();
         let gone = self.selected_gone;
@@ -519,219 +596,207 @@ impl ProcessesView {
         let mut close = false;
         let mut select_parent = None;
         let mut open_unit: Option<String> = None;
-        egui::Panel::right("processes-side")
-            .resizable(true)
-            .default_size(330.0)
-            .size_range(280.0..=520.0)
-            .frame(
-                Frame::new()
-                    .fill(t.bg_panel)
-                    .stroke(Stroke::new(1.0, t.line))
-                    .inner_margin(Margin::same(theme::CARD_PADDING as i8)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        section_heading(ui, &sanitize_inline(&p.display_name(), 36));
-                        chip(ui, &format!("PID {}", p.pid), t.accent_2, false);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
-                                close = true;
-                            }
+        // beside the table the panel has its own frame already
+        let frame = if narrow {
+            Frame::new()
+                .fill(t.bg_panel)
+                .stroke(Stroke::new(1.0, t.line))
+                .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+                .inner_margin(Margin::same(theme::CARD_PADDING as i8))
+        } else {
+            Frame::new()
+        };
+        frame.show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("processes-details").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    section_heading(ui, &sanitize_inline(&p.display_name(), 36));
+                    chip(ui, &format!("PID {}", p.pid), t.accent_2, false);
+                    if ui.button("Close").on_hover_text("Clears the selection.").clicked() {
+                        close = true;
+                    }
+                });
+                if gone {
+                    chip(ui, "process ended \u{2014} last known values", t.warn, true);
+                }
+                ui.add_space(6.0);
+
+                subheading(ui, &t, "Command line");
+                match &p.cmdline {
+                    Reading::Value(args) if args.is_empty() => {
+                        caption(
+                            ui,
+                            if p.is_kernel_thread() {
+                                "Kernel thread: it has no command line."
+                            } else {
+                                "Empty command line (the process may be a zombie or has rewritten its title)."
+                            },
+                        );
+                    }
+                    Reading::Value(args) => {
+                        let joined: String = args.iter().map(|a| sanitize_inline(a, 400)).collect::<Vec<_>>().join(" ");
+                        Frame::new().fill(t.bg_raised).corner_radius(4).inner_margin(Margin::same(6)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(&joined).monospace().size(11.5)).wrap());
                         });
-                    });
-                    if gone {
-                        chip(ui, "process ended \u{2014} last known values", t.warn, true);
-                    }
-                    ui.add_space(6.0);
-
-                    subheading(ui, &t, "Command line");
-                    match &p.cmdline {
-                        Reading::Value(args) if args.is_empty() => {
-                            caption(
-                                ui,
-                                if p.is_kernel_thread() {
-                                    "Kernel thread: it has no command line."
-                                } else {
-                                    "Empty command line (the process may be a zombie or has rewritten its title)."
-                                },
-                            );
-                        }
-                        Reading::Value(args) => {
-                            let joined: String =
-                                args.iter().map(|a| sanitize_inline(a, 400)).collect::<Vec<_>>().join(" ");
-                            Frame::new().fill(t.bg_raised).corner_radius(4).inner_margin(Margin::same(6)).show(
-                                ui,
-                                |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.add(egui::Label::new(RichText::new(&joined).monospace().size(11.5)).wrap());
-                                },
-                            );
-                            if ui.small_button("Copy command line").clicked() {
-                                ui.ctx().copy_text(joined);
-                            }
-                        }
-                        Reading::Unavailable(m) => {
-                            state_label(ui, &describe_missing(m, &StateHints::thing("command line")));
+                        if ui.button("Copy command line").clicked() {
+                            ui.ctx().copy_text(joined);
                         }
                     }
+                    Reading::Unavailable(m) => {
+                        state_label(ui, &describe_missing(m, &StateHints::thing("command line")));
+                    }
+                }
 
-                    subheading(ui, &t, "Service / unit");
-                    match p.cgroup.value() {
-                        Some(c) => {
-                            match &c.unit {
-                                Some(u) => {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(sanitize_inline(u, 60)).monospace());
-                                    });
-                                    if u.ends_with(".service") {
-                                        if ui.button("Open unit in Services").clicked() {
-                                            open_unit = Some(u.clone());
-                                        }
-                                    } else {
-                                        caption(ui, "This is a scope, not a service; Services lists services only.");
+                subheading(ui, &t, "Service / unit");
+                match p.cgroup.value() {
+                    Some(c) => {
+                        match &c.unit {
+                            Some(u) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(sanitize_inline(u, 60)).monospace());
+                                });
+                                if u.ends_with(".service") {
+                                    if ui.button("Open unit in Services").clicked() {
+                                        open_unit = Some(u.clone());
                                     }
-                                }
-                                None => {
-                                    caption(ui, "Not part of a systemd service or scope.");
-                                }
-                            }
-                            if let Some(s) = &c.slice {
-                                caption(ui, format!("Slice: {}", sanitize_inline(s, 60)));
-                            }
-                            caption(ui, format!("Cgroup: {}", sanitize_inline(&c.path, 120)));
-                        }
-                        None => {
-                            if let Some(m) = p.cgroup.missing_reason() {
-                                state_label(ui, &describe_missing(m, &StateHints::thing("cgroup")));
-                            }
-                        }
-                    }
-
-                    subheading(ui, &t, "Details");
-                    egui::Grid::new("processes-facts").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                        fact(ui, &t, "State");
-                        ui.label(format!("{} ({})", p.state, state_word(p.state)));
-                        ui.end_row();
-                        fact(ui, &t, "User");
-                        reading_label(ui, &p.user, &StateHints::thing("process owner"), |u| sanitize_inline(u, 30));
-                        ui.end_row();
-                        fact(ui, &t, "Parent");
-                        match &parent {
-                            Some((i, pp)) => {
-                                if ui
-                                    .link(format!("{} ({})", sanitize_inline(&pp.display_name(), 24), pp.pid))
-                                    .clicked()
-                                {
-                                    select_parent = Some(*i);
+                                } else {
+                                    caption(ui, "This is a scope, not a service; Services lists services only.");
                                 }
                             }
                             None => {
-                                ui.label(format!("{} (not in this snapshot)", p.ppid));
+                                caption(ui, "Not part of a systemd service or scope.");
                             }
                         }
-                        ui.end_row();
-                        fact(ui, &t, "Children");
-                        ui.label(RichText::new(child_count.to_string()).monospace());
-                        ui.end_row();
-                        fact(ui, &t, "Threads");
-                        ui.label(RichText::new(p.num_threads.to_string()).monospace());
-                        ui.end_row();
-                        fact(ui, &t, "CPU");
-                        reading_label(ui, &p.cpu_percent, &StateHints::thing("CPU use"), |v| {
-                            format_value(Unit::Percent, *v, prefs)
-                        });
-                        ui.end_row();
-                        fact(ui, &t, "CPU time");
-                        ui.label(RichText::new(crate::units::format_seconds(p.cpu_seconds)).monospace());
-                        ui.end_row();
-                        fact(ui, &t, "Memory (resident)");
-                        ui.label(RichText::new(format_bytes(p.rss_bytes as f64)).monospace());
-                        ui.end_row();
-                        fact(ui, &t, "Memory (virtual)");
-                        ui.label(RichText::new(format_bytes(p.vsize_bytes as f64)).monospace());
-                        ui.end_row();
-                        fact(ui, &t, "Disk read");
-                        reading_label(ui, &p.io_read_bps, &StateHints::thing("disk read rate"), |v| {
-                            format_value(Unit::BytesPerSec, *v, prefs)
-                        });
-                        ui.end_row();
-                        fact(ui, &t, "Disk write");
-                        reading_label(ui, &p.io_write_bps, &StateHints::thing("disk write rate"), |v| {
-                            format_value(Unit::BytesPerSec, *v, prefs)
-                        });
-                        ui.end_row();
-                        fact(ui, &t, "Network");
-                        if let Some(n) = &notes_net {
-                            state_label(ui, &describe_missing(n, &StateHints::thing("per-process network bandwidth")));
+                        if let Some(s) = &c.slice {
+                            caption(ui, format!("Slice: {}", sanitize_inline(s, 60)));
                         }
-                        ui.end_row();
-                        if p.gpu.is_empty() {
-                            fact(ui, &t, "GPU");
-                            match &notes_gpu {
-                                Some(Reading::Unavailable(m)) => {
-                                    state_label(ui, &describe_missing(m, &StateHints::thing("per-process GPU use")));
-                                }
-                                _ => {
-                                    ui.label(RichText::new("not reported as a GPU user").color(t.text_faint));
-                                }
-                            }
-                            ui.end_row();
+                        caption(ui, format!("Cgroup: {}", sanitize_inline(&c.path, 120)));
+                    }
+                    None => {
+                        if let Some(m) = p.cgroup.missing_reason() {
+                            state_label(ui, &describe_missing(m, &StateHints::thing("cgroup")));
                         }
-                        for g in &p.gpu {
-                            fact(ui, &t, &format!("GPU {} memory", g.gpu_index));
-                            reading_label(ui, &g.vram_bytes, &StateHints::thing("GPU memory"), |v| {
-                                format_bytes(*v as f64)
-                            });
-                            ui.end_row();
-                            fact(ui, &t, &format!("GPU {} engine", g.gpu_index));
-                            reading_label(ui, &g.gpu_percent, &StateHints::thing("GPU engine use"), |v| {
-                                format_value(Unit::Percent, *v, prefs)
-                            });
-                            ui.end_row();
-                        }
-                    });
+                    }
+                }
 
-                    subheading(ui, &t, "Related events");
-                    match self.events.value() {
-                        Some(Reading::Value(list)) if list.is_empty() => {
-                            caption(ui, "No warnings or errors found for this process or its unit.");
-                            if let Some(c) = ctx.services.events.origin().caption() {
-                                caption(ui, c);
-                            }
-                        }
-                        Some(Reading::Value(list)) => {
-                            for e in list.iter().take(6) {
-                                ui.horizontal_wrapped(|ui| {
-                                    severity_dot(ui, e.severity);
-                                    ui.label(
-                                        RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim),
-                                    );
-                                    ui.label(sanitize_inline(&e.message, 110));
-                                    ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
-                                });
-                            }
-                            if let Some(c) = ctx.services.events.origin().caption() {
-                                caption(ui, c);
-                            }
-                        }
-                        Some(Reading::Unavailable(m)) => {
-                            state_label(ui, &describe_missing(m, &StateHints::thing("event log")));
-                            if !m.detail.is_empty() {
-                                caption(ui, sanitize_inline(&m.detail, 160));
+                subheading(ui, &t, "Details");
+                egui::Grid::new("processes-facts").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                    fact(ui, &t, "State");
+                    ui.label(format!("{} ({})", p.state, state_word(p.state)));
+                    ui.end_row();
+                    fact(ui, &t, "User");
+                    reading_label(ui, &p.user, &StateHints::thing("process owner"), |u| sanitize_inline(u, 30));
+                    ui.end_row();
+                    fact(ui, &t, "Parent");
+                    match &parent {
+                        Some((i, pp)) => {
+                            if ui.link(format!("{} ({})", sanitize_inline(&pp.display_name(), 24), pp.pid)).clicked() {
+                                select_parent = Some(*i);
                             }
                         }
                         None => {
-                            if let Some(e) = self.events.error() {
-                                state_label(ui, &describe_missing(e, &StateHints::thing("event log")));
-                            } else {
-                                state_label(ui, &describe_state(DataState::Waiting, None, &StateHints::default()));
-                            }
+                            ui.label(format!("{} (not in this snapshot)", p.ppid));
                         }
                     }
+                    ui.end_row();
+                    fact(ui, &t, "Children");
+                    ui.label(RichText::new(child_count.to_string()).monospace());
+                    ui.end_row();
+                    fact(ui, &t, "Threads");
+                    ui.label(RichText::new(p.num_threads.to_string()).monospace());
+                    ui.end_row();
+                    fact(ui, &t, "CPU");
+                    reading_label(ui, &p.cpu_percent, &StateHints::thing("CPU use"), |v| {
+                        format_value(Unit::Percent, *v, prefs)
+                    });
+                    ui.end_row();
+                    fact(ui, &t, "CPU time");
+                    ui.label(RichText::new(crate::units::format_seconds(p.cpu_seconds)).monospace());
+                    ui.end_row();
+                    fact(ui, &t, "Memory (resident)");
+                    ui.label(RichText::new(format_bytes(p.rss_bytes as f64)).monospace());
+                    ui.end_row();
+                    fact(ui, &t, "Memory (virtual)");
+                    ui.label(RichText::new(format_bytes(p.vsize_bytes as f64)).monospace());
+                    ui.end_row();
+                    fact(ui, &t, "Disk read");
+                    reading_label(ui, &p.io_read_bps, &StateHints::thing("disk read rate"), |v| {
+                        format_value(Unit::BytesPerSec, *v, prefs)
+                    });
+                    ui.end_row();
+                    fact(ui, &t, "Disk write");
+                    reading_label(ui, &p.io_write_bps, &StateHints::thing("disk write rate"), |v| {
+                        format_value(Unit::BytesPerSec, *v, prefs)
+                    });
+                    ui.end_row();
+                    fact(ui, &t, "Network");
+                    if let Some(n) = &notes_net {
+                        state_label(ui, &describe_missing(n, &StateHints::thing("per-process network bandwidth")));
+                    }
+                    ui.end_row();
+                    if p.gpu.is_empty() {
+                        fact(ui, &t, "GPU");
+                        match &notes_gpu {
+                            Some(Reading::Unavailable(m)) => {
+                                state_label(ui, &describe_missing(m, &StateHints::thing("per-process GPU use")));
+                            }
+                            _ => {
+                                ui.label(RichText::new("not reported as a GPU user").color(t.text_faint));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                    for g in &p.gpu {
+                        fact(ui, &t, &format!("GPU {} memory", g.gpu_index));
+                        reading_label(ui, &g.vram_bytes, &StateHints::thing("GPU memory"), |v| format_bytes(*v as f64));
+                        ui.end_row();
+                        fact(ui, &t, &format!("GPU {} engine", g.gpu_index));
+                        reading_label(ui, &g.gpu_percent, &StateHints::thing("GPU engine use"), |v| {
+                            format_value(Unit::Percent, *v, prefs)
+                        });
+                        ui.end_row();
+                    }
                 });
+
+                subheading(ui, &t, "Related events");
+                match self.events.value() {
+                    Some(Reading::Value(list)) if list.is_empty() => {
+                        caption(ui, "No warnings or errors found for this process or its unit.");
+                        if let Some(c) = ctx.services.events.origin().caption() {
+                            caption(ui, c);
+                        }
+                    }
+                    Some(Reading::Value(list)) => {
+                        for e in list.iter().take(6) {
+                            ui.horizontal_wrapped(|ui| {
+                                severity_dot(ui, e.severity);
+                                ui.label(RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim));
+                                ui.label(sanitize_inline(&e.message, 110));
+                                ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
+                            });
+                        }
+                        if let Some(c) = ctx.services.events.origin().caption() {
+                            caption(ui, c);
+                        }
+                    }
+                    Some(Reading::Unavailable(m)) => {
+                        state_label(ui, &describe_missing(m, &StateHints::thing("event log")));
+                        if !m.detail.is_empty() {
+                            caption(ui, sanitize_inline(&m.detail, 160));
+                        }
+                    }
+                    None => {
+                        if let Some(e) = self.events.error() {
+                            state_label(ui, &describe_missing(e, &StateHints::thing("event log")));
+                        } else {
+                            state_label(ui, &describe_state(DataState::Waiting, None, &StateHints::default()));
+                        }
+                    }
+                }
             });
+        });
+        let closed = close;
         if close {
             self.selected = None;
             self.selected_info = None;
@@ -743,6 +808,7 @@ impl ProcessesView {
         if let Some(u) = open_unit {
             ctx.state.open_unit(u);
         }
+        closed
     }
 }
 
@@ -777,7 +843,12 @@ impl View for ProcessesView {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         self.ensure_provider(ctx);
         let now = ui.input(|i| i.time);
+        let before = self.refreshes;
         self.absorb(ctx);
+        // the next read is due a while after this one arrived, so that a slow read is not followed at once
+        if self.refreshes != before && self.next_refresh > 0.0 {
+            self.next_refresh = now + REFRESH_SECS;
+        }
         self.events.poll();
         if !self.feed.is_loading() && (self.force_refresh || (!self.paused && now >= self.next_refresh)) {
             self.force_refresh = false;
@@ -792,15 +863,46 @@ impl View for ProcessesView {
         let q = self.query();
         self.rebuild_rows(&q);
 
-        ui.add_space(theme::SPACE);
-        self.header(ui, ctx);
-        ui.add_space(theme::SPACE);
+        page_scroll(ui, "processes-page", PAGE_MIN_HEIGHT, |ui| {
+            ui.add_space(theme::SPACE);
+            self.header(ui, ctx);
+            ui.add_space(theme::SPACE);
+            let t = ctx.tokens();
+            let name = self.selected_info.as_ref().map(|p| sanitize_inline(&p.display_name(), 48));
+            let spec =
+                MasterDetail::new("processes", name.as_deref()).panel_width(PANEL_WIDTH).min_list_width(MIN_LIST_WIDTH);
+            // nothing selected: the table has the whole width, with no empty panel beside it
+            if name.is_none() && spec.side_by_side(ui.available_width()) {
+                self.list(ui, ctx);
+            } else {
+                master_detail(ui, &t, spec, |ui, pane, ctl| match pane {
+                    Pane::List => {
+                        if self.list(ui, ctx) {
+                            ctl.open();
+                        }
+                    }
+                    Pane::Details => {
+                        // Ctrl+F needs the list and its search field back
+                        if ctl.is_narrow() && ctx.state.focus_search {
+                            ctl.close();
+                            self.focus_pending = true;
+                            ui.ctx().request_repaint();
+                        }
+                        if self.details(ui, ctx, ctl.is_narrow()) {
+                            ctl.close();
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+
+impl ProcessesView {
+    /// The controls and the table; `true` when the user chose a row.
+    fn list(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
         self.controls(ui, ctx);
         ui.add_space(theme::SPACE);
-
-        if self.selected_info.is_some() {
-            self.side_panel(ui, ctx);
-        }
         let stale_error = self.last_error.clone();
         match (self.model.is_some(), stale_error) {
             (false, Some(e)) => self.failure(ui, ctx, &e),
@@ -809,7 +911,7 @@ impl View for ProcessesView {
                 if let Some(e) = err {
                     let t = ctx.tokens();
                     let when = self.notes.as_ref().map_or(0, |n| n.taken_ms);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         chip(ui, "refresh failed", t.crit, true);
                         caption(
                             ui,
@@ -821,32 +923,48 @@ impl View for ProcessesView {
                         );
                     });
                 }
-                self.table(ui, ctx);
+                return self.table(ui, ctx);
             }
         }
+        false
     }
 }
 
 // ---- the table ----------------------------------------------------------------------------------------
 
-/// Which columns fit: the right-most ones are dropped first when the table is narrow (for example next to
-/// the side panel), so name, PID, user, CPU and memory are always there.
-fn visible_columns(width: f32) -> Vec<Col> {
-    let mut used = 0.0;
-    let mut out = Vec::new();
-    for c in Col::ALL {
-        // egui_extras puts the item spacing between two columns
-        used += col_width(c) + COL_GAP;
-        if out.len() >= 5 && used > width {
+/// The width the columns share: the free width less the scroll bar, the row inset and a little slack.
+fn table_width(available: f32) -> f32 {
+    available - 24.0
+}
+
+/// The narrowest the name column is before another column is hidden instead.
+const NAME_KEEP_WIDTH: f32 = 150.0;
+/// The narrowest the name column ever gets.
+const NAME_MIN_WIDTH: f32 = 100.0;
+
+/// The columns in the order they are hidden when the table is narrow. Name, CPU and memory are never hidden.
+const HIDE_ORDER: [Col; 8] =
+    [Col::Cgroup, Col::Unit, Col::Network, Col::Vram, Col::Gpu, Col::Disk, Col::User, Col::Pid];
+
+/// Which columns fit `width` (in display order), and the width of the name column.
+fn visible_columns(width: f32) -> (Vec<Col>, f32) {
+    let others = |cols: &[Col]| cols.iter().filter(|&&c| c != Col::Name).map(|&c| col_width(c) + COL_GAP).sum::<f32>();
+    let mut cols = Col::ALL.to_vec();
+    for drop in HIDE_ORDER {
+        let name = if cols.contains(&Col::Cgroup) { col_width(Col::Name) } else { NAME_KEEP_WIDTH };
+        if name + others(&cols) <= width {
             break;
         }
-        out.push(c);
+        cols.retain(|&c| c != drop);
     }
-    out
+    let room = width - others(&cols);
+    // with every column shown the last one takes what is left; otherwise the name does
+    let max = if cols.contains(&Col::Cgroup) { 300.0 } else { f32::INFINITY };
+    (cols, room.min(max).max(NAME_MIN_WIDTH))
 }
 
 /// Space between two table columns (the default item spacing of the theme).
-const COL_GAP: f32 = 8.0;
+const COL_GAP: f32 = 10.0;
 
 fn col_width(c: Col) -> f32 {
     match c {
@@ -854,7 +972,7 @@ fn col_width(c: Col) -> f32 {
         Col::Pid => 50.0,
         Col::User => 78.0,
         Col::Cpu => 64.0,
-        Col::Memory => 72.0,
+        Col::Memory => 76.0,
         Col::Gpu => 58.0,
         Col::Vram => 68.0,
         Col::Disk => 82.0,
@@ -883,6 +1001,7 @@ struct CellEnv<'a> {
     gpu: &'a Reading<()>,
     network: &'a Missing,
     tree: bool,
+    name_width: f32,
 }
 
 struct TableOut {
@@ -892,6 +1011,8 @@ struct TableOut {
     rendered: usize,
 }
 
+// one flat call from `table`, which owns every argument
+#[allow(clippy::too_many_arguments)]
 fn draw_table(
     ui: &mut Ui,
     model: &ProcModel,
@@ -900,27 +1021,57 @@ fn draw_table(
     env: &CellEnv<'_>,
     sort: Option<Sort>,
     selected: Option<usize>,
+    scroll_to: Option<usize>,
 ) -> TableOut {
     let t = env.t;
     let mut out = TableOut { sort_click: None, toggled: None, clicked: None, rendered: 0 };
     // Selectable labels would swallow the click that selects the row.
     ui.style_mut().interaction.selectable_labels = false;
+    // one Tab stop for the whole table: see [`crate::widgets::row_keys`]
+    let salt = ("processes-table", cols.len(), (env.name_width / 24.0) as u32);
+    row_keys::skip_resize_handles(ui, ui.scope_id().with(egui::IdSalt::new(salt)), cols.len());
+    let area = row_keys::table_rect(ui, rows.len(), ROW_HEIGHT);
+    let procs = model.procs();
+    let stop = row_keys::row_stop(
+        ui,
+        egui::Id::unique("processes-rows"),
+        area,
+        rows.len(),
+        ROW_HEIGHT,
+        selected.and_then(|s| rows.iter().position(|r| r.idx == s)),
+        |i| row_keys::row_key((procs[rows[i].idx].pid, procs[rows[i].idx].start_ticks)),
+        |i| sanitize_inline(&procs[rows[i].idx].display_name(), 60),
+    );
+    out.clicked = stop.enter.map(|i| rows[i].idx);
+    if let Some((i, open)) = stop.side
+        && env.tree
+        && rows[i].has_children
+        && rows[i].expanded != open
+    {
+        out.toggled = Some(procs[rows[i].idx].pid);
+    }
+    let mut outline = None;
     let mut builder = TableBuilder::new(ui)
-        .id_salt(("processes-table", cols.len()))
+        // column widths the user dragged are kept until the set of columns or the window width changes
+        .id_salt(salt)
         .striped(true)
         .resizable(true)
-        .sense(Sense::click())
+        .sense(Sense::CLICK)
         .auto_shrink([false, false])
         .min_scrolled_height(0.0)
         .cell_layout(Layout::left_to_right(Align::Center));
+    if let Some(row) = stop.scroll_to.or(scroll_to) {
+        builder = builder.scroll_to_row(row, None);
+    }
     for (i, c) in cols.iter().enumerate() {
+        let w = if *c == Col::Name { env.name_width } else { col_width(*c) };
         builder = if i + 1 == cols.len() {
-            builder.column(XColumn::remainder().at_least(40.0).clip(true))
+            builder.column(XColumn::remainder().at_least(w.min(col_width(*c))).clip(true))
         } else {
-            builder.column(XColumn::initial(col_width(*c)).at_least(28.0).clip(true))
+            builder.column(XColumn::initial(w).at_least(28.0).clip(true))
         };
     }
-    builder
+    let body = builder
         .header(ROW_HEIGHT + 4.0, |mut header| {
             for c in cols {
                 header.col(|ui| {
@@ -929,7 +1080,11 @@ fn draw_table(
                     ui.with_layout(layout, |ui| {
                         let text = RichText::new(c.title()).strong().color(if active.is_some() { t.text } else { t.text_dim });
                         let r = if c.sortable() {
-                            ui.add(egui::Button::new(text).frame(false))
+                            let r = ui.add(egui::Button::new(text).frame(false));
+                            if r.has_focus() {
+                                row_keys::outline(ui, r.rect.expand(2.0), ui.clip_rect());
+                            }
+                            r
                         } else if *c == Col::Network {
                             ui.label(text).on_hover_text("Per-process network bandwidth is not available: the kernel keeps no per-process network counters.")
                         } else {
@@ -947,12 +1102,16 @@ fn draw_table(
         })
         .body(|body| {
             body.rows(ROW_HEIGHT, rows.len(), |mut trow| {
-                let row = rows[trow.index()];
+                let at = trow.index();
+                let row = rows[at];
                 out.rendered += 1;
                 let p = &model.procs()[row.idx];
                 trow.set_selected(selected == Some(row.idx));
                 for c in cols {
                     trow.col(|ui| {
+                        if Some(*c) == cols.first().copied() && selected == Some(row.idx) {
+                            crate::widgets::selected_row_mark(ui);
+                        }
                         if *c == Col::Name {
                             if name_cell(ui, env, &row, p) {
                                 out.toggled = Some(p.pid);
@@ -964,11 +1123,19 @@ fn draw_table(
                         }
                     });
                 }
-                if trow.response().clicked() {
+                let response = trow.response();
+                if response.clicked() {
                     out.clicked = Some(row.idx);
+                }
+                if stop.outline == Some(at) {
+                    outline = Some(response.rect);
                 }
             });
         });
+    row_keys::follow_row(ui, &stop, &body);
+    if let Some(row) = outline {
+        row_keys::cursor_outline(ui, row, body.inner_rect.intersect(ui.clip_rect()));
+    }
     out
 }
 
@@ -988,8 +1155,14 @@ fn name_cell(ui: &mut Ui, env: &CellEnv<'_>, row: &Row, p: &ProcessInfo) -> bool
     let t = env.t;
     let mut toggled = false;
     if env.tree {
-        ui.add_space(f32::from(row.depth) * 14.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(14.0, ROW_HEIGHT - 4.0), Sense::click());
+        // a narrow name column indents less, so that deep names stay readable
+        let indent = if env.name_width < 200.0 { 7.0 } else { 14.0 };
+        // indentation stops where it would take more than half of the name column
+        let deepest = ((env.name_width * 0.5 / indent) as u16).max(8);
+        ui.add_space(f32::from(row.depth).min(f32::from(deepest)) * indent);
+        // no Tab stop per row: by keyboard the table's Left and Right arrows close and open a branch
+        let sense = if row.has_children { Sense::CLICK } else { Sense::hover() };
+        let (rect, resp) = ui.allocate_exact_size(vec2(14.0, ROW_HEIGHT - 4.0), sense);
         if row.has_children {
             let c = rect.center();
             let color = if resp.hovered() { t.text } else { t.text_dim };
@@ -1144,15 +1317,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrow_tables_drop_the_right_most_columns_first_but_keep_five() {
-        assert_eq!(visible_columns(5000.0).len(), 11);
-        // a table narrower than the sum of its columns and gaps never shows a column it cannot fit
-        let fit: f32 = visible_columns(720.0).iter().map(|c| col_width(*c) + COL_GAP).sum();
-        assert!(fit <= 720.0, "{fit}");
-        let mid = visible_columns(700.0);
-        assert!(mid.len() < 11 && mid.len() >= 5);
-        assert_eq!(&mid[..5], &Col::ALL[..5]);
-        assert_eq!(visible_columns(100.0).len(), 5);
+    fn narrow_tables_hide_columns_by_priority_and_keep_name_cpu_and_memory() {
+        assert_eq!(visible_columns(5000.0).0.len(), 11);
+        for width in [320.0, 460.0, 720.0, 1000.0, 1100.0] {
+            let (cols, name) = visible_columns(width);
+            let used: f32 =
+                cols.iter().map(|&c| if c == Col::Name { name } else { col_width(c) } + COL_GAP).sum::<f32>();
+            assert!(used - COL_GAP <= width, "{width}: {used}");
+        }
+        assert_eq!(visible_columns(100.0).0, [Col::Name, Col::Cpu, Col::Memory]);
+        assert_eq!(visible_columns(400.0).0, [Col::Name, Col::Pid, Col::Cpu, Col::Memory]);
+        assert!(visible_columns(700.0).0.contains(&Col::User));
+        assert!(!visible_columns(700.0).0.contains(&Col::Cgroup));
     }
 
     #[test]

@@ -103,3 +103,72 @@ fn opening_an_event_from_another_view_selects_it() {
         wait_for(&mut h, "its text", shown);
     }
 }
+
+#[test]
+// Narrow: rarely used filters wait behind "Filters", a row opens the details full width, Esc goes back, and an
+// evidence link from another view arrives at the details.
+fn a_narrow_window_has_a_filters_button_and_details_of_their_own() {
+    let (mut h, _home) = open_events();
+    hypsicare_app::headless::set_window_size(&mut h, (640.0, 800.0));
+    h.run_steps(8);
+    assert!(h.query_by_label("Hardware").is_none(), "the sources start folded away");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Filters").click();
+    h.run_steps(4);
+    h.get_by_label("Hardware").click();
+    wait_for(&mut h, "the counted filter", "Filters (1)");
+    h.get_by_label("Clear filters").click();
+    h.run_steps(8);
+    wait_for(&mut h, "all events", "loaded of 120,025");
+    h.query_all_by_label_contains("[demo]").next().expect("a row").click();
+    h.run_steps(6);
+    h.get_by_label("Back to the list");
+    assert!(has(&h, "Where it came from"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert!(h.query_by_label("Back to the list").is_none());
+
+    let origin = hypsicare_core::EventOrigin::new("demo", "demo:2");
+    let app = h.state_mut().app.as_mut().expect("app");
+    app.state.navigate(ViewId::Overview);
+    h.run_steps(4);
+    h.state_mut().app.as_mut().expect("app").state.open(hypsicare_app::nav::EvidenceTarget::Event(origin));
+    h.run_steps(4);
+    wait_for(&mut h, "the linked event's details", "Back to the list");
+    wait_for(&mut h, "its text", "demo-indexer.service entered failed state");
+}
+
+#[test]
+// A second link, followed while another row is still selected, to an event beyond the first page.
+fn a_link_to_an_older_event_opens_its_details_on_a_narrow_window() {
+    let (mut h, _home) = open_events();
+    hypsicare_app::headless::set_window_size(&mut h, (640.0, 800.0));
+    h.run_steps(8);
+    h.query_all_by_label_contains("[demo]").next().expect("a row").click();
+    h.run_steps(6);
+    h.get_by_label("Back to the list").click();
+    h.run_steps(6);
+    h.state_mut().app.as_mut().expect("app").state.navigate(ViewId::Overview);
+    h.run_steps(4);
+    let origin = hypsicare_core::EventOrigin::new("demo", "demo:gen:5000");
+    h.state_mut().app.as_mut().expect("app").state.open(hypsicare_app::nav::EvidenceTarget::Event(origin));
+    h.run_steps(4);
+    wait_for(&mut h, "the linked event's details", "demo:gen:5000");
+    h.get_by_label("Back to the list");
+}
+
+#[test]
+// Where an open event replaces the list, the list's controls make room for it and come back with the list.
+fn open_details_get_the_room_on_every_narrow_window() {
+    let (mut h, _home) = open_events();
+    for size in [(800.0, 600.0), (640.0, 800.0)] {
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(8);
+        h.query_all_by_label_contains("[demo]").next().expect("a row").click();
+        h.run_steps(6);
+        h.get_by_label("Back to the list");
+        assert!(h.query_by_label("Clear filters").is_none(), "{size:?}");
+        h.get_by_label("Back to the list").click();
+        h.run_steps(6);
+        h.get_by_label("Clear filters");
+    }
+}

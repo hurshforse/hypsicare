@@ -218,7 +218,9 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
         );
     }
     ui.add_space(theme::SPACE);
-    ui.horizontal_wrapped(|ui| {
+    // one item per row when the four do not fit side by side: a nested row cannot wrap
+    let stacked = ui.available_width() < 520.0;
+    let legend = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         for s in [Stage::Dns, Stage::Tcp, Stage::Tls, Stage::FirstByte] {
             let r = rep.stage(s);
@@ -242,7 +244,12 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
                 }
             });
         }
-    });
+    };
+    if stacked {
+        ui.vertical(legend);
+    } else {
+        ui.horizontal_wrapped(legend);
+    }
     ui.add_space(2.0);
     let mut facts: Vec<String> = Vec::new();
     if total > 0.0 {

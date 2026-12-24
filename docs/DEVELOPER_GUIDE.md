@@ -14,7 +14,7 @@ Related documents:
 - [SECURITY.md](SECURITY.md): threat model and reporting.
 - [ARCHITECTURE.md](ARCHITECTURE.md): the contract between crates.
 - [UI_DESIGN.md](UI_DESIGN.md): screens, states and theme tokens.
-- [SHADERS.md](SHADERS.md): WGSL shaders for Moose Bench.
+- [SHADERS.md](SHADERS.md): WGSL shaders for Hypsi Bench.
 - [COMPATIBILITY.md](COMPATIBILITY.md): tested distributions and hardware.
 - [RELEASE_VERIFICATION.md](RELEASE_VERIFICATION.md): release checks.
 
@@ -56,7 +56,7 @@ come from each crate's `Cargo.toml` and its module docs.
 | `hypsicare-sysmgmt` | library | Devices and drivers, services, the unified event model, OS stability findings. |
 | `hypsicare-health` | library | Block device map, SMART and NVMe health and self-tests, board sensors, EDAC, AER and MCE. |
 | `hypsicare-engines` | library | CPU, RAM and storage test engines, presets, the test runner and the scheduler. |
-| `hypsicare-gpu` | library | The wgpu Moose Bench renderer, the VRAM test and the GPU compute test. Shaders are in `shaders/`. |
+| `hypsicare-gpu` | library | The wgpu Hypsi Bench renderer, the VRAM test and the GPU compute test. Shaders are in `shaders/`. |
 | `hypsicare-net` | library | Network health, the guided network test, throughput and connection stages. |
 | `hypsicare-recorder` | library and `hypsicared` | The recorder daemon library and its control IPC. |
 | `hypsicare-analyze` | library | Timelines, previous-run reconstruction, incident reports, comparisons, and the query layer. |
@@ -387,7 +387,7 @@ pub trait TestSink: Send + Sync {
 with one `Verdict`.
 
 The engines live in `crates/hypsicare-engines/` (CPU, RAM, storage) and
-`crates/hypsicare-gpu/` (Moose Bench, VRAM, GPU compute). The runner is
+`crates/hypsicare-gpu/` (Hypsi Bench, VRAM, GPU compute). The runner is
 `hypsicare-engines::runner`. It starts workers with a `ResourceBudget` and gives each run its
 own `CancelToken`.
 
@@ -663,8 +663,8 @@ Rules for UI tests (ARCHITECTURE.md section 9):
 The `hypsicare` binary has these flags, from `crates/hypsicare-app/src/cli.rs`:
 
 ```
-hypsicare [--demo] [--home DIR] [--session ID] [--view VIEW] [--theme dark|light]
-hypsicare --screenshot VIEW OUT.png WxH [--demo] [--theme dark|light]
+hypsicare [--demo] [--home DIR] [--session ID] [--view VIEW] [--theme system|dark|light] [--scale PERCENT|auto]
+hypsicare --screenshot VIEW OUT.png WxH [--demo] [--theme system|dark|light] [--scale PERCENT|auto]
 hypsicare --version | --help
 ```
 
@@ -674,9 +674,11 @@ hypsicare --version | --help
 - `--view VIEW` starts on a view. The slugs are `overview`, `processes`, `hardware`,
   `stability`, `moose_bench`, `results`, `storage`, `board`, `devices`, `services`, `events`,
   `os_stability`, `network`, `timeline`, `previous_run`, `incident`, `ai_access`, `export`
-  and `settings`. Titles such as `Moose Bench` are also accepted. Case is ignored, and `-`,
+  and `settings`. Titles such as `Hypsi Bench` (and the old `Moose Bench`) are also accepted. Case is ignored, and `-`,
   `_` and space are treated alike.
-- `--theme` sets the theme.
+- `--theme` sets the theme. In screenshot and demo mode `system` is dark and the desktop is not asked.
+- `--scale` sets the interface scale (50 to 300 percent, or `auto`). A screenshot without it is drawn at 100 %;
+  `WxH` is always the size of the picture in pixels.
 - `--screenshot VIEW OUT.png WxH` renders one view offscreen to a PNG and exits. The size
   edges must be between 200 and 4096 pixels. No window is opened. No GPU adapter is chosen.
   The screenshot never writes the user's configuration.
@@ -863,7 +865,7 @@ Keep the subject line short and describe the change in plain words.
 
 - Contract and rules: [ARCHITECTURE.md](ARCHITECTURE.md).
 - Screens and states: [UI_DESIGN.md](UI_DESIGN.md).
-- Moose Bench design: [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md).
+- Hypsi Bench design: [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md).
 - Engineering review reports: `docs/evidence/reviews/` (section 16).
 
 ## 15. Known contradictions and gaps
@@ -881,7 +883,8 @@ Differences between this guide, the code and the older design documents. The cod
 - `docs/evidence/KNOWN_LIMITATIONS.md` item 63 says the top-bar search works in Processes only. The code
   makes it work in Devices, Events, Processes, Results and Services.
 - The GUI's `--demo` and `--screenshot` flags are documented from `cli.rs`. Screenshots are rendered on a
-  software adapter and the host evidence shows 19 views; a windowed launch was never tested.
+  software adapter and the host evidence shows 19 views. That evidence covers no windowed launch; later
+  runs used private KWin (Wayland) virtual desktops only.
 
 ## 16. How the project was developed
 

@@ -281,3 +281,115 @@ fn tests_in_one_session_are_compared_with_the_inventory_in_force_when_each_start
     assert_eq!(kernel.len(), 1, "{ch:?}");
     assert_eq!((kernel[0].old.as_deref(), kernel[0].new.as_deref()), (Some("6.8"), Some("6.9")), "not 6.8 to 7.0");
 }
+
+#[test]
+fn a_run_with_a_moved_view_is_not_compared_on_speed() {
+    let e = env();
+    let run = |n: u32, note: &str| {
+        let mut r = Rec::start(&e.store, n, T0 + i64::from(n) * 3_600_000, 'a');
+        let b = T0 + i64::from(n) * 3_600_000;
+        let id = r.next_run();
+        r.test_started(&id, TestKind::GpuMooseBench, "bench", b + 10 * SEC);
+        let mut res = TestResult::with_verdict(
+            id.clone(),
+            TestSpec::new(TestKind::GpuMooseBench, "bench"),
+            ts(b + 10 * SEC),
+            ts(b + 290 * SEC),
+            Verdict::CompletedNoErrors,
+        );
+        let score = |name: &str, value: f64, unit: &str| Score {
+            name: name.into(),
+            value,
+            unit: unit.into(),
+            higher_is_better: unit != "ms",
+        };
+        res.scores = vec![
+            score("Average FPS", 100.0 + f64::from(n), "fps"),
+            score("Average frame time", 10.0, "ms"),
+            score("Frames rendered", 600.0, "frames"),
+            score("GPU temperature (max)", 70.0, "C"),
+        ];
+        res.notes = vec![note.to_string()];
+        r.test_finished_result(res);
+        r.finish_at(b + 5 * MIN, EndReason::CleanStop);
+        tref(n, id)
+    };
+    let plain = run(1, "Adapter: x");
+    let untouched = run(2, "Adapter: x");
+    let moved = run(3, &format!("{}: 5 of 600 frames", hypsicare_core::VIEW_MOVED_NOTE));
+    let q = Query::new(&e.store, Scope::All);
+
+    let rep = compare(&q, &CompareRequest { baseline: plain.clone(), candidate: untouched }).unwrap();
+    assert_eq!(rep.scores.len(), 4);
+    assert!(rep.not_like_for_like.is_empty(), "{:?}", rep.not_like_for_like);
+    assert!(!rep.missing.iter().any(|m| m.contains("view")), "{:?}", rep.missing);
+    assert_eq!(rep.overclock.verdict, OverclockVerdict::NoNewInstabilitySignals);
+
+    for (baseline, candidate, side) in [(plain.clone(), moved.clone(), "candidate"), (moved, plain, "baseline")] {
+        let rep = compare(&q, &CompareRequest { baseline, candidate }).unwrap();
+        let names: Vec<&str> = rep.scores.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Frames rendered", "GPU temperature (max)"]);
+        assert_eq!(rep.not_like_for_like.len(), 1, "{:?}", rep.not_like_for_like);
+        assert!(rep.not_like_for_like[0].contains(&format!("during the {side} run")));
+        assert_eq!(rep.missing.iter().filter(|m| m.contains("view was moved")).count(), 1, "{:?}", rep.missing);
+        assert_eq!(rep.overclock.verdict, OverclockVerdict::NotComparable);
+    }
+}
+
+#[test]
+fn hypsi_bench_runs_of_different_or_unrecorded_scenes_get_no_verdict() {
+    let e = env();
+    let run = |n: u32, kind: TestKind, revision: Option<u32>| {
+        let mut r = Rec::start(&e.store, n, T0 + i64::from(n) * 3_600_000, 'a');
+        let b = T0 + i64::from(n) * 3_600_000;
+        let id = r.next_run();
+        r.test_started(&id, kind, "bench", b + 10 * SEC);
+        let mut res = TestResult::with_verdict(
+            id.clone(),
+            TestSpec::new(kind, "bench"),
+            ts(b + 10 * SEC),
+            ts(b + 290 * SEC),
+            Verdict::CompletedNoErrors,
+        );
+        res.scores = vec![Score {
+            name: "Average FPS".into(),
+            value: 100.0 + f64::from(n),
+            unit: "fps".into(),
+            higher_is_better: true,
+        }];
+        res.notes = vec!["Adapter: x".to_string()];
+        res.notes.extend(revision.map(|v| format!("{}{v}", hypsicare_core::SCENE_REVISION_NOTE)));
+        r.test_finished_result(res);
+        r.finish_at(b + 5 * MIN, EndReason::CleanStop);
+        tref(n, id)
+    };
+    let q = Query::new(&e.store, Scope::All);
+    let mut n = 0;
+    for kind in [TestKind::GpuMooseBench, TestKind::GpuStress] {
+        for (old, new, warning) in [
+            (Some(1), Some(1), None),
+            // two results from before the revision was recorded compare as they did
+            (None, None, None),
+            (Some(1), Some(2), Some("revision 1 and revision 2")),
+            (None, Some(1), Some("the baseline run does not record")),
+            (Some(1), None, Some("the candidate run does not record")),
+        ] {
+            let (a, b) = (run(n + 1, kind, old), run(n + 2, kind, new));
+            n += 2;
+            let rep = compare(&q, &CompareRequest { baseline: a, candidate: b }).unwrap();
+            let s = &rep.scores[0];
+            match warning {
+                None => {
+                    assert_eq!((s.improved, s.not_comparable), (Some(true), false), "{kind:?} {old:?} {new:?}");
+                    assert!(s.percent.is_some() && rep.not_like_for_like.is_empty(), "{:?}", rep.not_like_for_like);
+                }
+                Some(w) => {
+                    assert_eq!((s.improved, s.percent, s.not_comparable), (None, None, true), "{old:?} {new:?}");
+                    assert_eq!(rep.not_like_for_like.len(), 1, "{:?}", rep.not_like_for_like);
+                    assert!(rep.not_like_for_like[0].contains(w), "{:?}", rep.not_like_for_like);
+                    assert_eq!(rep.overclock.verdict, OverclockVerdict::NotComparable);
+                }
+            }
+        }
+    }
+}

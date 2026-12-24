@@ -4,7 +4,7 @@
 //! malformed argument becomes a [`CliError`] with a message that names the flag.
 
 use crate::nav::ViewId;
-use crate::theme::ThemeKind;
+use crate::theme::{ThemePreference, UiScale};
 use hypsicare_core::SessionId;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -27,9 +27,12 @@ pub enum CliError {
     /// `--view` named no view.
     #[error("unknown view `{0}`; the views are: {1}")]
     UnknownView(String, String),
-    /// `--theme` was neither `dark` nor `light`.
-    #[error("unknown theme `{0}`; use `dark` or `light`")]
+    /// `--theme` was not `system`, `dark` or `light`.
+    #[error("unknown theme `{0}`; use `system`, `dark` or `light`")]
     UnknownTheme(String),
+    /// `--scale` was not `auto` or a percentage in range.
+    #[error("`{0}` is not a scale; use `auto` or a percentage from 50 to 300")]
+    BadScale(String),
     /// `--session` was not a valid session id.
     #[error("`{0}` is not a valid session id")]
     BadSession(String),
@@ -81,7 +84,9 @@ pub struct Cli {
     /// `--demo`: synthetic data.
     pub demo: bool,
     /// `--theme`: theme override.
-    pub theme: Option<ThemeKind>,
+    pub theme: Option<ThemePreference>,
+    /// `--scale`: interface scale override.
+    pub scale: Option<UiScale>,
 }
 
 fn view_names() -> String {
@@ -125,7 +130,8 @@ impl Cli {
         I: IntoIterator<Item = OsString>,
     {
         let mut it = args.into_iter();
-        let mut cli = Self { mode: Mode::Window, home: None, session: None, view: None, demo: false, theme: None };
+        let mut cli =
+            Self { mode: Mode::Window, home: None, session: None, view: None, demo: false, theme: None, scale: None };
         let set_mode = |cli: &mut Self, m: Mode| -> Result<(), CliError> {
             if cli.mode != Mode::Window {
                 return Err(CliError::Conflict("only one of --version, --help and --screenshot may be given".into()));
@@ -156,10 +162,16 @@ impl Cli {
                 "--theme" => {
                     let v = text(&mut it, "--theme")?;
                     cli.theme = Some(match v.as_str() {
-                        "dark" => ThemeKind::Dark,
-                        "light" => ThemeKind::Light,
+                        "system" => ThemePreference::System,
+                        "dark" => ThemePreference::Dark,
+                        "light" => ThemePreference::Light,
                         _ => return Err(CliError::UnknownTheme(v.chars().take(20).collect())),
                     });
+                }
+                "--scale" => {
+                    let v = text(&mut it, "--scale")?;
+                    cli.scale =
+                        Some(UiScale::parse(&v).ok_or_else(|| CliError::BadScale(v.chars().take(20).collect()))?);
                 }
                 "--screenshot" => {
                     let view = parse_view(&text(&mut it, "--screenshot")?)?;
@@ -191,7 +203,8 @@ pub fn help_text() -> String {
          \x20   --session <id>                     Select a recorded session\n\
          \x20   --view <name>                      Start on a view: {views}\n\
          \x20   --demo                             Use synthetic data; nothing is read from or written to the machine\n\
-         \x20   --theme dark|light                 Override the saved theme for this run\n\
+         \x20   --theme system|dark|light          Override the saved theme for this run\n\
+         \x20   --scale <percent|auto>             Override the saved interface scale for this run (50 to 300)\n\
          \x20   --screenshot <view> <out.png> <WxH>  Render a view offscreen (no window) and exit\n\
          \x20   --version, -V                      Print the version\n\
          \x20   --help, -h                         Print this help\n",
@@ -221,7 +234,12 @@ mod tests {
         assert!(c.demo);
         assert_eq!(c.home, Some(PathBuf::from("/tmp/x")));
         assert_eq!(c.view, Some(ViewId::MooseBench));
-        assert_eq!(c.theme, Some(ThemeKind::Light));
+        assert_eq!(c.theme, Some(ThemePreference::Light));
+        assert_eq!(p(&["--theme", "system"]).expect("parses").theme, Some(ThemePreference::System));
+        assert_eq!(p(&["--scale", "150"]).expect("parses").scale, Some(UiScale::Percent(150)));
+        assert_eq!(p(&["--scale", "auto"]).expect("parses").scale, Some(UiScale::Auto));
+        assert!(matches!(p(&["--scale", "9000"]), Err(CliError::BadScale(_))));
+        assert!(matches!(p(&["--scale"]), Err(CliError::MissingValue(_))));
     }
 
     #[test]

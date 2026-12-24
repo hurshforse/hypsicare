@@ -7,10 +7,10 @@
 This guide explains what Hypsicare does, how to install and start it, and how to use each view.
 It describes the behaviour of the code in this repository at version 0.1.0. Where a feature is incomplete,
 the guide says so. Where a statement could not be confirmed, it is marked **not yet verified**. The
-complete list of known limitations is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIMITATIONS.md). No
-windowed launch of the application was ever tested: the interface was exercised with an offscreen renderer
-and screenshots, so a problem that only shows in a real window (a compositor quirk, the clipboard, window
-decorations) would not have been seen.
+complete list of known limitations is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIMITATIONS.md). Windowed
+runs were made only on private KWin (Wayland) virtual desktops on one machine with one NVIDIA card; most other
+testing used an offscreen renderer and screenshots. A problem that shows only with another compositor, on X11,
+with another graphics card, on a real monitor or in clipboard use would not have been seen.
 
 Related documents: [README.md](../README.md), [BUILD.md](BUILD.md), [COMPATIBILITY.md](COMPATIBILITY.md),
 [ARCHITECTURE.md](ARCHITECTURE.md), [UI_DESIGN.md](UI_DESIGN.md), [MCP_SETUP.md](MCP_SETUP.md)
@@ -24,7 +24,7 @@ Related documents: [README.md](../README.md), [BUILD.md](BUILD.md), [COMPATIBILI
 3. [Reading the interface](#reading-the-interface)
 4. [The recorder](#the-recorder)
 5. [Monitor: Overview, Processes, Hardware](#monitor)
-6. [Test: Stability, Moose Bench, Results](#test)
+6. [Test: Stability, Hypsi Bench, Results](#test)
 7. [Health: Storage, Board](#health)
 8. [System: Devices, Services, Events, OS stability](#system)
 9. [Network](#network)
@@ -50,7 +50,7 @@ Hypsicare is a Linux desktop diagnostics and stability suite. It has four parts:
 - `hypsicare-helper`: a small privileged helper. It runs only fixed commands, and only through `pkexec`, when you
   confirm an action that needs root (for example reading SMART data).
 
-Moose Bench is the 3D GPU benchmark inside the application.
+Hypsi Bench is the 3D GPU benchmark inside the application.
 
 Hypsicare is:
 
@@ -103,7 +103,7 @@ The install script names these same optional tools.
 ### Command-line options of `hypsicare`
 
 ```text
-hypsicare [--demo] [--home DIR] [--session ID] [--view NAME] [--theme dark|light]
+hypsicare [--demo] [--home DIR] [--session ID] [--view NAME] [--theme system|dark|light] [--scale PERCENT|auto]
 hypsicare --version | --help
 ```
 
@@ -114,7 +114,9 @@ hypsicare --version | --help
   `stability`, `moose_bench`, `results`, `storage`, `board`, `devices`, `services`, `events`, `os_stability`,
   `network`, `timeline`, `previous_run`, `incident`, `ai_access`, `export`, `settings`. The title also works
   (case and spaces ignored).
-- `--theme dark|light`: override the theme for this run only. It is not saved.
+- `--theme system|dark|light`: override the theme for this run only. It is not saved. `system` follows the
+  desktop's colour scheme; in demo and screenshot mode it is dark.
+- `--scale PERCENT|auto`: override the interface size (50 to 300 %, or automatic) for this run only.
 - `--screenshot VIEW OUT.png WxH` renders one view to a file. It is a development aid.
 
 ### First run
@@ -131,9 +133,34 @@ one exists, the command that fixes it.
 
 ### Layout
 
-The window has a top bar, a left rail with the views, the active view, and a status bar.
+The window has a top bar, a left rail with the views, the active view, and a status bar. The window can be made as
+small as 480 x 480.
 
-- **Top bar**: the recorder pill, the running-tests chip with **Stop all**, the search box, and the time range selector.
+**The menu.** The button with three bars at the top left hides and shows the rail in a wide window, and your choice is
+saved. In a window narrower than 960 points the rail is a menu that opens over the page from that button; it closes when
+you pick a view, press `Esc` or click beside it. Its foot holds the size and theme controls.
+
+**Small windows.** Nothing is lost in a small window, it is arranged differently:
+
+- A list with a details panel (Processes, Devices, Services, Results and others) shows one of the two at a time. Pick a
+  row, or **Show details**, to open the details, and **Back to the list** (or `Esc`) to return. Opened with the
+  keyboard, the details start on **Back to the list** and going back returns to the row.
+- Tables leave out their least important columns and say which. The details of a row still have the values.
+- Stability shows **Set up** and **Live run** as two pages.
+- Pages scroll up and down, each on its own. `Tab` scrolls the page to the control it moves to, and the arrow keys in a
+  table take the page along with the row.
+- The top bar shortens its texts and may put search and the time range on a second row. **Stop all** stays visible while
+  tests run. The previous-run banner becomes one line in a small or low window; point at it for the whole sentence.
+
+**First window.** It opens at 1280 x 800. On a screen that has no room for that with a title bar and a panel (1366 x 768,
+or a Full HD screen scaled to 125 % or more) it opens maximised.
+
+**Theme and size.** The buttons at the right of the status bar (in a small window: at the foot of the menu) choose
+System, Light or Dark and make the interface larger or smaller. Settings > Interface has the same choices with
+explanations. A small window cannot be enlarged without limit (in a 480 x 480 window the most is 150 %); your choice is
+kept and applies again when the window is larger.
+
+- **Top bar**: the recorder pill, the running-tests chip with **Stop all**, the search box, and the time range selector (shown on Overview, Board and Stability, the screens that follow it). In a narrow window, a screen with a search field of its own leaves the top-bar box out.
   The search box appears only in views with a text filter (Devices, Events, Processes, Results and Services); AI access
   has its own search field.
 - **Recorder pill**: `Not recording`, `Recording HH:MM:SS · size · saved N s ago`, or `Recorder unreachable`.
@@ -144,7 +171,7 @@ The window has a top bar, a left rail with the views, the active view, and a sta
   The banner never says that Linux crashed.
 - **Rail**: 19 views in 8 groups. Badges show problems: a red dot for verified errors, an amber mark for suspected
   findings, or a count.
-- **Status bar**: sampling interval, frame rate and recorder overhead.
+- **Status bar**: sampling interval, frame rate and recorder overhead, then the size and theme controls.
 
 Keyboard shortcuts (from the code):
 
@@ -153,8 +180,12 @@ Keyboard shortcuts (from the code):
 | `Ctrl+1` to `Ctrl+8` | go to a rail group; press again to step through its views |
 | `Ctrl+R` | start or stop recording |
 | `Ctrl+F` | search: the top-bar box, or the view's own search field |
+| `Tab`, then arrows and `Enter` | a table is one `Tab` stop: `Up`, `Down`, `Page Up`, `Page Down`, `Home` and `End` move the row, `Enter` picks or opens it; `Left` and `Right` close and open a branch in the process tree |
+| `Ctrl++` / `Ctrl+-` | make the interface larger or smaller |
+| `Ctrl+0` | automatic interface size |
 | `Ctrl+.` | stop all running tests, and cancel tests that are still starting |
-| `Esc` | close a dialog (answers "no") |
+| `Esc` | close a dialog (answers "no") or the menu, or go back to a list |
+| `Tab` / `Shift+Tab` | move to the next or previous control |
 
 ### Data states
 
@@ -495,6 +526,8 @@ Stress tests that load the CPU, RAM, storage and GPU, with verdicts. The view ha
 by default at 90 C (adjustable from 40 to 115 C, or switch it off). CPU and RAM tests stop at the CPU temperature
 sensor; GPU compute and VRAM tests stop at the GPU core sensor. Storage tests have no temperature limit. When the
 sensor that a test watches cannot be read, the limit is not enforced for that test and the view and the result say so.
+For GPU compute, VRAM and GPU stress tests the result also says when the sensor gave no reading for 3 seconds or
+more, at the start or part-way through.
 
 **Estimate line**: shows the threads, memory and disk writes the chosen tests will use, before you start.
 
@@ -525,22 +558,37 @@ system otherwise idle, and run several passes. The Stability view links to this 
 Every finished test is shown as a verdict row and saved to Results, with or without a recording. With a recording running,
 the sensor readings around the test are kept too (see [Results](#results)).
 
-### Moose Bench
+### Hypsi Bench
 
-A 3D benchmark of a procedurally generated animal scene that renders strands of fur on the GPU, through a
-Vulkan-capable adapter. The scene is deterministic: nothing is loaded from external model or texture files.
+A 3D benchmark of a procedurally generated feathered dinosaur (a Hypsilophodon), whose feathers are drawn as
+strands on the GPU through a Vulkan-capable adapter. The scene is deterministic: nothing is loaded from external model
+or texture files. It is a different GPU workload from the Moose Bench of 0.1.0, so do not compare scores between them.
 
 **Presets** (from the code; they set the whole quality profile):
 
 | Preset | Resolution | Strands | Simulation | Shadows | Reflections | MSAA | Frames |
 |---|---|---|---|---|---|---|---|
-| Calf | 1280×720 | Low | Guard | key 1024² | Off | ×2 | 1800 |
-| Yearling | 1920×1080 | Medium | Guard | key 2048² | Body | ×4 | 1800 |
-| Bull | 2560×1440 | High | Full | key and rims 2048² | Body and fur | ×4 | 3600 |
-| Monarch | 3840×2160 | Ultra | Full | key and rims 4096² | Body and fur | ×8 | 3600 |
+| 720p | 1280×720 | 150,000 | Guard | key 1024² | Off | ×2 | 1800 |
+| 1080p | 1920×1080 | 600,000 | Guard | key 2048² | Body | ×4 | 1800 |
+| 1440p | 2560×1440 | 2,000,000 | Full | key and rims 2048² | Body and fur | ×4 | 3600 |
+| 4K | 3840×2160 | 6,000,000 | Full | key and rims 4096² | Body and fur | ×8 | 3600 |
 
-Custom settings: strand density, simulation (Off, Guard, Full), shadows, reflections (Off, Body, Body and fur), lighting
-quality, resolution, MSAA and frame count.
+Custom settings: feather mesh, strand density, simulation (Off, Guard, Full), shadows, reflections (Off, Body, Body and
+fur), lighting quality, resolution, MSAA and frame count.
+
+**Looking around.** The preview, and the picture of a running benchmark or stress test, can be moved:
+
+- Drag to turn. `Shift` and drag (or drag with the right or middle button) to move.
+- `Ctrl` and the wheel (or a pinch) zooms. A plain wheel zooms only after you have clicked the picture; before that it
+  scrolls the page.
+- With the picture focused, the arrow keys turn, `Shift` and arrows move, `+` and `-` zoom, `Home` or `0` resets.
+- Double-click or **Reset view** goes back to the standard view. Zoom buttons sit next to it. The idle preview also has
+  **Pause rotation**, **Feather detail** and **Side view**.
+
+Moving the view while a benchmark or stress run is timing frames changes the work the card does. The picture is then
+labelled **VIEW MOVED**, the result notes how many frames were drawn from a moved view, Results does not compare that
+run's frame rates or frame times, and **Save as baseline** is off. **Reset view** restores the picture, not the run's
+comparability. An untouched run draws exactly the benchmark camera.
 
 **Modes:**
 
@@ -549,8 +597,12 @@ quality, resolution, MSAA and frame count.
   It reports frames per second, frame times, and the 1 % and 0.1 % lows.
 - **Stress**: loops the scene until you press Stop, or for at most 60 minutes. It stops itself when the GPU reaches 90 C
   and says so in the result; when no GPU temperature sensor could be read, the result states that the limit was not
-  enforced. The confirmation names both limits. Optional load transitions alternate full load and idle at a period you
-  set. The HUD and the result record GPU utilization, temperature, clocks, power, VRAM and fault indicators.
+  enforced. A sensor that stops answering during a run does not stop the run: the saved result's notes say from about
+  when (or between which times) the limit was not enforced. Both cases are shown as a warning on the result card, and
+  in the Stability view's details of the run. The confirmation of a stress run names both limits. Timed benchmark runs
+  have the same 90 C limit and carry the same notes; the standalone integrity pass has no temperature limit. Optional
+  load transitions alternate full load and idle at a period you set. The HUD and the result record GPU utilization,
+  temperature, clocks, power, VRAM and fault indicators.
 - **Integrity pass**: renders a fixed low-resolution frame twice on the same device and compares the two images
   bit for bit. A mismatch is a **Suspected** GPU or VRAM fault, not a verified one. Verified GPU errors come only
   from the compute and VRAM tests.
@@ -564,7 +616,8 @@ GPU %, temperature, clock, power and VRAM. Sensors that cannot be read show a st
 **VRAM estimate**: warns when the estimate is larger than the adapter's VRAM. It says `not known` when the total is
 not readable.
 
-**Result card** after a run: average FPS, 1 % and 0.1 % lows, frames, duration, frame time, a verdict chip and fault
+**Result card** after a run: first, any warning that the 90 C GPU temperature limit was not, or not always, enforced
+during a benchmark or stress run; then average FPS, 1 % and 0.1 % lows, frames, duration, frame time, a verdict chip and fault
 chips (device lost, GPU errors, integrity result). The adapter and driver version are printed with the result.
 The Vulkan API version is not shown, because the graphics library used does not expose it.
 
@@ -574,12 +627,15 @@ The Vulkan API version is not shown, because the graphics library used does not 
 
 **Limits and verification status**
 
-- The live preview runs on the window's GPU device and is capped at 20 frames per second. Without a graphics window
-  (headless and screenshot runs) the view shows an embedded still instead, and the adapter line says `unsupported`.
-- The only run on real GPU hardware was the Calf preset, offscreen, for 300 frames instead of 1800 (a shortened,
-  non-comparable run), with a matching integrity pass. **Not yet verified**: the live preview in a window, and the Yearling,
-  Bull and Monarch presets and the Extreme density on hardware (they were rendered only on a software Vulkan adapter).
-  The stress mode's thermal stop was exercised with a fake sensor.
+- The live preview runs on the window's GPU device. On a discrete graphics card it is drawn at 1280×720, 1920×1080 or
+  2560×1440, depending on how large the picture is; on any other adapter, or when the page is first opened during a run,
+  at 640×360. While it turns it is drawn at most once every 12 ms, so at the screen's rate on a 60 Hz screen. Without a
+  graphics window (headless and screenshot runs) the view shows an embedded still instead, and the adapter line says
+  `unsupported`.
+- Real-card runs were made on one NVIDIA RTX 3080 Ti: frame timings of all four presets, full-length offscreen runs of
+  the 1080p, 1440p and 4K presets with matching integrity passes, and, in windows on private KWin (Wayland) virtual
+  desktops, the live preview and a 1080p stress run. **Not yet verified**: a full-length 720p run, the Extreme density,
+  other graphics cards, other compositors and X11. The stress mode's thermal stop was exercised with a fake sensor.
 - Device loss is reported only through the graphics library. Vendor-specific driver reset events are not visible.
 
 ### Results
@@ -589,10 +645,19 @@ running, and Results also lists the tests found in recordings. Export, Incident,
 read these saved results too. Columns: date, test, preset, verdict, score, duration, session, and a baseline tag. The table
 is sortable and filterable by text, verdict and test kind.
 
-- Click a row to pick a **baseline**, then another row as the **candidate**. A third pick replaces the older one.
+- Click two rows to compare them. The older run is the **baseline** and the newer one the **candidate**, unless one of
+  them is marked as a baseline; **Swap** exchanges them. Marking a run while it is compared makes it the baseline,
+  also after a Swap or when the other one is marked too. A third pick replaces your earlier one. **Compare to...** on a
+  finished run arrives with that run as the candidate and asks for the earlier run.
   Swap and Clear are offered.
+- Every Hypsi Bench result records the revision of the scene it drew (the note `Hypsi scene revision: N`). When two
+  benchmark runs, or two stress runs, record different revisions, or only one records one, the comparison says so and
+  lists the scores as **not comparable**, with no better or worse and no percentage. Two results from before the
+  revision was recorded (0.1.0 or an earlier development build) carry none, so they are compared without this warning,
+  even if one drew the moose and the other an early Hypsi scene. The score column of the table still sorts all results
+  together.
 - The comparison panel shows both summaries, warnings when the two runs are not like-for-like, score changes
-  (better, worse or unchanged, in words), errors and time to first error, a settings diff, driver, kernel and BIOS
+  (better, worse, unchanged or not comparable, in words), errors and time to first error, a settings diff, driver, kernel and BIOS
   changes, side-by-side graphs on a shared axis, and failure-indicator caveats.
 - **Mark picked result as baseline** adds the note `baseline: <label>` to the saved copy of the result you picked last.
   No recording needs to be running. It asks first and changes no setting. The label `stock` declares that the settings of
@@ -699,7 +764,9 @@ A unified log of journal and kernel messages, as a table with time, severity, so
 - Selecting an event opens a detail drawer with all fields, the origin locator (with Copy), **Add to export selection** and **Show on timeline**.
 - Kernel messages may be restricted (`/dev/kmsg`). Hypsicare shows that as a state rather than hiding it.
 
-Limits: the live app keeps the newest 20,000 events per query. Totals are then lower bounds, and the view says so. An event
+Limits: the live app keeps the newest 20,000 events per query, and fewer where they are long (at most 16 MiB of
+journal text). The oldest are the ones left out. Totals are then lower bounds, and the view says how many events were
+read and from when. An event
 from a stored session, or from another boot, cannot be found by its origin in the live view. The view then says it is not
 among the loaded events. Columns have fixed widths.
 
@@ -877,6 +944,10 @@ Writes a local Markdown report of your data. Nothing is uploaded.
 
 Missing data is written as a statement, for example `gap`, `unavailable` or `no samples`, never as `0`.
 
+When hand-picked entries leave the incident and previous-run reports out, **Export the whole recording, with these
+reports** takes the recording named on the first card, with both reports. It never widens the export to every stored
+recording.
+
 ## Settings
 
 Settings are grouped in sections.
@@ -888,7 +959,9 @@ Settings are grouped in sections.
   - Buttons: **Save**, **Save and apply now**, **Revert**, **Defaults**. Inline errors use the recorder's own limits.
   - Network monitor and event severity changes need a recorder restart. The view says so.
   - **Start on login** shows the unit and the exact command `systemctl --user enable|disable hypsicared.service` in a confirmation.
-- **Interface**: theme (dark is the default), repaint cap, and units (°C or °F).
+- **Interface**: theme (System, Light or Dark; dark is the default), size (Automatic or a percentage from 75 to 200),
+  repaint cap, and units (°C or °F). System follows the desktop's colour scheme; if the desktop does not report one,
+  Hypsicare uses dark and says so here.
 - **Tests**: default worker count (automatic, or a fixed value from 1 to 4096) and the memory safety margin, a percentage of
   installed memory that the view accepts from 5 to 50 (default 15).
 - **Privacy**: the redaction policy for addresses (mask every address except loopback, the default; or keep private and
@@ -932,7 +1005,7 @@ driver resets are shown in OS stability.
 Hypsicare does not change clocks, voltages, power limits, firmware or drivers. Use your board or GPU vendor's tools
 or the BIOS, and record each change.
 
-- **Set a baseline first.** Restore the stock settings. Run the same test or Moose Bench preset with the recorder on.
+- **Set a baseline first.** Restore the stock settings. Run the same test or Hypsi Bench preset with the recorder on.
   Then, in Results, click **Mark current recording as baseline** with the label `stock`. That label declares the settings
   in the recording are your restored stock settings.
 - **Change one setting at a time.** Run the same preset, duration and conditions, with recording on.
@@ -955,12 +1028,12 @@ The complete, grouped list is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIM
 
 **What was not tested**
 
-- No windowed launch was tested (see the top of this guide). The polkit authentication prompt was never exercised.
+- Windows were tested only on private KWin (Wayland) virtual desktops (see the top of this guide). The polkit authentication prompt was never exercised.
 - Full-power stress tests were not run on real hardware. Thermal behaviour, throttling and failure detection under
   sustained maximum load are unproven. Hard power loss durability could not be tested.
 - Live evidence is one machine with one NVIDIA GPU. The AMD and Intel GPU collectors, EDAC rank layout, NVMe multipath,
   SCSI/SAS self-tests, real `enx`/`wlx` interfaces and mounted FAT volumes were exercised by tests, not hardware.
-- Moose Bench: only Calf, 300 frames offscreen, ran on a real GPU (see [Moose Bench](#moose-bench)).
+- Hypsi Bench ran on one real GPU only, and not every preset at full length (see [Hypsi Bench](#hypsi-bench)).
 
 **Recording and previous-run analysis**
 
@@ -984,8 +1057,9 @@ The complete, grouped list is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIM
 - The rail badges for Devices and OS stability refresh at most every 5 minutes and Services every minute, and only while the
   view is not open. Nothing runs while the application is closed.
 - Export has no native folder dialog, only the in-app chooser.
-- The rail scrolls at 720 px height. Characters that no bundled font has (for example CJK) render as a boxed placeholder.
-  Dense layouts at the minimum window size (Devices table, Moose Bench) truncate text.
+- In a low window the rail scrolls. Characters that no bundled font has (for example CJK) render as a boxed placeholder.
+  In narrow windows table cells and long values are cut with an ellipsis; point at one, or open the row's details, for
+  the whole value.
 - Stop all and the stability confirmation dialog were verified by unit tests and code reading, not in a window.
 - Devices "Apply" is disabled on a real machine.
 
@@ -1041,7 +1115,8 @@ from the chip. Trust the reading, not the label.
 
 **Wayland or X11.**
 The application is built with both backends. This guide does not claim how either session behaves beyond that.
-**Not yet verified** on both: the live Moose Bench preview, and window behaviour under each compositor.
+The live Hypsi Bench preview and window behaviour were checked only on private KWin (Wayland) virtual desktops.
+**Not yet verified**: X11 and other compositors.
 
 **The machine has no systemd.**
 Services explains what is unavailable. Use `hypsicared run --detach` for the recorder, and set up start at login
@@ -1058,7 +1133,7 @@ overloaded collector. A stopped recording alone does not show that Linux crashed
 **The previous-run banner appeared after a power cut.**
 This is expected. Sudden power loss can lose the last few seconds of data. The rest of the recording is still readable.
 
-**Moose Bench reports a VRAM warning.**
+**Hypsi Bench reports a VRAM warning.**
 The estimate is larger than the adapter's VRAM, or the VRAM total is not readable. Choose a smaller preset.
 
 **A test result is missing from Results.**

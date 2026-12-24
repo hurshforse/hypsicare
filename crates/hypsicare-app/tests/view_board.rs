@@ -93,3 +93,28 @@ fn edac_absence_is_stated_not_hidden() {
         h.query_all_by_label_contains("EDAC").count()
     );
 }
+
+/// The sensor cards keep their tables at the usual window sizes and sit side by side on a wide one.
+#[test]
+fn sensor_tables_stay_tables_and_pair_up_on_a_wide_window() {
+    let (mut h, _home) = open_board();
+    for (width, side_by_side) in [(1100.0, false), (1280.0, false), (1920.0, true)] {
+        hypsicare_app::headless::set_window_size(&mut h, (width, 2800.0));
+        h.run_steps(8);
+        assert_eq!(h.query_all_by_label("Sensor").count(), 4, "every group is a table at {width}");
+        let top = |name: &str| h.get_by_label(name).rect().min.y;
+        assert_eq!((top("Temperatures") - top("Fans")).abs() < 1.0, side_by_side, "at {width}");
+    }
+}
+
+#[test]
+fn long_explanations_keep_a_readable_line_length_on_a_wide_window() {
+    let (mut h, _home) = open_board();
+    hypsicare_app::headless::set_window_size(&mut h, (1920.0, 2800.0));
+    h.run_steps(8);
+    let widest = h
+        .query_all_by_label_contains("no EDAC memory controller is registered")
+        .map(|n| n.rect().width())
+        .fold(0.0_f32, f32::max);
+    assert!(widest > 100.0 && widest < 600.0, "{widest}");
+}

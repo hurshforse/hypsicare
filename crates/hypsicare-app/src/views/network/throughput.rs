@@ -7,10 +7,11 @@ use super::forward::Forwarder;
 use super::paint::{card, key, ms, value_or_state};
 use super::provider::{Env, Progress, ThroughputOutcome, UrlCheck, check_url, url_authority};
 use super::runner::{NetRunHandle, Tee, rebind_evidence};
+use super::{detail_prose, small_prose};
 use crate::theme::{self, SeriesKind, Theme};
 use crate::units::{format_bytes, format_value};
 use crate::widgets::{
-    ConfirmRequest, GraphPoint, GraphSeries, PasswordPrompt, StateHints, TimeGraph, XLabels, caption, chip,
+    ConfirmRequest, GraphPoint, GraphSeries, PasswordPrompt, StateHints, TimeGraph, XLabels, caption, card_grid, chip,
     describe_missing, sanitize_inline, section_heading, state_label, verdict_chip,
 };
 use egui::{RichText, Ui};
@@ -62,7 +63,7 @@ fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &R
         match r {
             Reading::Unavailable(m) => {
                 state_label(ui, &describe_missing(m, &StateHints::thing(&format!("{} result", name.to_lowercase()))));
-                caption(ui, sanitize_inline(&m.detail, 220));
+                detail_prose(ui, sanitize_inline(&m.detail, 220));
             }
             Reading::Value(d) => {
                 caption(ui, format!("endpoint {}", sanitize_inline(&d.host, 80)));
@@ -84,9 +85,10 @@ fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &R
                             .monospace(),
                     );
                     ui.end_row();
+                });
+                ui.horizontal_wrapped(|ui| {
                     key(ui, &t, "Ended");
                     ui.label(RichText::new(stop_words(d.stopped_by)).color(if bad { t.crit } else { t.text_dim }));
-                    ui.end_row();
                 });
                 let pts: Vec<GraphPoint> =
                     d.points.iter().map(|p| GraphPoint::value(p.t_ms as f64, p.bits_per_sec)).collect();
@@ -113,27 +115,34 @@ fn responsiveness_block(ui: &mut Ui, th: &Theme, r: &Reading<Responsiveness>) {
         match r {
             Reading::Unavailable(m) => {
                 state_label(ui, &describe_missing(m, &StateHints::thing("responsiveness figure")));
-                caption(ui, sanitize_inline(&m.detail, 220));
+                detail_prose(ui, sanitize_inline(&m.detail, 220));
             }
             Reading::Value(r) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("{:.0} round trips per minute", r.rpm)).monospace().size(18.0));
-                    let (text, color) = match r.grade {
-                        Grade::Good => ("Good", t.ok),
-                        Grade::Fair => ("Fair", t.warn),
-                        Grade::Poor => ("Poor", t.crit),
-                    };
+                ui.label(RichText::new(format!("{:.0} round trips per minute", r.rpm)).monospace().size(18.0));
+                let (text, color) = match r.grade {
+                    Grade::Good => ("Good", t.ok),
+                    Grade::Fair => ("Fair", t.warn),
+                    Grade::Poor => ("Poor", t.crit),
+                };
+                // on its own row: a chip does not wrap, so beside the figure it can widen the column
+                ui.horizontal(|ui| {
                     chip(ui, text, color, false)
                         .on_hover_text("Graded from the latency added while the link is busy, and from loss.");
                 });
-                egui::Grid::new("tp-resp").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-                    key(ui, &t, "Added latency");
+                // one wrapping line each: in a grid the longest pair is wider than a narrow column
+                let line = |ui: &mut Ui, name: &str, add: &dyn Fn(&mut Ui)| {
+                    ui.horizontal_wrapped(|ui| {
+                        key(ui, &t, name);
+                        add(ui);
+                    });
+                };
+                line(ui, "Added latency", &|ui| {
                     ui.label(RichText::new(format!("+{}", ms(r.added_ms))).monospace());
-                    ui.end_row();
-                    key(ui, &t, "Median idle / loaded");
+                });
+                line(ui, "Median idle / loaded", &|ui| {
                     ui.label(RichText::new(format!("{} / {}", ms(r.idle_p50_ms), ms(r.loaded_p50_ms))).monospace());
-                    ui.end_row();
-                    key(ui, &t, "Loss under load");
+                });
+                line(ui, "Loss under load", &|ui| {
                     value_or_state(
                         ui,
                         &Reading::Value(r.loaded_loss_pct),
@@ -141,9 +150,8 @@ fn responsiveness_block(ui: &mut Ui, th: &Theme, r: &Reading<Responsiveness>) {
                         &StateHints::default(),
                         |v| format!("{v:.1} %"),
                     );
-                    ui.end_row();
                 });
-                // a sentence of its own: in a grid cell it would run past the narrow third column
+                // a sentence of its own, below the figures
                 ui.label(
                     RichText::new(format!(
                         "Measured against the {} during {}.",
@@ -269,7 +277,8 @@ impl ThroughputPanel {
 
     fn url_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, enabled: bool) -> UrlCheck {
         let l = ui.label(label);
-        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(250.0).interactive(enabled))
+        let width = ui.available_width().min(420.0);
+        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).interactive(enabled))
             .labelled_by(l.id);
         if value.len() > 2100 {
             *value = value.chars().take(2100).collect();
@@ -284,17 +293,19 @@ impl ThroughputPanel {
         let t = th.tokens;
         let running = self.run.is_active();
         card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Throughput and responsiveness");
                 ui.label(RichText::new("optional").color(t.text_dim));
             });
-            caption(
+            small_prose(
                 ui,
+                t.text_faint,
                 "Nothing is contacted by default. Enter the address of a server you choose: any HTTP(S) address that serves a large file for download and/or accepts POST uploads.",
             );
             let base = env.provider.throughput_base();
-            caption(
+            small_prose(
                 ui,
+                t.text_faint,
                 format!(
                     "Transfers stop after {} or {:.0} s per direction (hard limit {} and {:.0} s).",
                     format_bytes(base.max_bytes_per_direction as f64),
@@ -304,18 +315,15 @@ impl ThroughputPanel {
                 ),
             );
             ui.add_space(theme::SPACE);
-            let (mut dl_check, mut ul_check) = (UrlCheck::Empty, UrlCheck::Empty);
-            ui.horizontal_wrapped(|ui| {
-                dl_check = Self::url_field(
-                    ui,
-                    "Download URL",
-                    &mut self.download,
-                    "https://your-server.example/large-file",
-                    !running,
-                );
-                ul_check =
-                    Self::url_field(ui, "Upload URL", &mut self.upload, "https://your-server.example/upload", !running);
-            });
+            let dl_check = Self::url_field(
+                ui,
+                "Download URL",
+                &mut self.download,
+                "https://your-server.example/large-file",
+                !running,
+            );
+            let ul_check =
+                Self::url_field(ui, "Upload URL", &mut self.upload, "https://your-server.example/upload", !running);
             for (what, c) in [("download", &dl_check), ("upload", &ul_check)] {
                 if let UrlCheck::Invalid(why) = c {
                     ui.label(RichText::new(format!("The {what} address cannot be used: {why}.")).color(t.crit));
@@ -327,7 +335,7 @@ impl ThroughputPanel {
                 _ => None,
             };
             let (dl, ul) = (valid(&dl_check), valid(&ul_check));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let can = !running && !busy_other && !any_invalid && (dl.is_some() || ul.is_some());
                 if ui.add_enabled(can, egui::Button::new("Run throughput test\u{2026}")).clicked() {
                     self.ask(ctx, env, dl.clone(), ul.clone());
@@ -339,15 +347,22 @@ impl ThroughputPanel {
                 }
                 if dl.is_none() && ul.is_none() && !any_invalid && !running {
                     caption(ui, "Enter at least one address to enable the test.");
+                } else if busy_other && !running {
+                    caption(ui, "The guided test is running; wait for it to finish or stop it first.");
                 }
             });
             ui.add_space(theme::SPACE);
             if running {
                 let p = self.progress.get();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     match p.fraction {
                         Some(f) => {
-                            ui.add(egui::ProgressBar::new(f.clamp(0.0, 1.0)).desired_width(260.0).show_percentage());
+                            ui.add(
+                                egui::ProgressBar::new(f.clamp(0.0, 1.0))
+                                    .fill(t.progress_fill(t.accent))
+                                    .desired_width(ui.available_width().min(260.0))
+                                    .show_percentage(),
+                            );
                         }
                         None => {
                             ui.spinner();
@@ -361,7 +376,7 @@ impl ThroughputPanel {
             let Some(out) = self.result.as_ref() else {
                 if let Some(e) = self.run.error() {
                     state_label(ui, &describe_missing(e, &StateHints::thing("throughput result")));
-                    caption(ui, sanitize_inline(&e.detail, 240));
+                    detail_prose(ui, sanitize_inline(&e.detail, 240));
                 } else if self.stopped {
                     caption(ui, "The test was stopped. No result was kept.");
                 }
@@ -374,10 +389,11 @@ impl ThroughputPanel {
                 ui.label(RichText::new(sanitize_inline(&f.summary, 260)).color(t.warn));
             }
             ui.add_space(theme::SPACE);
-            ui.columns(3, |cols| {
-                direction_block(&mut cols[0], &th, ctx, "Download", &out.report.download);
-                direction_block(&mut cols[1], &th, ctx, "Upload", &out.report.upload);
-                responsiveness_block(&mut cols[2], &th, &out.report.responsiveness);
+            let report = &out.report;
+            card_grid(ui, 3, 280.0, 3, |ui, i| match i {
+                0 => direction_block(ui, &th, ctx, "Download", &report.download),
+                1 => direction_block(ui, &th, ctx, "Upload", &report.upload),
+                _ => responsiveness_block(ui, &th, &report.responsiveness),
             });
             self.forward.show(ui, ctx);
         });

@@ -21,6 +21,7 @@ pub mod long_range;
 pub mod recorder;
 pub mod results_store;
 pub mod source;
+pub mod system_theme;
 pub mod testctl;
 
 use crate::repaint::RepaintGate;

@@ -105,8 +105,8 @@ Each row says which level applies and what was exercised. "Not exercised" lists 
 
 | Server | Level | What was exercised | Not exercised |
 |---|---|---|---|
-| Wayland | **D** for windowed operation. **C** for offscreen rendering (software Vulkan, headless). | Offscreen rendering and screenshots. The display server is detected and shown in the Hardware view (tested in `hypsicare-app`). | No window was ever opened. The dlopen'd Wayland libraries, decorations, clipboard and drag handling are untested (limitation 1). |
-| X11 | **D** for windowed operation. **C** for offscreen rendering. | As Wayland. | As Wayland. |
+| Wayland | **D** for windowed operation. **C** for offscreen rendering (software Vulkan, headless). | Offscreen rendering and screenshots. The display server is detected and shown in the Hardware view (tested in `hypsicare-app`). | Windowed runs were made only on private KWin virtual desktops (one NVIDIA card); they are not part of the repository evidence. Other compositors, a real monitor and the clipboard are untested. |
+| X11 | **D** for windowed operation. **C** for offscreen rendering. | As the offscreen part of Wayland. | No window was opened under X11. |
 
 The development host ran its headless checks with `DISPLAY` and `WAYLAND_DISPLAY` unset. The desktop session type
 of the host is not recorded in the evidence.
@@ -123,6 +123,9 @@ The bounded real-GPU smoke run that was done (`docs/evidence/host/gpu-smoke.json
 - Moose Bench, Calf preset: 300 frames at 1280x720 offscreen, with an integrity pass (two renders bit-identical).
   The file marks this run as **not comparable** with a full run (1800 frames). Yearling, Bull, Monarch and the
   Extreme density were not rendered on hardware.
+
+That was the earlier moose scene. The feathered Hypsi Bench scene was later timed on an RTX 3080 Ti at all four presets
+and run at full length, offscreen, at 1080p, 1440p and 4K. The Extreme density was not rendered on hardware.
 - VRAM test: 64 MiB, zero mismatches.
 - GPU compute: about 2 s sustained, 8187 verified executions, zero mismatches.
 
@@ -210,7 +213,7 @@ A-level unless real hardware ran the test.
 
 These points are not confirmed by the repository evidence:
 
-- Any windowed run on Wayland or X11 (level D).
+- Any windowed run on X11, on a Wayland compositor other than KWin, or on a real monitor (level D). The KWin virtual-desktop runs of section 4 are not part of the repository evidence.
 - The polkit prompt and any real privileged action through `pkexec` (level D).
 - A live connection from Claude Desktop, Claude Code, a remote connector or ChatGPT (level D).
 - Full-power stress on any machine, including the development host (not run).

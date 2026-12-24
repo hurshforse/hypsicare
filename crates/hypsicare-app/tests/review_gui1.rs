@@ -71,6 +71,12 @@ fn show_on_timeline_names_the_metric_of_the_expanded_card() {
     h.run_steps(30);
     // the link was followed: the Timeline is shown with a network metric picked, not CPU
     assert_eq!(app(&h).current_view(), ViewId::Timeline);
+    // the recording is read on a worker thread: wait for the lane, not for a number of frames
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !all_texts(&h).iter().any(|t| t.contains("receive graph")) && std::time::Instant::now() < end {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let texts = all_texts(&h);
     assert!(texts.iter().any(|t| t.contains("receive graph")), "the network lane is on the Timeline: {texts:?}");
     assert!(

@@ -45,6 +45,13 @@ const TEST_ROW_H: f32 = 18.0;
 const EVENTS_H: f32 = 40.0;
 const SMALL_H: f32 = 20.0;
 const PICK_TOLERANCE_PX: f64 = 6.0;
+/// Under this width the lane names sit above their lanes instead of in a column left of them.
+const STACKED_BELOW: f32 = 560.0;
+/// Height of the name strip above a lane in the stacked layout (one line, and two for a graph).
+const STRIP_H: f32 = 16.0;
+const GRAPH_STRIP_H: f32 = 30.0;
+/// Half the width of a time label on the axis, so that the outermost ones are not cut off.
+const TICK_HALF_W: f32 = 26.0;
 
 /// The kinds of row in the stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,13 +251,20 @@ struct Layout {
     test_rows: Vec<usize>,
 }
 
-fn layout(tl: &Timeline, graph_h: f32) -> Layout {
+fn layout(tl: &Timeline, graph_h: f32, stacked: bool) -> Layout {
     let bars: Vec<(i64, i64)> = tl.lanes.tests.iter().map(|b| (b.range.start_ms, b.range.end_ms)).collect();
     let test_rows = pack_rows(&bars);
     let n_test_rows = test_rows.iter().copied().max().map_or(1, |m| m + 1).min(8);
     let mut rows = Vec::new();
     let mut y = 0.0;
     let mut push = |row: Row, h: f32, y: &mut f32| {
+        if stacked {
+            *y += match row {
+                Row::Axis => 0.0,
+                Row::Metric(_) => GRAPH_STRIP_H,
+                _ => STRIP_H,
+            };
+        }
         rows.push((row, *y, h));
         *y += h + 2.0;
     };
@@ -261,7 +275,12 @@ fn layout(tl: &Timeline, graph_h: f32) -> Layout {
     push(Row::Services, SMALL_H, &mut y);
     push(Row::Notes, SMALL_H, &mut y);
     for i in 0..tl.lanes.metrics.len() {
-        push(Row::Metric(i), graph_h, &mut y);
+        // a lane with nothing to draw stays small, so that tall windows are not filled with empty blocks
+        let drawn = tl.lanes.metrics[i]
+            .series
+            .value()
+            .is_some_and(|s| s.series.buckets.iter().any(|b| b.stats.as_ref().is_some_and(|st| st.avg.is_finite())));
+        push(Row::Metric(i), if drawn { graph_h } else { graph_h.min(88.0) }, &mut y);
     }
     Layout { rows, total: y, test_rows }
 }
@@ -645,13 +664,15 @@ impl LaneState {
         let th = theme::current(ui.ctx());
         let t = th.tokens;
         let mut out = LaneOutput::default();
-        let lay = layout(tl, opts.graph_height);
         let width = ui.available_width().max(200.0);
+        let stacked = width < STACKED_BELOW;
+        let label_w = if stacked { 0.0 } else { LABEL_W };
+        let lay = layout(tl, opts.graph_height, stacked);
         let sense = if opts.interactive { Sense::click_and_drag() } else { Sense::hover() };
         let (rect, resp) = ui.allocate_exact_size(vec2(width, lay.total), sense);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Timeline lanes"));
         let mut mapper =
-            Mapper { x0: rect.left() + LABEL_W + Y_AXIS_W, x1: rect.right() - RIGHT_PAD, v: self.effective_view(tl) };
+            Mapper { x0: rect.left() + label_w + Y_AXIS_W, x1: rect.right() - RIGHT_PAD, v: self.effective_view(tl) };
         if mapper.x1 - mapper.x0 < 40.0 {
             return out;
         }
@@ -731,6 +752,9 @@ impl LaneState {
                     Row::Metric(i) => tl.lanes.metrics.get(*i).map(lane_label).unwrap_or_default(),
                     r => row_name(*r).to_string(),
                 };
+                if stacked {
+                    continue;
+                }
                 let label_rect = Rect::from_min_max(rr.min, pos2(rr.left() + LABEL_W - 6.0, rr.bottom()));
                 let lp = painter.with_clip_rect(label_rect);
                 let mut used = 0.0;
@@ -779,7 +803,7 @@ impl LaneState {
                 }
             }
         }
-        self.paint_axis(&painter, &mapper, row_rect(lay.rows[0].1, lay.rows[0].2), &t);
+        self.paint_axis(&painter, &mapper, rect.left(), row_rect(lay.rows[0].1, lay.rows[0].2), &t);
         for (row, y, h) in &lay.rows {
             let lane_rect = Rect::from_min_max(pos2(mapper.x0, rect.top() + *y), pos2(mapper.x1, rect.top() + *y + *h));
             let clipped = painter.with_clip_rect(lane_rect);
@@ -793,7 +817,7 @@ impl LaneState {
                 Row::Metric(i) => {
                     if let Some(lane) = tl.lanes.metrics.get(*i) {
                         let outer = Rect::from_min_max(
-                            pos2(rect.left() + LABEL_W, lane_rect.top()),
+                            pos2(rect.left() + label_w, lane_rect.top()),
                             pos2(rect.right(), lane_rect.bottom()),
                         );
                         paint_metric(ui, lane, *i, outer, &mapper, opts, &th);
@@ -831,9 +855,9 @@ impl LaneState {
                     Stroke::new(1.5, t.warn),
                 );
                 let (anchor, al) = if x > mapper.x1 - 150.0 {
-                    (pos2(x - 4.0, rect.top() + AXIS_H + 3.0), Align2::RIGHT_TOP)
+                    (pos2(x - 4.0, rect.top() + lay.rows[1].1 + 3.0), Align2::RIGHT_TOP)
                 } else {
-                    (pos2(x + 4.0, rect.top() + AXIS_H + 3.0), Align2::LEFT_TOP)
+                    (pos2(x + 4.0, rect.top() + lay.rows[1].1 + 3.0), Align2::LEFT_TOP)
                 };
                 painter.text(anchor, al, label, FontId::proportional(theme::SIZE_CAPTION), t.text);
             }
@@ -865,6 +889,9 @@ impl LaneState {
                 );
             }
         }
+        if stacked {
+            paint_strips(&painter, tl, &lay, rect, opts.prefs, &t);
+        }
         if opts.interactive
             && let Some(p) = resp.hover_pos()
             && p.x >= mapper.x0
@@ -893,7 +920,7 @@ impl LaneState {
         out
     }
 
-    fn paint_axis(&self, painter: &egui::Painter, m: &Mapper, rr: Rect, t: &Tokens) {
+    fn paint_axis(&self, painter: &egui::Painter, m: &Mapper, left: f32, rr: Rect, t: &Tokens) {
         let step = time_tick_step_ms(m.v.1 - m.v.0, (((m.x1 - m.x0) / 110.0) as usize).max(2));
         let mut tick = (m.v.0 / step).ceil() * step;
         let mut n = 0;
@@ -902,7 +929,8 @@ impl LaneState {
             let x = m.sx(tick);
             painter.line_segment([pos2(x, rr.bottom() - 4.0), pos2(x, rr.bottom())], Stroke::new(1.0, t.text_faint));
             painter.text(
-                pos2(x, rr.bottom() - 6.0),
+                // the outermost labels move inwards rather than being cut off
+                pos2(x.clamp(left + TICK_HALF_W + 4.0, m.x1 - TICK_HALF_W), rr.bottom() - 6.0),
                 Align2::CENTER_BOTTOM,
                 format_utc_clock(tick as i64),
                 font.clone(),
@@ -913,6 +941,39 @@ impl LaneState {
         }
         painter.text(pos2(rr.left(), rr.bottom() - 6.0), Align2::LEFT_BOTTOM, "UTC", font, t.text_faint);
         painter.line_segment([pos2(m.x0, rr.bottom()), pos2(m.x1, rr.bottom())], Stroke::new(1.0, t.line));
+    }
+}
+
+/// The lane names of the stacked layout, each above its lane, on a patch of the page colour so that the rules
+/// crossing the stack do not run through the words.
+fn paint_strips(p: &egui::Painter, tl: &Timeline, lay: &Layout, rect: Rect, prefs: UnitPrefs, t: &Tokens) {
+    let line = |y: f32, text: &str, font: FontId, color: Color32| {
+        let mut job = LayoutJob::simple_singleline(text.to_string(), font, color);
+        job.wrap = TextWrapping::truncate_at_width(rect.width());
+        let galley = p.layout_job(job);
+        let at = pos2(rect.left(), rect.top() + y);
+        p.rect_filled(Rect::from_min_size(at, galley.size() + vec2(4.0, 0.0)), 2.0, t.bg_window);
+        p.galley(at, galley, color);
+    };
+    let body = FontId::proportional(theme::SIZE_BODY);
+    for (row, y, _) in &lay.rows {
+        match row {
+            Row::Axis => {}
+            Row::Metric(i) => {
+                let Some(lane) = tl.lanes.metrics.get(*i) else { continue };
+                line(y - GRAPH_STRIP_H + 1.0, &lane_label(lane), body.clone(), t.text_dim);
+                if lane.series.is_value() {
+                    let stats = lane.series.value().and_then(|s| s.stats.clone());
+                    let text = if stats.is_some() {
+                        stat_text(stats.as_ref(), lane_unit(lane), prefs)
+                    } else {
+                        "no samples in range".to_string()
+                    };
+                    line(y - 13.0, &text, FontId::proportional(theme::SIZE_CAPTION), t.text_faint);
+                }
+            }
+            r => line(y - STRIP_H, row_name(*r), body.clone(), t.text_dim),
+        }
     }
 }
 
@@ -1052,6 +1113,7 @@ fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &T
     let t = th.tokens;
     let ev = &tl.lanes.events;
     let base = lane.bottom() - 4.0;
+    let whole = m.v.0 <= tl.range.start_ms as f64 && m.v.1 >= tl.range.end_ms as f64;
     if ev.total == 0 {
         p.text(
             lane.left_center() + vec2(6.0, 0.0),
@@ -1080,13 +1142,13 @@ fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &T
             let r = Rect::from_min_max(pos2(xa.max(m.x0), base - h), pos2(xb.min(m.x1).max(xa.max(m.x0) + 1.5), base));
             p.rect_filled(r, 1.0, Theme::alpha(severity_color(worst, th), 190));
         }
-        p.text(
-            pos2(m.x1 - 4.0, lane.top() + 2.0),
-            Align2::RIGHT_TOP,
-            format!("{} events, density view: zoom in for ticks", ev.total),
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
+        // zoomed in, the count of everything that was read would not be what is drawn
+        let text = if whole {
+            format!("{} events, density view: zoom in for ticks", ev.total)
+        } else {
+            "density view: zoom in for ticks".to_string()
+        };
+        corner_note(p, pos2(m.x1 - 4.0, lane.top() + 2.0), text, th);
     }
     for e in &ev.ticks {
         let x = m.sx(e.at.wall_ms as f64);
@@ -1100,18 +1162,29 @@ fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &T
         );
     }
     if ev.mode == EventLaneMode::Ticks {
-        p.text(
-            pos2(m.x1 - 4.0, lane.top() + 2.0),
-            Align2::RIGHT_TOP,
-            if ev.truncated {
-                format!("{} events (stopped at the read limit)", ev.total)
-            } else {
-                format!("{} events", ev.total)
-            },
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
+        // the number of events in the time on screen, like the headline above the lanes
+        let shown = if whole {
+            ev.total
+        } else {
+            ev.ticks.iter().filter(|e| (m.v.0..=m.v.1).contains(&(e.at.wall_ms as f64))).count() as u64
+        };
+        let noun = if shown == 1 { "event" } else { "events" };
+        let text = if ev.truncated {
+            format!("{shown} {noun} (stopped at the read limit)")
+        } else {
+            format!("{shown} {noun}")
+        };
+        corner_note(p, pos2(m.x1 - 4.0, lane.top() + 2.0), text, th);
     }
+}
+
+/// A note in the top right corner of a lane, on a plate of its own so that the marks behind it do not run
+/// through the letters.
+fn corner_note(p: &egui::Painter, at: egui::Pos2, text: String, th: &Theme) {
+    let galley = p.layout_no_wrap(text, FontId::proportional(theme::SIZE_CAPTION), th.tokens.text_dim);
+    let rect = Align2::RIGHT_TOP.anchor_size(at, galley.size());
+    p.rect_filled(rect.expand2(vec2(3.0, 0.0)), 3.0, th.tokens.bg_panel);
+    p.galley(rect.min, galley, th.tokens.text_dim);
 }
 
 fn paint_services(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme) {

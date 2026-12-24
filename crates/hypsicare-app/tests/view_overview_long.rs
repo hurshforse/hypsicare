@@ -209,3 +209,104 @@ fn a_recording_that_cannot_be_read_is_a_failure_with_its_reason_not_an_empty_gra
     let (mut h, _home, _asked, _rec) = open(Answer::Broken, 86_400, recording());
     wait_for(&mut h, "the failure", |h| has(h, "could not be read from the recording"));
 }
+
+#[test]
+fn a_cards_detail_links_to_the_screen_that_has_more() {
+    let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
+    h.get_by_role_and_label(Role::Button, "Disk card").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Disk card").click();
+    h.run_steps(20);
+    // the graph opened under the card and was scrolled into view
+    h.get_by_label_contains("Disk detail");
+    h.get_by_role_and_label(Role::Link, "Open Storage (evidence link)").scroll_to_me();
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::Link, "Open Storage (evidence link)").click();
+    h.run_steps(6);
+    assert_eq!(h.state().app.as_ref().expect("app").current_view(), hypsicare_app::nav::ViewId::Storage);
+}
+
+/// Every visible widget of the last pass: its rectangle and the part of it that is not clipped away.
+fn widget_rects(h: &H) -> Vec<(egui::Rect, egui::Rect)> {
+    h.ctx.viewport(|v| {
+        let mut out = Vec::new();
+        for (_, list) in v.prev_pass.widgets.layers() {
+            out.extend(list.iter().filter(|w| w.visible).map(|w| (w.rect, w.interact_rect)));
+        }
+        out
+    })
+}
+
+/// Widgets that reach past the sides of the window (egui's root reaches 8 px past every edge).
+fn past_the_window(h: &H) -> Vec<egui::Rect> {
+    let width = h.ctx.content_rect().width();
+    widget_rects(h)
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| r.width() > 0.0 && (r.max.x > width + 9.0 || r.min.x < -9.0))
+        .collect()
+}
+
+/// Whether the widget at `rect` is drawn whole, not scrolled out of its area.
+fn wholly_shown(h: &H, rect: egui::Rect) -> bool {
+    widget_rects(h).iter().any(|(r, shown)| *r == rect && shown.height() >= rect.height() - 0.5)
+}
+
+#[test]
+fn every_cards_detail_fits_a_480_window_and_shows_its_heading_and_close() {
+    for card in ["CPU", "GPU", "Memory", "VRAM", "Disk", "Network"] {
+        let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
+        hypsicare_app::headless::set_window_size(&mut h, (480.0, 480.0));
+        h.run_steps(6);
+        let name = format!("{card} card");
+        h.get_by_role_and_label(Role::Button, &name).scroll_to_me();
+        h.run_steps(20);
+        h.get_by_role_and_label(Role::Button, &name).click();
+        h.run_steps(60);
+        let over = past_the_window(&h);
+        assert!(over.is_empty(), "{card}: past the sides of the window: {over:?}");
+        let heading = h.get_by_label(&format!("{card} detail")).rect();
+        assert!(wholly_shown(&h, heading), "{card}: the heading is out of view at {heading:?}");
+        let close = h.get_by_role_and_label(Role::Button, "Close").rect();
+        assert!(wholly_shown(&h, close), "{card}: Close is out of view at {close:?}");
+    }
+}
+
+#[test]
+fn the_welcome_card_fits_320_points_with_its_links() {
+    let home = Home::new(false);
+    let clock = ManualClock::new(NOW_MS);
+    let mut init = AppInit::new(home.paths.clone());
+    init.demo = true;
+    init.parts = Some(ServiceParts::demo(clock.as_clock()));
+    init.clock = Some(clock.as_clock());
+    init.scale = Some(hypsicare_app::theme::UiScale::Percent(150));
+    let mut h = settled(init);
+    hypsicare_app::headless::set_window_size(&mut h, (480.0, 2400.0));
+    wait_for(&mut h, "the looked-for tools", |h| h.query_by_label("Open Storage (evidence link)").is_some());
+    h.run_steps(20);
+    assert!(h.ctx.content_rect().width() < 321.0, "{:?}", h.ctx.content_rect());
+    h.get_by_label("Welcome to Hypsicare");
+    let over = past_the_window(&h);
+    assert!(over.is_empty(), "past the sides of the window: {over:?}");
+}
+
+/// The selected card's thicker outline once made its row, and everything below it, wider than the other rows.
+#[test]
+fn an_open_detail_ends_where_the_cards_end() {
+    let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
+    hypsicare_app::headless::set_window_size(&mut h, (2560.0, 1440.0));
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::Button, "CPU card").click();
+    h.run_steps(30);
+    let first = h.get_by_role_and_label(Role::Button, "CPU card").rect();
+    let last = h.get_by_role_and_label(Role::Button, "Network card").rect();
+    let wider: Vec<_> = widget_rects(&h)
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| (r.min.x - first.min.x).abs() < 1.0 && r.width() > 1000.0 && r.max.x > last.max.x + 1.5)
+        // the page's own area is as wide as the window
+        .filter(|r| r.max.x < h.ctx.content_rect().width() - 9.0)
+        .collect();
+    assert!(wider.is_empty(), "cards end at {}: {wider:?}", last.max.x);
+}

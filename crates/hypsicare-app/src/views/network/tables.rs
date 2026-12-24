@@ -3,6 +3,7 @@
 //! Only metadata is shown (addresses, ports, state, queue sizes, owner): packet contents are never read.
 
 use super::super::ViewCtx;
+use super::detail_prose;
 use super::paint::{card, key};
 use crate::theme;
 use crate::units::UnitPrefs;
@@ -122,6 +123,11 @@ impl ConnFilter {
     }
 }
 
+/// Table cells cut their text with an ellipsis instead of wrapping or running on.
+fn cut(ui: &mut Ui) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+}
+
 fn routes_table() -> VirtualTable<RouteRow> {
     VirtualTable::new(
         vec![
@@ -130,7 +136,10 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 width: 110.0,
                 cmp: Some(|a: &RouteRow, b: &RouteRow| a.iface.cmp(&b.iface)),
                 cell: |ui: &mut Ui, r: &RouteRow| {
-                    ui.label(&r.iface);
+                    cut(ui);
+                    ui.label(&r.iface).on_hover_ui(|ui| {
+                        ui.label(format!("{} on {} via {}, metric {}", r.dest, r.iface, r.gateway, r.metric));
+                    });
                 },
                 right: false,
             },
@@ -139,6 +148,7 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 width: 190.0,
                 cmp: Some(|a: &RouteRow, b: &RouteRow| a.prefix.cmp(&b.prefix).then_with(|| a.dest.cmp(&b.dest))),
                 cell: |ui: &mut Ui, r: &RouteRow| {
+                    cut(ui);
                     let t = theme::current(ui.ctx()).tokens;
                     let text = RichText::new(&r.dest).monospace();
                     ui.label(if r.is_default { text.color(t.accent).strong() } else { text });
@@ -153,6 +163,7 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 width: 170.0,
                 cmp: Some(|a: &RouteRow, b: &RouteRow| a.gateway.cmp(&b.gateway)),
                 cell: |ui: &mut Ui, r: &RouteRow| {
+                    cut(ui);
                     ui.label(RichText::new(&r.gateway).monospace());
                 },
                 right: false,
@@ -162,6 +173,7 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 width: 70.0,
                 cmp: Some(|a: &RouteRow, b: &RouteRow| a.metric.cmp(&b.metric)),
                 cell: |ui: &mut Ui, r: &RouteRow| {
+                    cut(ui);
                     ui.label(RichText::new(r.metric.to_string()).monospace());
                 },
                 right: false,
@@ -169,7 +181,10 @@ fn routes_table() -> VirtualTable<RouteRow> {
         ],
         |r| format!("{} {} {} {}", r.iface, r.dest, r.gateway, if r.is_default { "default" } else { "" }),
     )
+    .with_row_name(|r: &RouteRow| format!("{} {}", r.iface, r.dest))
     .with_row_height(20.0)
+    .with_priorities(&[u8::MAX, u8::MAX, 5, 1])
+    .with_max_widths(&[220.0, 380.0, 340.0, 120.0])
 }
 
 fn owner_text(p: &ProcessRef) -> String {
@@ -184,6 +199,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
                 width: 56.0,
                 cmp: Some(|a: &ConnRow, b: &ConnRow| proto_words(a.proto).cmp(proto_words(b.proto))),
                 cell: |ui: &mut Ui, r: &ConnRow| {
+                    cut(ui);
                     ui.label(proto_words(r.proto));
                 },
                 right: false,
@@ -193,7 +209,22 @@ fn conn_table() -> VirtualTable<ConnRow> {
                 width: 170.0,
                 cmp: Some(|a: &ConnRow, b: &ConnRow| a.local.cmp(&b.local)),
                 cell: |ui: &mut Ui, r: &ConnRow| {
-                    ui.label(RichText::new(&r.local).monospace());
+                    cut(ui);
+                    ui.label(RichText::new(&r.local).monospace()).on_hover_ui(|ui| {
+                        let owner = match &r.owner {
+                            Reading::Value(p) => owner_text(p),
+                            Reading::Unavailable(m) => describe_missing(m, &StateHints::thing("socket owner")).words,
+                        };
+                        ui.label(format!(
+                            "{} {} to {} \u{b7} {} \u{b7} {owner} \u{b7} queued tx {} / rx {}",
+                            proto_words(r.proto),
+                            r.local,
+                            r.remote,
+                            state_words(r.state),
+                            r.tx_queue,
+                            r.rx_queue
+                        ));
+                    });
                 },
                 right: false,
             },
@@ -202,6 +233,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
                 width: 170.0,
                 cmp: Some(|a: &ConnRow, b: &ConnRow| a.remote.cmp(&b.remote)),
                 cell: |ui: &mut Ui, r: &ConnRow| {
+                    cut(ui);
                     ui.label(RichText::new(&r.remote).monospace());
                 },
                 right: false,
@@ -211,6 +243,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
                 width: 100.0,
                 cmp: Some(|a: &ConnRow, b: &ConnRow| state_words(a.state).cmp(&state_words(b.state))),
                 cell: |ui: &mut Ui, r: &ConnRow| {
+                    cut(ui);
                     ui.label(state_words(r.state));
                 },
                 right: false,
@@ -225,6 +258,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
                     _ => Ordering::Equal,
                 }),
                 cell: |ui: &mut Ui, r: &ConnRow| {
+                    cut(ui);
                     reading_label(ui, &r.owner, &StateHints::thing("socket owner"), owner_text);
                 },
                 right: false,
@@ -234,6 +268,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
                 width: 100.0,
                 cmp: Some(|a: &ConnRow, b: &ConnRow| (a.tx_queue + a.rx_queue).cmp(&(b.tx_queue + b.rx_queue))),
                 cell: |ui: &mut Ui, r: &ConnRow| {
+                    cut(ui);
                     ui.label(RichText::new(format!("{} / {}", r.tx_queue, r.rx_queue)).monospace());
                 },
                 right: true,
@@ -247,7 +282,10 @@ fn conn_table() -> VirtualTable<ConnRow> {
             format!("{} {} {} {} {}", proto_words(r.proto), r.local, r.remote, state_words(r.state), owner)
         },
     )
+    .with_row_name(|r: &ConnRow| format!("{} {} {}", proto_words(r.proto), r.local, r.remote))
     .with_row_height(20.0)
+    .with_priorities(&[2, u8::MAX, 4, 5, u8::MAX, 1])
+    .with_max_widths(&[80.0, 340.0, 340.0, 150.0, 380.0, 150.0])
 }
 
 /// The three tables of the lower half of the view with their state.
@@ -309,20 +347,21 @@ impl Tables {
         self.sync(snap);
         let t = ctx.tokens();
         card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Routes");
                 ui.add_space(8.0);
                 let label = ui.label(RichText::new("Filter").size(theme::SIZE_CAPTION).color(t.text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.route_state.filter)
                         .hint_text("interface, destination or gateway")
-                        .desired_width(220.0),
+                        .desired_width(ui.available_width().min(220.0)),
                 )
                 .labelled_by(label.id);
             });
+            caption(ui, "Where traffic goes: the default route leads to everything outside your local network.");
             for (name, r) in [("IPv4 routes", &snap.routes.v4), ("IPv6 routes", &snap.routes.v6)] {
                 if let Reading::Unavailable(m) = r {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         key(ui, &t, name);
                         state_label(ui, &describe_missing(m, &StateHints::thing(name)));
                     });
@@ -330,7 +369,7 @@ impl Tables {
             }
             let gw =
                 snap.default_gateway.clone().map(|g| format!("{} via {}", g.address, sanitize_inline(&g.iface, 24)));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 key(ui, &t, "Default gateway");
                 reading_label(ui, &gw, &StateHints::thing("default gateway"), Clone::clone);
                 ui.add_space(12.0);
@@ -354,7 +393,7 @@ impl Tables {
         self.sync(snap);
         let t = ctx.tokens();
         card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Local connections");
                 ui.add_space(8.0);
                 for (f, name) in [
@@ -362,7 +401,7 @@ impl Tables {
                     (ConnFilter::Established, "Established"),
                     (ConnFilter::Listening, "Listening"),
                 ] {
-                    if ui.selectable_label(self.filter == f, name).clicked() {
+                    if crate::widgets::selectable_label(ui, self.filter == f, name).clicked() {
                         self.filter = f;
                     }
                 }
@@ -371,7 +410,7 @@ impl Tables {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.conn_state.filter)
                         .hint_text("address, port, process or state")
-                        .desired_width(220.0),
+                        .desired_width(ui.available_width().min(220.0)),
                 )
                 .labelled_by(label.id);
             });
@@ -413,7 +452,7 @@ pub(super) fn show_process_bandwidth(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &Netw
         match &snap.process_bandwidth {
             Reading::Unavailable(m) => {
                 state_label(ui, &describe_missing(m, &StateHints::thing("per-process network bandwidth")));
-                caption(ui, sanitize_inline(&m.detail, 260));
+                detail_prose(ui, sanitize_inline(&m.detail, 260));
             }
             Reading::Value(list) => {
                 egui::Grid::new("net-proc-bw").num_columns(3).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {

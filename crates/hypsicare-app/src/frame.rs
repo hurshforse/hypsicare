@@ -1,6 +1,8 @@
-//! The window frame around the views: top bar, left rail, previous-run banner and bottom status bar
-//! (UI_DESIGN section 3).
+//! The window frame around the views: top bar, side rail (a drawer on narrow windows), banners and the bottom
+//! status bar with the appearance controls (UI_DESIGN section 4).
 //!
+//! The frame never clips or overlaps: the top bar degrades in steps ([`top_bar_plan`]), banners put their
+//! buttons on their own row and the status bar drops its least important parts ([`fit_status`]).
 //! Everything here is drawn from [`AppState`] and [`Services`]; nothing blocks. The text of the recorder
 //! pill and the status bar is produced by plain functions ([`recorder_pill`], [`status_text`]) so tests can
 //! check the wording without drawing.
@@ -9,14 +11,20 @@ use crate::nav::{Badge, RailGroup, ViewId};
 use crate::services::Services;
 use crate::services::recorder::{RecorderOverhead, RecorderStatus};
 use crate::state::{AppAction, AppState, RANGE_PRESETS_SECS, RangeSel, range_name};
-use crate::theme::{self, Theme, ThemeKind};
+use crate::theme::{self, SCALE_STEPS, Theme, ThemePreference, UiScale};
 use crate::units::{format_age_ms, format_bytes, format_clock, format_utc_clock};
-use crate::widgets::{Glyph, chip, glyph, sanitize_inline};
+use crate::widgets::{Glyph, WidthClass, chip, glyph, icon_button, sanitize_inline, selectable_label, text_width};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
 use hypsicare_core::Reading;
 
 /// Width of the left rail in points.
 pub const RAIL_WIDTH: f32 = 196.0;
+
+/// Window width in points from which the rail is docked; below it, it is a drawer.
+pub const RAIL_FROM_WIDTH: f32 = 960.0;
+
+/// Height of the controls at the right of the status bar and in the drawer's foot.
+const CONTROL: f32 = 22.0;
 
 /// Id of the global search box (Ctrl+F focuses it).
 pub const SEARCH_ID: &str = "hypsicare-global-search";
@@ -92,9 +100,8 @@ pub struct StatusFacts {
     pub synthetic: bool,
 }
 
-/// The status bar line: `sampling 1 s · UI 30 fps · dropped 0 · recorder overhead 0.4 % CPU, 3 kB/s · no root`.
-#[must_use]
-pub fn status_text(f: &StatusFacts) -> String {
+/// The parts of the status line with their importance (the lowest is dropped first).
+fn status_parts(f: &StatusFacts) -> Vec<(u8, String)> {
     let interval = if f.interval_ms.is_multiple_of(1000) {
         format!("{} s", f.interval_ms / 1000)
     } else {
@@ -106,12 +113,44 @@ pub fn status_text(f: &StatusFacts) -> String {
         |o| format!("recorder overhead {:.1} % CPU, {}/s", o.cpu_percent, format_bytes(o.bytes_per_sec)),
     );
     let root = if f.is_root { "running as root" } else { "no root" };
-    let mut s =
-        format!("sampling {interval} \u{b7} {fps} \u{b7} dropped {} \u{b7} {overhead} \u{b7} {root}", f.dropped);
+    let mut parts = vec![
+        (3, format!("sampling {interval}")),
+        (0, fps),
+        (4, format!("dropped {}", f.dropped)),
+        (1, overhead),
+        (if f.is_root { 5 } else { 2 }, root.to_string()),
+    ];
     if f.synthetic {
-        s.push_str(" \u{b7} demo data");
+        parts.push((6, "demo data".to_string()));
     }
-    s
+    parts
+}
+
+fn join_status<'a>(parts: impl Iterator<Item = &'a (u8, String)>) -> String {
+    parts.map(|p| p.1.as_str()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+/// The status bar line: `sampling 1 s \u{b7} UI 30 fps \u{b7} dropped 0 \u{b7} recorder overhead 0.4 % CPU, 3 kB/s \u{b7} no root`.
+#[must_use]
+pub fn status_text(f: &StatusFacts) -> String {
+    join_status(status_parts(f).iter())
+}
+
+/// The status line shortened to `available` points: whole parts are dropped, least important first, until
+/// `measure` says the rest fits. The full line belongs in a tooltip.
+#[must_use]
+pub fn fit_status(f: &StatusFacts, available: f32, mut measure: impl FnMut(&str) -> f32) -> String {
+    let mut parts = status_parts(f);
+    // "demo data" is a chip beside the line
+    parts.retain(|p| p.0 != 6);
+    loop {
+        let line = join_status(parts.iter());
+        if measure(&line) <= available {
+            return line;
+        }
+        let Some(i) = (0..parts.len()).min_by_key(|i| parts[*i].0) else { return String::new() };
+        parts.remove(i);
+    }
 }
 
 /// What the top bar needs besides the shared state.
@@ -122,6 +161,8 @@ pub struct TopBarInfo<'a> {
     pub search: bool,
     /// `Ctrl+F` focuses the box (otherwise the view's own search field takes it).
     pub search_takes_focus: bool,
+    /// Show the range selector (the view on screen follows it).
+    pub range: bool,
 }
 
 fn pill_color(kind: PillKind, t: &theme::Tokens) -> Color32 {
@@ -132,35 +173,281 @@ fn pill_color(kind: PillKind, t: &theme::Tokens) -> Color32 {
     }
 }
 
-/// The top bar: logo and name, recorder pill, running tests, search, range.
+/// How much of the recorder pill's text is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillText {
+    /// `Recording 01:23:45 \u{b7} 12.4 MB \u{b7} saved 3 s ago`.
+    Full,
+    /// `Recording 01:23:45`.
+    Short,
+    /// `01:23:45`.
+    Clock,
+    /// No text: the state's glyph alone (the text is in the menu, the tooltip and the accessible name).
+    Glyph,
+}
+
+/// The pill's text at `level`, for the pill's `full` text of kind `kind`.
+#[must_use]
+pub fn pill_text(full: &str, kind: PillKind, level: PillText) -> String {
+    let short = full.split(" \u{b7} ").next().unwrap_or(full);
+    match (level, kind) {
+        (PillText::Full, _) => full.to_string(),
+        (PillText::Glyph, _) => String::new(),
+        (PillText::Short, _) => short.to_string(),
+        (PillText::Clock, PillKind::Recording) => short.trim_start_matches("Recording ").to_string(),
+        (PillText::Clock, PillKind::Unreachable) => "Unreachable".to_string(),
+        (PillText::Clock, PillKind::Idle) => short.to_string(),
+    }
+}
+
+/// Measured widths of the top bar's pieces, in points (0 for a piece that is not there).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TopBarWidths {
+    /// The menu button.
+    pub menu: f32,
+    /// The logo.
+    pub logo: f32,
+    /// The word mark.
+    pub wordmark: f32,
+    /// The recorder pill at [`PillText::Full`], [`PillText::Short`], [`PillText::Clock`] and
+    /// [`PillText::Glyph`].
+    pub pill: [f32; 4],
+    /// The "Start recording" button beside the pill.
+    pub start: f32,
+    /// The tests chip, long and short.
+    pub tests: [f32; 2],
+    /// "Stop all".
+    pub stop_all: f32,
+    /// The search box.
+    pub search: f32,
+    /// The range selector.
+    pub range: f32,
+}
+
+/// What the top bar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopBarPlan {
+    /// The logo.
+    pub logo: bool,
+    /// The word mark.
+    pub wordmark: bool,
+    /// The pill's text.
+    pub pill: PillText,
+    /// The "Start recording" button (also in the pill's menu).
+    pub start: bool,
+    /// The short form of the tests chip.
+    pub tests_short: bool,
+    /// Search and range on a second row.
+    pub second_row: bool,
+    /// The range selector stays on the first row although the search box is on the second.
+    pub range_up: bool,
+    /// The tests chip (its actions are also in "Stop all" and the Stability view).
+    pub tests: bool,
+    /// Even the barest bar is too wide: "Stop all" is drawn right after the menu button.
+    pub overflow: bool,
+}
+
+const GAP: f32 = 8.0;
+
+/// Picks the fullest top bar that fits `available` points. Outside compact width one row is tried first: the
+/// word mark goes, then the pill shortens to the clock. If that is not enough, search and range move to a
+/// second row and the first row starts again from the full bar, so a wider window never shows less. A compact
+/// window keeps the range on the first row when shorter texts make room for it. The
+/// "Stop all" button is in every plan.
+#[must_use]
+pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPlan {
+    let full = TopBarPlan {
+        logo: true,
+        wordmark: true,
+        pill: PillText::Full,
+        start: true,
+        tests_short: false,
+        second_row: false,
+        range_up: false,
+        tests: true,
+        overflow: false,
+    };
+    let width = |p: &TopBarPlan| {
+        let pill = w.pill[match p.pill {
+            PillText::Full => 0,
+            PillText::Short => 1,
+            PillText::Clock => 2,
+            PillText::Glyph => 3,
+        }];
+        let mut items = vec![w.menu, pill, w.stop_all];
+        items.extend(
+            [
+                (p.logo, w.logo),
+                (p.wordmark, w.wordmark),
+                (p.start, w.start),
+                (p.tests, w.tests[usize::from(p.tests_short)]),
+            ]
+            .iter()
+            .filter(|i| i.0)
+            .map(|i| i.1),
+        );
+        if !p.second_row {
+            items.extend([w.search, w.range]);
+        } else if p.range_up {
+            items.push(w.range);
+        }
+        items.iter().filter(|i| **i > 0.0).map(|i| i + GAP).sum::<f32>()
+    };
+    type Step = fn(&mut TopBarPlan);
+    let shorten: [Step; 3] = [|p| p.wordmark = false, |p| p.pill = PillText::Short, |p| p.pill = PillText::Clock];
+    let strip: [Step; 5] = [
+        |p| p.tests_short = true,
+        |p| p.logo = false,
+        |p| p.start = false,
+        |p| p.pill = PillText::Glyph,
+        |p| p.tests = false,
+    ];
+    if !compact {
+        let mut plan = full;
+        for step in std::iter::once(None).chain(shorten.into_iter().map(Some)) {
+            if let Some(step) = step {
+                step(&mut plan);
+            }
+            if width(&plan) <= available {
+                return plan;
+            }
+        }
+    }
+    // a compact window has little height: the range stays on the first row if shorter texts make room
+    if compact {
+        let mut plan = TopBarPlan { second_row: true, range_up: true, ..full };
+        let tighten: [Step; 4] = [shorten[0], shorten[1], strip[0], shorten[2]];
+        for step in std::iter::once(None).chain(tighten.into_iter().map(Some)) {
+            if let Some(step) = step {
+                step(&mut plan);
+            }
+            if width(&plan) <= available {
+                return plan;
+            }
+        }
+    }
+    let mut plan = TopBarPlan { second_row: true, ..full };
+    for step in shorten.into_iter().chain(strip) {
+        if width(&plan) <= available {
+            return plan;
+        }
+        step(&mut plan);
+    }
+    plan.overflow = width(&plan) > available;
+    plan
+}
+
+/// The top bar: menu button, logo and name, recorder pill, running tests, search, range.
 pub fn top_bar(ui: &mut Ui, state: &mut AppState, services: &mut Services, info: &TopBarInfo<'_>) {
     let t = state.theme.tokens;
-    Frame::new().fill(t.bg_panel).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+    let window = ui.ctx().content_rect().width();
+    let compact = WidthClass::of(window).is_compact();
+    let margin = if compact { 8 } else { 12 };
+    Frame::new().fill(t.bg_panel).inner_margin(Margin::symmetric(margin, 6)).show(ui, |ui| {
+        let status = services.recorder.status();
+        let (full, kind) = recorder_pill(&status, services.now_ms());
+        let running = services.tests.running().len();
+        let tests = running > 0 || services.tests.starting();
+        let button = |ui: &Ui, s: &str| text_width(ui, s, &egui::TextStyle::Button) + 2.0 * GAP;
+        let [long, short] = tests_labels(running);
+        let mut widths = TopBarWidths {
+            menu: 28.0,
+            logo: if info.logo.is_some() { 24.0 } else { 0.0 },
+            wordmark: text_width(ui, "Hypsicare", &theme::section_style()) + GAP,
+            // the dot in front of the text; without text it is inside the button
+            pill: [PillText::Full, PillText::Short, PillText::Clock, PillText::Glyph]
+                .map(|l| if l == PillText::Glyph { 28.0 } else { 10.0 + GAP + button(ui, &pill_text(&full, kind, l)) }),
+            start: if status == RecorderStatus::NotRecording { button(ui, "Start recording") } else { 0.0 },
+            tests: [&long, &short].map(|s| if tests { button(ui, s) } else { 0.0 }),
+            stop_all: if tests { button(ui, "Stop all") } else { 0.0 },
+            search: if info.search { 210.0 } else { 0.0 },
+            range: if info.range { button(ui, &range_text(state)) + 20.0 } else { 0.0 },
+        };
+        let mut plan = top_bar_plan(ui.available_width(), compact, &widths);
+        // a view with a field of its own needs no second row just to repeat it
+        let mut search = info.search;
+        if search && !info.search_takes_focus && plan.second_row {
+            search = false;
+            widths.search = 0.0;
+            plan = top_bar_plan(ui.available_width(), compact, &widths);
+        }
         ui.horizontal(|ui| {
-            if let Some(logo) = info.logo {
+            menu_button(ui, state, window);
+            if plan.overflow && tests {
+                stop_all_button(ui, state);
+            }
+            if plan.logo
+                && let Some(logo) = info.logo
+            {
                 ui.add(egui::Image::new((logo.id(), Vec2::splat(24.0))));
             }
-            ui.label(RichText::new("Hypsicare").strong().size(theme::SIZE_SECTION));
-            ui.add_space(12.0);
-            recorder_pill_ui(ui, state, services);
-            tests_chip(ui, state, services);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                range_selector(ui, state);
-                if info.search {
-                    search_box(ui, state, info.search_takes_focus);
+            if plan.wordmark {
+                ui.label(RichText::new("Hypsicare").strong().size(theme::SIZE_SECTION));
+                ui.add_space(4.0);
+            }
+            recorder_pill_ui(ui, state, services, plan);
+            if plan.tests {
+                tests_chip(ui, state, services, plan.tests_short);
+            }
+            if !plan.overflow && tests {
+                stop_all_button(ui, state);
+            }
+            if !plan.second_row || plan.range_up {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if info.range {
+                        range_selector(ui, state);
+                    }
+                    if search && !plan.second_row {
+                        search_box(ui, state, info.search_takes_focus, 200.0);
+                    }
+                });
+            }
+        });
+        let range_below = info.range && !plan.range_up;
+        if plan.second_row && (search || range_below) {
+            ui.horizontal(|ui| {
+                if range_below {
+                    range_selector(ui, state);
+                }
+                if search {
+                    let room = ui.available_width() - 12.0;
+                    search_box(ui, state, info.search_takes_focus, room.clamp(80.0, 320.0));
                 }
             });
-        });
+        }
     });
 }
 
-fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services) {
+/// The button that opens the drawer (narrow windows) or shows and hides the rail (wide ones).
+fn menu_button(ui: &mut Ui, state: &mut AppState, window: f32) {
+    let wide = window >= RAIL_FROM_WIDTH;
+    let resp = icon_button(ui, Glyph::MenuBars, "Menu", false, 28.0);
+    if resp.clicked() {
+        if wide {
+            let hidden = state.settings.rail_hidden;
+            state.set_rail_hidden(!hidden);
+        } else {
+            state.drawer_open = !state.drawer_open;
+        }
+    }
+}
+
+fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, plan: TopBarPlan) {
     let t = state.theme.tokens;
     let status = services.recorder.status();
-    let (text, kind) = recorder_pill(&status, services.now_ms());
+    let (full, kind) = recorder_pill(&status, services.now_ms());
+    let text = pill_text(&full, kind, plan.pill);
     let color = pill_color(kind, &t);
-    glyph(ui, kind.glyph(), color, 10.0);
-    let resp = ui.menu_button(RichText::new(text).color(color), |ui| {
+    let bare = plan.pill == PillText::Glyph;
+    if !bare {
+        glyph(ui, kind.glyph(), color, 10.0);
+    }
+    // without text the button holds the glyph, painted over blank space
+    let face = if bare { "   " } else { text.as_str() };
+    let resp = ui.menu_button(RichText::new(face).color(color), |ui| {
+        if text != full {
+            ui.label(RichText::new(&full).color(color));
+        }
         match &status {
             RecorderStatus::Recording { session, bytes, last_saved_ms, .. } => {
                 ui.label(format!("Session {}", sanitize_inline(&session.to_string(), 48)));
@@ -217,7 +504,7 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services) 
             ui.close();
         }
     });
-    resp.response.on_hover_text(match &status {
+    let tip = match &status {
         RecorderStatus::Unreachable { reason } => format!(
             "Recorder unreachable: {}\nNothing is being saved. Ctrl+R tries again.",
             sanitize_inline(reason, 160)
@@ -227,23 +514,37 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services) 
             sanitize_inline(&why.to_string(), 160)
         ),
         _ => "Recorder status (Ctrl+R starts or stops recording)".to_string(),
-    });
-    if status == RecorderStatus::NotRecording && ui.small_button("Start recording").clicked() {
+    };
+    if bare {
+        let r = resp.response.rect;
+        let icon = egui::Rect::from_center_size(r.center(), Vec2::splat(10.0));
+        crate::widgets::paint_glyph(ui.painter(), icon, kind.glyph(), color);
+        let name = full.clone();
+        resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+    }
+    resp.response.on_hover_text(if text == full { tip } else { format!("{full}\n{tip}") });
+    if plan.start && status == RecorderStatus::NotRecording && ui.button("Start recording").clicked() {
         state.request(AppAction::StartRecording);
     }
 }
 
-fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services) {
+/// The tests chip's label for `running` tests, long and short.
+fn tests_labels(running: usize) -> [String; 2] {
+    match running {
+        0 => ["starting tests\u{2026}".to_string(), "starting\u{2026}".to_string()],
+        1 => ["1 test running".to_string(), "1 test".to_string()],
+        n => [format!("{n} tests running"), format!("{n} tests")],
+    }
+}
+
+fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services, short: bool) {
     let t = state.theme.tokens;
     let running: Vec<_> = services.tests.running().to_vec();
     if running.is_empty() && !services.tests.starting() {
         return;
     }
-    let label = match running.len() {
-        0 => "starting tests\u{2026}".to_string(),
-        1 => "1 test running".to_string(),
-        n => format!("{n} tests running"),
-    };
+    let [long, brief] = tests_labels(running.len());
+    let label = if short { brief } else { long };
     ui.menu_button(RichText::new(label).color(t.accent_2), |ui| {
         for r in &running {
             ui.horizontal(|ui| {
@@ -252,7 +553,7 @@ fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services) {
                 ui.label(RichText::new(sanitize_inline(&pct, 30)).color(t.text_dim));
                 if r.stopping {
                     ui.label(RichText::new("stopping\u{2026}").color(t.warn));
-                } else if ui.small_button("Stop").clicked() {
+                } else if ui.button("Stop").clicked() {
                     state.request(AppAction::StopTest(r.run.clone()));
                     ui.close();
                 }
@@ -264,17 +565,20 @@ fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services) {
             ui.close();
         }
     });
-    if ui.small_button("Stop all").clicked() {
+}
+
+fn stop_all_button(ui: &mut Ui, state: &mut AppState) {
+    if ui.button("Stop all").on_hover_text("Stop every running test (Ctrl+.)").clicked() {
         state.request(AppAction::StopAllTests);
     }
 }
 
-fn search_box(ui: &mut Ui, state: &mut AppState, takes_focus: bool) {
+fn search_box(ui: &mut Ui, state: &mut AppState, takes_focus: bool, width: f32) {
     let r = ui.add(
         egui::TextEdit::singleline(&mut state.search)
             .id_salt(SEARCH_ID)
             .hint_text("Search (Ctrl+F)")
-            .desired_width(200.0),
+            .desired_width(width),
     );
     // the hint is not an accessible name; say what the box is for
     ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Search (Ctrl+F)"));
@@ -287,16 +591,20 @@ fn search_box(ui: &mut Ui, state: &mut AppState, takes_focus: bool) {
     }
 }
 
+fn range_text(state: &AppState) -> String {
+    format!("range: {}", state.range.label())
+}
+
 fn range_selector(ui: &mut Ui, state: &mut AppState) {
     let cur = match state.range {
         RangeSel::Live { secs } => secs,
         RangeSel::Fixed(_) => 0,
     };
-    let text = format!("range: {}", state.range.label());
+    let text = range_text(state);
     let name = text.clone();
-    let r = egui::ComboBox::from_id_salt("global-range").selected_text(text).show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt("global-range").selected_text(text).truncate().show_ui(ui, |ui| {
         for s in RANGE_PRESETS_SECS {
-            if ui.selectable_label(cur == s, range_name(s)).clicked() {
+            if selectable_label(ui, cur == s, range_name(s)).clicked() {
                 state.set_range_secs(s);
             }
         }
@@ -328,7 +636,7 @@ pub fn note_dialog(ctx: &egui::Context, state: &mut AppState) {
     let t = state.theme.tokens;
     let mut decision: Option<bool> = None;
     let modal = egui::Modal::new(egui::Id::unique("hypsicare-note")).show(ctx, |ui| {
-        ui.set_max_width(460.0);
+        ui.set_max_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
         ui.label(RichText::new("Add a note to the timeline").text_style(theme::section_style()));
         ui.add_space(theme::SPACE);
         ui.label(
@@ -376,10 +684,56 @@ pub fn note_dialog(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
+/// The rail's groups (without Settings), in a scroll area that keeps the selected item in view.
+fn rail_groups(ui: &mut Ui, state: &AppState, focus_selected: bool) -> Option<ViewId> {
+    let t = state.theme.tokens;
+    let mut clicked = None;
+    // a bar that stays in sight while the menu is cut off: a floating one only shows under the pointer, and a
+    // menu that ends at a group heading gives no other sign that it goes on
+    let mut bar = egui::style::ScrollStyle::thin();
+    bar.floating_width = 5.0;
+    bar.foreground_color = true;
+    bar.dormant_handle_opacity = 0.6;
+    bar.dormant_background_opacity = 0.5;
+    ui.spacing_mut().scroll = bar;
+    egui::ScrollArea::vertical().id_salt("rail-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add_space(4.0);
+        for g in RailGroup::ALL.into_iter().filter(|g| *g != RailGroup::Settings) {
+            ui.add_space(5.0);
+            ui.label(RichText::new(g.heading().to_uppercase()).color(t.text_faint).size(theme::SIZE_CAPTION).strong());
+            ui.add_space(1.0);
+            for v in g.items() {
+                let r = rail_item(ui, state, *v);
+                if state.current == *v {
+                    scroll_to_new_selection(ui, *v, &r);
+                    if focus_selected {
+                        r.request_focus();
+                    }
+                }
+                if r.clicked() {
+                    clicked = Some(*v);
+                }
+            }
+        }
+    });
+    clicked
+}
+
+/// Scrolls the rail to the selected item once: when the selection changes or the rail reappears.
+fn scroll_to_new_selection(ui: &Ui, v: ViewId, r: &egui::Response) {
+    let id = egui::Id::unique("hypsicare-rail-selection");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last: Option<(ViewId, u64)> = ui.data(|d| d.get_temp(id));
+    if last.is_none_or(|(view, at)| view != v || pass > at + 2) {
+        r.scroll_to_me(None);
+    }
+    ui.data_mut(|d| d.insert_temp(id, (v, pass)));
+}
+
 /// The left rail: the groups of views with badges, Settings pinned below a separator. Returns the view the
 /// user clicked.
 pub fn rail(ui: &mut Ui, state: &AppState) -> Option<ViewId> {
-    let t = state.theme.tokens;
     let mut clicked = None;
     // Settings sits in its own bottom panel so it stays reachable however short the window is.
     egui::Panel::bottom("rail-settings").frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).show(ui, |ui| {
@@ -389,21 +743,150 @@ pub fn rail(ui: &mut Ui, state: &AppState) -> Option<ViewId> {
             }
         }
     });
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add_space(4.0);
-        for g in RailGroup::ALL.into_iter().filter(|g| *g != RailGroup::Settings) {
-            ui.add_space(5.0);
-            ui.label(RichText::new(g.heading().to_uppercase()).color(t.text_faint).size(theme::SIZE_CAPTION).strong());
-            ui.add_space(1.0);
-            for v in g.items() {
-                if rail_item(ui, state, *v).clicked() {
+    rail_groups(ui, state, false).or(clicked)
+}
+
+/// The rail of narrow windows: an overlay over the left edge that closes on a choice, `Esc` or a click
+/// outside. In compact width its foot holds the scale and theme controls. Returns the view the user clicked.
+pub fn drawer(ctx: &egui::Context, state: &mut AppState, tests: bool) -> Option<ViewId> {
+    let t = state.theme.tokens;
+    let screen = ctx.content_rect();
+    let width = (RAIL_WIDTH + 24.0).min(screen.width() - 56.0);
+    let compact = WidthClass::of(screen.width()).is_compact();
+    let id = egui::Id::unique("hypsicare-drawer");
+    let pass = ctx.cumulative_pass_nr();
+    let just_opened = ctx.data(|d| d.get_temp::<u64>(id)).is_none_or(|at| pass > at + 2);
+    ctx.data_mut(|d| d.insert_temp(id, pass));
+    let mut clicked = None;
+    let mut close = false;
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::LEFT_TOP, Vec2::ZERO);
+    let frame = Frame::new().fill(t.bg_panel).stroke(Stroke::new(1.0, t.line));
+    let modal = egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, screen.height() - 2.0), egui::Sense::hover());
+        let inner = rect.shrink2(Vec2::new(8.0, 4.0));
+        // in a compact window the size control is here, so what limits it is said here and not only on hover
+        let limit = state.ui_limited_from.filter(|_| compact).map(|from| {
+            let text = limit_text(from, state.ui_percent);
+            let font = egui::FontId::proportional(theme::SIZE_CAPTION);
+            let height = ui.fonts_mut(|f| f.layout(text.clone(), font, t.warn, inner.width()).size().y);
+            (text, height + ui.spacing().item_spacing.y)
+        });
+        let foot_h = if compact { 30.0 + 2.0 * (CONTROL + 6.0) } else { 34.0 } + limit.as_ref().map_or(0.0, |l| l.1);
+        let head = egui::Rect::from_min_size(inner.min, Vec2::new(inner.width(), 28.0));
+        let foot = egui::Rect::from_min_max(egui::pos2(inner.min.x, inner.max.y - foot_h), inner.max);
+        let body = egui::Rect::from_min_max(egui::pos2(inner.min.x, head.max.y), egui::pos2(inner.max.x, foot.min.y));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(head), |ui| {
+            ui.horizontal(|ui| {
+                if icon_button(ui, Glyph::ChevronLeft, "Close menu", false, 26.0).clicked() {
+                    close = true;
+                }
+                ui.label(RichText::new("Hypsicare").strong().size(theme::SIZE_SECTION));
+                // the top bar's button is behind the drawer; one here keeps stopping at one click
+                if tests {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| stop_all_button(ui, state));
+                }
+            });
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.shrink_clip_rect(body);
+            clicked = rail_groups(ui, state, just_opened);
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+            ui.painter().hline(foot.x_range(), foot.min.y, Stroke::new(1.0, t.line));
+            ui.add_space(3.0);
+            for v in RailGroup::Settings.items() {
+                let r = rail_item(ui, state, *v);
+                if just_opened && state.current == *v {
+                    r.request_focus();
+                }
+                if r.clicked() {
                     clicked = Some(*v);
                 }
             }
+            if compact {
+                if let Some((text, _)) = &limit {
+                    let text = RichText::new(text).size(theme::SIZE_CAPTION).color(t.warn);
+                    ui.add(egui::Label::new(text).wrap());
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Size").color(t.text_dim));
+                    scale_control(ui, state);
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Theme").color(t.text_dim));
+                    theme_switch(ui, state);
+                });
+            }
+        });
+    });
+    if close || clicked.is_some() || modal.should_close() {
+        state.drawer_open = false;
+        ctx.request_repaint();
+    }
+    clicked
+}
+
+/// What is said when the window is too small for the size asked for.
+#[must_use]
+pub fn limit_text(asked: u16, drawn: u16) -> String {
+    format!("This window is too small for {asked} %; it is drawn at {drawn} %. Your choice is kept.")
+}
+
+/// The `- 125 % +` control: the value opens a menu with the steps and Automatic.
+pub fn scale_control(ui: &mut Ui, state: &mut AppState) {
+    ui.allocate_ui_with_layout(Vec2::new(116.0, CONTROL), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if icon_button(ui, Glyph::Minus, "Smaller interface", false, CONTROL).clicked() {
+            state.step_ui_scale(false);
+        }
+        let asked = state.ui_scale();
+        let auto = asked == UiScale::Auto;
+        let limit = state.ui_limited_from.map(|from| limit_text(from, state.ui_percent));
+        let percent = state.ui_percent;
+        let name = format!("UI scale: {percent} %{}", if auto { " (automatic)" } else { "" });
+        let r = ui.menu_button(RichText::new(format!("{percent} %")).size(theme::SIZE_CAPTION + 0.5), |ui| {
+            // room for the outline of the selected entry
+            ui.set_min_width(112.0);
+            if selectable_label(ui, auto, "Automatic").clicked() {
+                state.request(AppAction::SetUiScale(UiScale::Auto));
+                ui.close();
+            }
+            for s in SCALE_STEPS {
+                if selectable_label(ui, asked == UiScale::Percent(s), format!("{s} %")).clicked() {
+                    state.request(AppAction::SetUiScale(UiScale::Percent(s)));
+                    ui.close();
+                }
+            }
+        });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        let tip = if auto {
+            "Interface size: automatic. Ctrl+ and Ctrl- change it."
+        } else {
+            "Interface size. Ctrl+0 returns to automatic."
+        };
+        r.response.on_hover_text(limit.map_or_else(|| tip.to_string(), |l| format!("{l}\n{tip}")));
+        if icon_button(ui, Glyph::Plus, "Larger interface", false, CONTROL).clicked() {
+            state.step_ui_scale(true);
         }
     });
-    clicked
+}
+
+/// The System / Light / Dark switch with painted glyphs.
+pub fn theme_switch(ui: &mut Ui, state: &mut AppState) {
+    let size = Vec2::new(3.0 * CONTROL + 4.0, CONTROL);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for p in ThemePreference::ALL {
+            let (g, name) = match p {
+                ThemePreference::System => (Glyph::HalfDisc, "Theme: system"),
+                ThemePreference::Light => (Glyph::Sun, "Theme: light"),
+                ThemePreference::Dark => (Glyph::MoonFilled, "Theme: dark"),
+            };
+            if icon_button(ui, g, name, state.theme_preference() == p, CONTROL).clicked() {
+                state.request(AppAction::SetTheme(p));
+            }
+        }
+    });
 }
 
 fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
@@ -423,6 +906,7 @@ fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
         _ => v.summary().to_string(),
     };
     let resp = ui.add(btn).on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, v.title()));
     let rect = resp.rect;
     let p = ui.painter();
     if selected {
@@ -450,45 +934,111 @@ fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
     resp
 }
 
-/// The previous-run banner slot. Returns what the user chose.
+/// Banner widths under this put the buttons on their own row.
+const BANNER_STACK_BELOW: f32 = 640.0;
+
+/// A tinted banner: warning glyph, wrapped text and buttons (given left to right). The buttons are laid out
+/// first and the text wraps in what is left, or above them when the banner is narrow. Returns the button
+/// clicked.
+fn banner(ui: &mut Ui, color: Color32, text: &str, buttons: &[&str]) -> Option<usize> {
+    let mut clicked = None;
+    Frame::new()
+        .fill(Theme::alpha(color, 28))
+        .stroke(Stroke::new(1.0, Theme::alpha(color, 120)))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut row = |ui: &mut Ui, i: usize| {
+                if ui.button(buttons[i]).clicked() {
+                    clicked = Some(i);
+                }
+            };
+            let words = |ui: &mut Ui| {
+                glyph(ui, Glyph::Warning, color, 14.0);
+                ui.add(egui::Label::new(text).wrap());
+            };
+            if buttons.is_empty() || ui.available_width() < BANNER_STACK_BELOW {
+                ui.horizontal(words);
+                if !buttons.is_empty() {
+                    ui.horizontal_wrapped(|ui| (0..buttons.len()).for_each(|i| row(ui, i)));
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        (0..buttons.len()).rev().for_each(|i| row(ui, i));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), words);
+                    });
+                });
+            }
+        });
+    clicked
+}
+
+/// Window heights under this get the one-line previous-run notice.
+const SHORT_WINDOW: f32 = 500.0;
+
+/// [`banner`] for a compact window: `short` on one line with its buttons, the whole `text` in the tooltip.
+fn banner_line(ui: &mut Ui, color: Color32, short: &str, text: &str, buttons: &[&str]) -> Option<usize> {
+    let mut clicked = None;
+    Frame::new()
+        .fill(Theme::alpha(color, 28))
+        .stroke(Stroke::new(1.0, Theme::alpha(color, 120)))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for i in (0..buttons.len()).rev() {
+                        if ui.button(buttons[i]).clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        glyph(ui, Glyph::Warning, color, 14.0);
+                        ui.add(egui::Label::new(short).truncate()).on_hover_text(text);
+                    });
+                });
+            });
+        });
+    clicked
+}
+
+/// The previous-run banner slot.
 pub fn previous_run_banner(ui: &mut Ui, state: &mut AppState) {
-    if !state.previous_run.visible() {
+    // on the Previous run page the notice would only point at the page itself
+    if !state.previous_run.visible() || state.current == ViewId::PreviousRun {
         return;
     }
     let t = state.theme.tokens;
     let Some(n) = state.previous_run.notice.clone() else { return };
-    let mut open = false;
-    let mut dismiss = false;
-    Frame::new()
-        .fill(Theme::alpha(t.warn, 28))
-        .stroke(Stroke::new(1.0, Theme::alpha(t.warn, 120)))
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                glyph(ui, Glyph::Warning, t.warn, 14.0);
-                let when = n.last_sample_ms.map_or_else(
-                    || "no samples were saved".to_string(),
-                    |ms| format!("last sample at {} UTC", format_utc_clock(ms)),
-                );
-                ui.label(format!(
-                    "The previous recording ({}) did not end cleanly: {when}.",
-                    sanitize_inline(&n.session.to_string(), 40)
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Dismiss").clicked() {
-                        dismiss = true;
-                    }
-                    if ui.button("Review previous run").clicked() {
-                        open = true;
-                    }
-                });
-            });
-        });
-    if open {
-        state.navigate(ViewId::PreviousRun);
-    }
-    if dismiss {
-        state.previous_run.dismissed = true;
+    let when = n.last_sample_ms.map_or_else(
+        || "no samples were saved".to_string(),
+        |ms| format!("last sample at {} UTC", format_utc_clock(ms)),
+    );
+    let text = format!(
+        "The previous recording ({}) did not end cleanly: {when}.",
+        sanitize_inline(&n.session.to_string(), 40)
+    );
+    let window = ui.ctx().content_rect();
+    let narrow = window.width() < 400.0;
+    let buttons = [if narrow { "Review" } else { "Review previous run" }, "Dismiss"];
+    // where the long text would take two or three lines: below the wide width, or in a low window (a large
+    // interface size)
+    let clicked = if WidthClass::of(window.width()) != WidthClass::Wide || window.height() < SHORT_WINDOW {
+        banner_line(
+            ui,
+            t.warn,
+            if narrow { "Unclean stop" } else { "Previous run did not end cleanly" },
+            &text,
+            &buttons,
+        )
+    } else {
+        banner(ui, t.warn, &text, &buttons)
+    };
+    match clicked {
+        Some(0) => state.navigate(ViewId::PreviousRun),
+        Some(_) => state.previous_run.dismissed = true,
+        None => {}
     }
 }
 
@@ -505,41 +1055,35 @@ pub fn stalled_text(age_ms: i64) -> String {
 /// [`crate::services::Services::sampler_stalled_ms`]).
 pub fn stalled_banner(ui: &mut Ui, state: &AppState, stalled_ms: Option<i64>) {
     let Some(age) = stalled_ms else { return };
-    let t = state.theme.tokens;
-    Frame::new()
-        .fill(Theme::alpha(t.crit, 24))
-        .stroke(Stroke::new(1.0, Theme::alpha(t.crit, 120)))
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                glyph(ui, Glyph::Warning, t.crit, 14.0);
-                ui.label(stalled_text(age));
-            });
-        });
+    banner(ui, state.theme.tokens.crit, &stalled_text(age), &[]);
 }
 
-/// The bottom status bar. Returns the theme the user toggled to, if any.
-pub fn status_bar(ui: &mut Ui, state: &AppState, facts: &StatusFacts) -> Option<ThemeKind> {
+/// The bottom status bar: the status line, and (unless the window is compact, where the drawer has them) the
+/// scale and theme controls at the right.
+pub fn status_bar(ui: &mut Ui, state: &mut AppState, facts: &StatusFacts) {
     let t = state.theme.tokens;
-    let mut toggled = None;
-    Frame::new().fill(t.bg_panel).inner_margin(Margin::symmetric(12, 3)).show(ui, |ui| {
+    let compact = WidthClass::of(ui.ctx().content_rect().width()).is_compact();
+    let margin = if compact { 8 } else { 12 };
+    Frame::new().fill(t.bg_panel).inner_margin(Margin::symmetric(margin, 3)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(status_text(facts)).color(t.text_dim).size(theme::SIZE_CAPTION));
+            ui.set_min_height(CONTROL);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (label, next) = match state.theme.kind {
-                    ThemeKind::Dark => ("Light theme", ThemeKind::Light),
-                    ThemeKind::Light => ("Dark theme", ThemeKind::Dark),
-                };
-                if ui.small_button(label).clicked() {
-                    toggled = Some(next);
+                if !compact {
+                    theme_switch(ui, state);
+                    scale_control(ui, state);
                 }
                 if facts.synthetic {
                     chip(ui, "demo data", t.info, true);
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let room = ui.available_width() - 4.0;
+                    let line = fit_status(facts, room, |s| text_width(ui, s, &egui::TextStyle::Small));
+                    ui.add(egui::Label::new(RichText::new(line).color(t.text_dim).size(theme::SIZE_CAPTION)).extend())
+                        .on_hover_text(status_text(facts));
+                });
             });
         });
     });
-    toggled
 }
 
 #[cfg(test)]
@@ -593,6 +1137,81 @@ mod tests {
         assert_eq!(clean_note("\u{1b}\u{7}"), None);
         let long = "x".repeat(NOTE_MAX_CHARS * 3);
         assert_eq!(clean_note(&long).map(|n| n.chars().count()), Some(NOTE_MAX_CHARS));
+    }
+
+    #[test]
+    fn the_top_bar_degrades_in_order_and_keeps_stop_all() {
+        let w = TopBarWidths {
+            menu: 28.0,
+            logo: 24.0,
+            wordmark: 80.0,
+            pill: [300.0, 140.0, 80.0, 28.0],
+            start: 0.0,
+            tests: [110.0, 60.0],
+            stop_all: 60.0,
+            search: 210.0,
+            range: 140.0,
+        };
+        let p = top_bar_plan(1200.0, false, &w);
+        assert!(p.wordmark && p.pill == PillText::Full && !p.second_row);
+        let p = top_bar_plan(970.0, false, &w);
+        assert!(!p.wordmark && p.pill == PillText::Full && !p.second_row, "{p:?}");
+        let p = top_bar_plan(850.0, false, &w);
+        assert!(p.pill == PillText::Short && !p.second_row, "{p:?}");
+        // search and range move down, and the first row is fitted again from the full bar
+        let p = top_bar_plan(700.0, false, &w);
+        assert!(p.pill == PillText::Full && p.wordmark && p.second_row, "{p:?}");
+        let p = top_bar_plan(464.0, true, &w);
+        assert!(p.second_row && !p.wordmark && p.pill != PillText::Full, "{p:?}");
+        assert!(p.range_up && p.tests && p.tests_short, "the range shares the first row where it fits: {p:?}");
+        let p = top_bar_plan(320.0, true, &w);
+        assert!(p.tests_short && p.pill != PillText::Full && !p.overflow, "{p:?}");
+        let p = top_bar_plan(100.0, true, &w);
+        assert!(!p.logo && !p.start && !p.tests && p.pill == PillText::Glyph && p.overflow, "{p:?}");
+        // within one row layout a wider bar never shows a shorter pill
+        let rank = |p: PillText| {
+            [PillText::Glyph, PillText::Clock, PillText::Short, PillText::Full].iter().position(|x| *x == p)
+        };
+        for compact in [false, true] {
+            let mut last: Option<TopBarPlan> = None;
+            for width in (100..1500).step_by(2) {
+                let p = top_bar_plan(width as f32, compact, &w);
+                if let Some(q) = last
+                    && (q.second_row, q.range_up) == (p.second_row, p.range_up)
+                {
+                    assert!(rank(p.pill) >= rank(q.pill), "{width}: {q:?} then {p:?}");
+                }
+                last = Some(p);
+            }
+        }
+    }
+
+    #[test]
+    fn pill_text_shortens_in_two_steps() {
+        let full = "Recording 01:02:05 \u{b7} 12.4 MB \u{b7} saved 3 s ago";
+        assert_eq!(pill_text(full, PillKind::Recording, PillText::Full), full);
+        assert_eq!(pill_text(full, PillKind::Recording, PillText::Short), "Recording 01:02:05");
+        assert_eq!(pill_text(full, PillKind::Recording, PillText::Clock), "01:02:05");
+        assert_eq!(pill_text("Not recording", PillKind::Idle, PillText::Clock), "Not recording");
+        assert_eq!(pill_text(full, PillKind::Recording, PillText::Glyph), "");
+    }
+
+    #[test]
+    fn the_status_line_drops_its_least_important_parts_first() {
+        let f = StatusFacts {
+            interval_ms: 1000,
+            fps: Some(30.0),
+            dropped: 2,
+            overhead: None,
+            is_root: false,
+            synthetic: true,
+        };
+        let len = |s: &str| s.chars().count() as f32;
+        assert_eq!(fit_status(&f, 200.0, len), status_text(&f).replace(" \u{b7} demo data", ""));
+        let short = fit_status(&f, 50.0, len);
+        assert!(!short.contains("fps") && !short.contains("overhead") && short.contains("dropped 2"), "{short}");
+        assert_eq!(fit_status(&f, 12.0, len), "dropped 2");
+        assert_eq!(fit_status(&f, 0.0, len), "");
     }
 
     #[test]

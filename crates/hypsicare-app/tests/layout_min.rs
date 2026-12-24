@@ -1,4 +1,5 @@
-//! Layout at the minimum window size (1100x700): in Network, Storage, Devices and Board no widget lies
+//! Layout at 1100x700, once the minimum window size (the minimum is now 480x480, covered by
+//! `layout_sizes.rs`): in Network, Storage, Devices and Board no widget lies
 //! outside the window and no two widgets of different panels overlap.
 
 mod common;

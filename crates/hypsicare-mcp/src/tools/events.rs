@@ -82,7 +82,7 @@ pub(crate) const SEARCH_EVENTS: ToolSpec = ToolSpec {
 pub(crate) const LIST_TEST_RESULTS: ToolSpec = ToolSpec {
     name: "list_test_results",
     title: "List test results",
-    about: "Lists the diagnostic test runs recorded in a session: kind, name, start and end, state, verdict, error count and scores. A verdict of 'completed, no errors detected' is not proof that hardware is healthy. Unfinished runs are reported as interrupted.",
+    about: "Lists the diagnostic test runs recorded in a session: kind, name, start and end, state, verdict, error count and scores. Compare Hypsi Bench scores (gpu_moose_bench, gpu_stress) only between runs with the same non-null scene_revision. A verdict of 'completed, no errors detected' is not proof that hardware is healthy. Unfinished runs are reported as interrupted.",
     params: &[
         SESSION,
         Param::opt("kind", Kind::Choice(TEST_KINDS), "Only this kind of test."),
@@ -461,6 +461,14 @@ fn test_summary(e: &TestEntry) -> Result<Value, ToolError> {
     let mut v = to_value(e)?;
     if let Some(o) = v.as_object_mut() {
         o.insert("mismatch_count_returned".into(), json!(e.mismatches.len()));
+        // The notes are dropped below; this one changes what the scores mean.
+        if hypsicare_core::view_was_moved(&e.notes) {
+            o.insert("view_moved".into(), json!(true));
+        }
+        // Likewise: benchmark scores compare only between runs of one scene. `null`: not recorded.
+        if matches!(e.kind, Some(TestKind::GpuMooseBench | TestKind::GpuStress)) {
+            o.insert("scene_revision".into(), json!(hypsicare_core::scene_revision(&e.notes)));
+        }
         for heavy in ["spec", "mismatches", "notes", "findings", "last_progress", "coverage"] {
             o.remove(heavy);
         }

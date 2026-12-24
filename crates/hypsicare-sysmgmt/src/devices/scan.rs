@@ -220,6 +220,8 @@ impl DeviceScanner {
                             .collect(),
                         true,
                     ),
+                    // nothing to look up: no module can claim the device, whatever the list holds
+                    (Reading::Unavailable(m), _) if m.kind == Unavailable::NotPresent => (Vec::new(), true),
                     _ => (Vec::new(), false),
                 };
                 DriverBinding::Unbound { candidates, candidates_known: known }
@@ -568,6 +570,27 @@ mod tests {
             get("usb", "1-2:1.0").binding,
             DriverBinding::Bound { driver: "usbhid".into(), module: None, rivals: Vec::new() }
         );
+    }
+
+    #[test]
+    fn a_device_without_a_modalias_is_not_reported_as_an_unreadable_alias_list() {
+        let fx = Fx::new();
+        fx.file("/proc/sys/kernel/osrelease", "6.8.0-test\n");
+        fx.file("/lib/modules/6.8.0-test/modules.alias", "alias acpi*:PNP0C0A:* battery\n");
+        fx.pci("0000:03:00.0", "14c3", "7961", "028000", None);
+        let base = "/sys/devices/pci0000:00/0000:03:00.0";
+        fx.file(&format!("{base}/modalias"), "\n");
+        fx.file(&format!("{base}/uevent"), "PCI_ID=14C3:7961\n");
+        let snap = scanner(&fx, Arc::new(ScriptedCommandRunner::new()))
+            .scan(&DeviceScanOptions::default(), &CancelToken::new());
+        let d = &snap.devices[0];
+        assert!(d.modalias.value().is_none(), "{:?}", d.modalias);
+        let DriverBinding::Unbound { candidates, candidates_known } = &d.binding else { panic!("bound") };
+        assert!(candidates.is_empty() && *candidates_known);
+        let found = crate::devices::analyze_devices(&snap, &[], &[]);
+        let f = &found.findings.iter().find(|f| f.subject.ends_with("0000:03:00.0")).expect("finding").finding;
+        assert!(f.summary.contains("reports no modalias"), "{}", f.summary);
+        assert!(!f.summary.contains("could not be read") && f.missing.is_empty(), "{f:?}");
     }
 
     #[test]

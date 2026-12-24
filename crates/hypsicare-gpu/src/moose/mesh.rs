@@ -14,7 +14,7 @@ use crate::error::GpuError;
 use glam::Vec3;
 use hypsicare_core::CancelToken;
 
-/// One mesh vertex (32 bytes, matches the WGSL `MeshVertex`).
+/// One mesh vertex (40 bytes). The WGSL `MeshIn` reads locations 0 to 3; 4 and 5 are for feather shading.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -25,7 +25,25 @@ pub struct Vertex {
     /// Unit normal.
     pub normal: [f32; 3],
     /// Per-mesh attribute: wetness (body), distance-from-burr (antlers), unused otherwise.
+    /// On the mascot: 0, or `1 + t` along a feather's shaft.
     pub attr: f32,
+    /// Feathers: shaft direction in the body frame, `Snorm8x4`; the `w` byte holds the
+    /// free-quill and blunt-tip bits and the merge value (`coat::pack_vane`). Zero otherwise.
+    pub shaft: u32,
+    /// Feathers: seed, barb count, cover and half width / `PLUME_WIDTH_UNIT`, `Unorm8x4`. Zero otherwise.
+    pub plume: u32,
+}
+
+impl Vertex {
+    /// The vertex-buffer attributes matching this layout (shader locations 0 to 5).
+    pub const ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 12, shader_location: 1 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 2 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 3 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 32, shader_location: 4 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 36, shader_location: 5 },
+    ];
 }
 
 /// Indexed triangle mesh.
@@ -279,7 +297,7 @@ where
                 let nrm = if g.length_squared() > 1e-12 { g.normalize() } else { Vec3::Y };
                 let (color, attr) = attrs(p, nrm);
                 cell_vertex[(z * ny + y) * nx + x] = mesh.vertices.len() as u32;
-                mesh.vertices.push(Vertex { pos: p.into(), color, normal: nrm.into(), attr });
+                mesh.vertices.push(Vertex { pos: p.into(), color, normal: nrm.into(), attr, shaft: 0, plume: 0 });
             }
         }
     }
@@ -350,7 +368,7 @@ pub fn uv_sphere(c: Vec3, r: f32, color: u32, attr: f32) -> Mesh {
         for j in 0..=seg {
             let ph = std::f32::consts::TAU * j as f32 / seg as f32;
             let n = Vec3::new(th.sin() * ph.cos(), th.cos(), th.sin() * ph.sin());
-            m.vertices.push(Vertex { pos: (c + n * r).into(), color, normal: n.into(), attr });
+            m.vertices.push(Vertex { pos: (c + n * r).into(), color, normal: n.into(), attr, shaft: 0, plume: 0 });
         }
     }
     for i in 0..rings {
@@ -379,7 +397,14 @@ pub fn torus(c: Vec3, axis: Vec3, big: f32, small: f32, color: u32) -> Mesh {
         for j in 0..=ring {
             let b = std::f32::consts::TAU * j as f32 / ring as f32;
             let n = dir * b.cos() + axis * b.sin();
-            m.vertices.push(Vertex { pos: (centre + n * small).into(), color, normal: n.into(), attr: 0.0 });
+            m.vertices.push(Vertex {
+                pos: (centre + n * small).into(),
+                color,
+                normal: n.into(),
+                attr: 0.0,
+                shaft: 0,
+                plume: 0,
+            });
         }
     }
     for i in 0..seg {

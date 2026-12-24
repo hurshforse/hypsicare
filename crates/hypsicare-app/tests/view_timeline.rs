@@ -285,6 +285,57 @@ fn the_view_never_asks_for_the_real_machine() {
     );
 }
 
+/// The narrow layout: lane names above the lanes, so the plot starts after the value labels only.
+#[test]
+fn a_narrow_window_keeps_the_lanes_usable() {
+    let home = Home::new();
+    let mut h = rig(TimelineView::default(), &home, true, (460.0, 1600.0));
+    assert!(pump(&mut h, |h| h.query_by_label("Timeline lanes").is_some()));
+    steps(&mut h, 4);
+    let r = lanes_rect(&h);
+    assert!(r.width() - 58.0 > 300.0, "the plot has most of the width: {r:?}");
+    assert_fits(&h, 460.0);
+    let x0 = r.left() + 54.0;
+    let y = r.top() + 50.0;
+    h.hover_at(egui::pos2(x0 + 40.0, y));
+    h.step();
+    h.drag_at(egui::pos2(x0 + 40.0, y));
+    h.step();
+    h.hover_at(egui::pos2(x0 + 200.0, y));
+    steps(&mut h, 2);
+    h.drop_at(egui::pos2(x0 + 200.0, y));
+    steps(&mut h, 4);
+    assert!(h.state().state.time_selection.is_some(), "a range can be brushed");
+    assert!(h.query_by_label("Create incident report").is_some());
+    assert_fits(&h, 460.0);
+}
+
+#[test]
+fn a_picked_item_with_a_long_text_keeps_close_in_reach_on_a_narrow_window() {
+    let home = Home::new();
+    let store = home.store();
+    let mut r = Rec::start(&store, 1, T0, 'a');
+    r.declare(&[("cpu.total.util", hypsicare_core::Unit::Percent)]);
+    let long = "a very long description of what went wrong ".repeat(7);
+    r.event(T0 + 5 * MIN, hypsicare_core::Severity::Error, hypsicare_core::EventSource::Journal, &long, &[]);
+    r.run(T0, T0 + 10 * MIN, 5 * SEC, |_| vec![("cpu.total.util", 10.0)]);
+    r.abandon();
+    let mut h = rig(TimelineView::default(), &home, false, (460.0, 1600.0));
+    assert!(pump(&mut h, |h| h.query_by_label("Timeline lanes").is_some()));
+    steps(&mut h, 4);
+    let rect = lanes_rect(&h);
+    let x = rect.left() + 54.0 + (rect.width() - 58.0) * 0.5;
+    let mut y = rect.top() + 24.0;
+    while h.query_by_label("Close").is_none() && y < rect.top() + 200.0 {
+        click_at(&mut h, egui::pos2(x, y));
+        y += 4.0;
+    }
+    steps(&mut h, 4);
+    let close = h.get_by_label("Close").rect();
+    assert!(close.right() <= 460.0, "{close:?}");
+    assert_fits(&h, 460.0);
+}
+
 /// Writes images of the Timeline with a brushed selection and a picked test, in both themes, to
 /// `target/ui-shots`. Needs the software renderer, so it only runs on request:
 /// `HYPSICARE_SHOT_DIR=<dir> cargo test -p hypsicare-app --test view_timeline -- --ignored`.
@@ -311,4 +362,54 @@ fn writes_selection_screenshots() {
         let img = h.render().unwrap();
         img.save(out.join(format!("timeline-selection-{name}.png"))).unwrap();
     }
+}
+
+fn headline(h: &egui_kittest::Harness<'static, Rig<TimelineView>>) -> String {
+    texts(h).into_iter().find(|t| t.starts_with("Showing ")).expect("headline")
+}
+
+fn stored_warnings() -> (Home, egui_kittest::Harness<'static, Rig<TimelineView>>) {
+    let home = Home::new();
+    seven_warnings(&home.store());
+    let mut h = rig(TimelineView::default(), &home, false, SIZE);
+    assert!(pump(&mut h, |h| h.query_by_label("Timeline lanes").is_some()), "the lanes did not load");
+    steps(&mut h, 6);
+    (home, h)
+}
+
+fn choose_critical(h: &mut egui_kittest::Harness<'static, Rig<TimelineView>>) {
+    h.get_by_role_and_label(Role::ComboBox, "Events").click();
+    steps(h, 2);
+    h.get_by_label("Critical and worse").click();
+    h.step();
+}
+
+#[test]
+fn the_headline_counts_what_is_on_screen_and_names_it() {
+    let (_home, mut h) = stored_warnings();
+    let whole = headline(&h);
+    assert!(whole.ends_with("7 events at Warning or worse, 0 tests, 0 gaps in the recording."), "{whole}");
+    h.get_by_label("Zoom in").click();
+    steps(&mut h, 8);
+    let zoomed = headline(&h);
+    assert!(zoomed.ends_with("4 events at Warning or worse, 0 tests, 0 gaps in this range."), "{zoomed}");
+}
+
+#[test]
+fn a_new_severity_floor_is_never_put_next_to_the_counts_of_the_old_one() {
+    let (_home, mut h) = stored_warnings();
+    choose_critical(&mut h);
+    let first = headline(&h);
+    assert!(!first.contains("7 events at Critical"), "{first}");
+    assert!(pump(&mut h, |h| headline(h).contains("0 events at Critical or worse")), "{}", headline(&h));
+}
+
+#[test]
+fn a_failed_reload_says_so_and_offers_to_try_again() {
+    let (home, mut h) = stored_warnings();
+    wipe(home.dir.path());
+    choose_critical(&mut h);
+    assert!(pump(&mut h, |h| h.query_by_label("Try again").is_some()), "{:?}", texts(&h));
+    assert!(headline(&h).contains("7 events at Warning or worse"), "{}", headline(&h));
+    assert!(has_part(&h, "could not be read again"));
 }

@@ -17,8 +17,9 @@ use crate::theme::{self, Tokens};
 use crate::units::{format_bytes, format_seconds, format_utc_clock};
 use crate::widgets::glyph::{Glyph, glyph};
 use crate::widgets::{
-    Column, ConfirmRequest, PasswordPrompt, StateHints, TableState, VirtualTable, caption, describe_missing,
-    page_title, reading_label, sanitize_inline, section_heading, severity_dot, state_label,
+    Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
+    describe_missing, master_detail, open_details, page_header, page_scroll, reading_label, sanitize_inline,
+    section_heading, severity_dot, state_label,
 };
 use egui::{RichText, Ui};
 use hypsicare_core::{CancelToken, Event, Missing, Reading, RealCommandRunner, SysRoot};
@@ -288,21 +289,67 @@ fn state_cell<T>(
     }
 }
 
+/// Table cells cut their text with an ellipsis (and a tooltip) instead of wrapping or running on.
+fn cut(ui: &mut Ui) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+}
+
+/// The whole row in words, for the tooltip of the unit name: nothing is lost when a column is left out.
+fn row_tooltip(r: &Row) -> String {
+    let hints = StateHints::default();
+    let state = |m: &Missing| describe_missing(m, &hints).words;
+    let word = |v: Result<String, &Missing>| v.unwrap_or_else(state);
+    fn read<T>(r: &Reading<T>, f: impl Fn(&T) -> String) -> Result<String, &Missing> {
+        match r {
+            Reading::Value(v) => Ok(f(v)),
+            Reading::Unavailable(m) => Err(m),
+        }
+    }
+    let restarts = r.restarts.as_ref().map_or_else(|| "not read".into(), |x| word(read(x, u64::to_string)));
+    format!(
+        "{}\n{}\nActive: {} \u{b7} Startup: {}\nMemory: {} \u{b7} CPU time: {} \u{b7} Restarts: {restarts}",
+        sanitize_inline(&r.unit.name, 100),
+        sanitize_inline(&r.unit.description, 160),
+        word(read(&r.unit.active, active_name)),
+        word(read(&r.unit.startup, startup_name)),
+        word(read(&r.memory, |v| format_bytes(*v as f64))),
+        word(read(&r.cpu_ns, |v| format_seconds(*v as f64 / 1e9))),
+    )
+}
+
 fn memory_cell(ui: &mut Ui, r: &Row) {
+    cut(ui);
     reading_label(ui, &r.memory, &StateHints::thing("running processes for this unit"), |v| format_bytes(*v as f64));
 }
 
 fn cpu_cell(ui: &mut Ui, r: &Row) {
+    cut(ui);
     reading_label(ui, &r.cpu_ns, &StateHints::thing("running processes for this unit"), |v| {
         format_seconds(*v as f64 / 1e9)
     });
 }
 
 fn restarts_cell(ui: &mut Ui, r: &Row) {
+    cut(ui);
     let t = theme::current(ui.ctx()).tokens;
     match &r.restarts {
         Some(rd) => {
-            reading_label(ui, rd, &StateHints::thing("restart counter"), |v| v.to_string());
+            let hints = StateHints::thing("restart counter");
+            match rd {
+                Reading::Value(_) => {
+                    reading_label(ui, rd, &hints, |v| v.to_string());
+                }
+                // the vocabulary's glyph, colour and tooltip at caption size: the full size is cut off in a
+                // column that is meant for counts
+                Reading::Unavailable(m) => {
+                    let st = describe_missing(m, &hints);
+                    let color = st.state.color(&t);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    glyph(ui, st.state.glyph(), color, theme::SIZE_CAPTION).on_hover_text(&st.tooltip);
+                    ui.label(RichText::new(&st.words).color(color).size(theme::SIZE_CAPTION))
+                        .on_hover_text(&st.tooltip);
+                }
+            }
         }
         None => {
             ui.label(RichText::new("not read").color(t.text_faint).size(theme::SIZE_CAPTION)).on_hover_text(
@@ -319,34 +366,27 @@ fn columns() -> Vec<Column<Row>> {
     vec![
         Column {
             title: "Unit",
-            width: 140.0,
+            width: 190.0,
             cmp: Some(|a: &Row, b: &Row| a.unit.name.cmp(&b.unit.name)),
             cell: |ui: &mut Ui, r: &Row| {
                 let t = theme::current(ui.ctx()).tokens;
-                ui.add(egui::Label::new(RichText::new(sanitize_inline(&r.unit.name, 60)).color(t.text)).truncate());
-            },
-            right: false,
-        },
-        Column {
-            title: "Description",
-            width: 80.0,
-            cmp: Some(|a: &Row, b: &Row| a.unit.description.cmp(&b.unit.description)),
-            cell: |ui: &mut Ui, r: &Row| {
-                let t = theme::current(ui.ctx()).tokens;
-                ui.add(
-                    egui::Label::new(RichText::new(sanitize_inline(&r.unit.description, 80)).color(t.text_dim))
-                        .truncate(),
-                );
+                ui.add(egui::Label::new(RichText::new(sanitize_inline(&r.unit.name, 60)).color(t.text)).truncate())
+                    .on_hover_ui(|ui| {
+                        ui.label(row_tooltip(r));
+                    });
             },
             right: false,
         },
         Column {
             title: "Active",
-            width: 92.0,
+            width: 100.0,
             cmp: Some(|a: &Row, b: &Row| {
                 a.unit.active.value().map(active_name).cmp(&b.unit.active.value().map(active_name))
             }),
-            cell: |ui: &mut Ui, r: &Row| state_cell(ui, &r.unit.active, "unit state", active_name, active_color, true),
+            cell: |ui: &mut Ui, r: &Row| {
+                cut(ui);
+                state_cell(ui, &r.unit.active, "unit state", active_name, active_color, true);
+            },
             right: false,
         },
         Column {
@@ -356,6 +396,7 @@ fn columns() -> Vec<Column<Row>> {
                 a.unit.startup.value().map(startup_name).cmp(&b.unit.startup.value().map(startup_name))
             }),
             cell: |ui: &mut Ui, r: &Row| {
+                cut(ui);
                 state_cell(
                     ui,
                     &r.unit.startup,
@@ -373,27 +414,40 @@ fn columns() -> Vec<Column<Row>> {
         },
         Column {
             title: "Memory",
-            width: 96.0,
+            width: 112.0,
             cmp: Some(|a: &Row, b: &Row| cmp_reading(&a.memory, &b.memory)),
             cell: memory_cell,
             right: true,
         },
         Column {
             title: "CPU time",
-            width: 96.0,
+            width: 112.0,
             cmp: Some(|a: &Row, b: &Row| cmp_reading(&a.cpu_ns, &b.cpu_ns)),
             cell: cpu_cell,
             right: true,
         },
         Column {
             title: "Restarts",
-            width: 64.0,
+            width: 96.0,
             cmp: Some(|a: &Row, b: &Row| {
                 let v = |r: &Row| r.restarts.as_ref().and_then(|x| x.value().copied());
                 v(a).cmp(&v(b))
             }),
             cell: restarts_cell,
             right: true,
+        },
+        Column {
+            title: "Description",
+            width: 150.0,
+            cmp: Some(|a: &Row, b: &Row| a.unit.description.cmp(&b.unit.description)),
+            cell: |ui: &mut Ui, r: &Row| {
+                let t = theme::current(ui.ctx()).tokens;
+                ui.add(
+                    egui::Label::new(RichText::new(sanitize_inline(&r.unit.description, 80)).color(t.text_dim))
+                        .truncate(),
+                );
+            },
+            right: false,
         },
     ]
 }
@@ -419,6 +473,11 @@ pub struct ServicesView {
     rows_dirty: bool,
     shown_count: usize,
     auto_selected: bool,
+    /// An evidence link asked for one unit: show its details in the narrow layout too.
+    open_wanted: bool,
+    /// The user changed the search or a filter: the narrow layout goes back to the list, which is what
+    /// changed.
+    to_list: bool,
     selected: Option<String>,
     detail: Async<UnitInfo>,
     detail_for: Option<(ServiceScope, String)>,
@@ -454,11 +513,16 @@ impl Default for ServicesView {
             units: Vec::new(),
             init: None,
             list_error: None,
-            table: VirtualTable::new(columns(), |r: &Row| String::new() + &r.unit.name),
+            table: VirtualTable::new(columns(), |r: &Row| String::new() + &r.unit.name)
+                .with_row_name(|r: &Row| r.unit.name.clone())
+                .with_priorities(&[u8::MAX, u8::MAX, 4, 3, 1, 5, 2])
+                .with_max_widths(&[320.0, 140.0, 160.0, 130.0, 130.0, 90.0, 900.0]),
             tstate: TableState::default(),
             rows_dirty: false,
             shown_count: 0,
             auto_selected: false,
+            open_wanted: false,
+            to_list: false,
             selected: None,
             detail: Async::default(),
             detail_for: None,
@@ -608,6 +672,7 @@ impl ServicesView {
             self.only_enabled = false;
             self.selected = Some(name);
             self.auto_selected = true;
+            self.open_wanted = true;
             self.rows_dirty = true;
             self.detail.clear();
         }
@@ -774,43 +839,45 @@ impl ServicesView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, "Services");
-            ui.add_space(8.0);
-            let sub = match self.init {
-                Some(i) => format!(
-                    "{} \u{b7} {}{}",
-                    i.name(),
-                    count_word(self.units.len(), "unit", "units"),
-                    match self.units.iter().filter(|u| is_failed(u)).count() {
-                        0 => String::new(),
-                        n => format!(" \u{b7} {n} failed"),
-                    }
-                ),
-                None => "looking for the service manager\u{2026}".into(),
-            };
-            caption(ui, sub);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.list.is_loading() || self.extras.is_loading() {
-                    ui.spinner();
+        let counts = match self.init {
+            Some(i) => format!(
+                "{} \u{b7} {}{}",
+                i.name(),
+                count_word(self.units.len(), "unit", "units"),
+                match self.units.iter().filter(|u| is_failed(u)).count() {
+                    0 => String::new(),
+                    n => format!(" \u{b7} {n} failed"),
                 }
-                if ui.button("Refresh").on_hover_text("Reads the unit list again").clicked() {
+            ),
+            None => "looking for the service manager\u{2026}".into(),
+        };
+        let sub = format!("Programs that run in the background \u{b7} {counts}");
+        page_header(ui, &t, "Services", &sub, |ui| {
+            ui.label(RichText::new("Scope").color(t.text_dim).size(theme::SIZE_CAPTION));
+            for (s, name, tip) in [
+                (ServiceScope::System, "System", "Services of the whole machine"),
+                (ServiceScope::User, "User", "Services of your own user account"),
+            ] {
+                if crate::widgets::selectable_label(ui, self.scope == s, name).on_hover_text(tip).clicked()
+                    && self.scope != s
+                {
+                    self.scope = s;
+                    self.units.clear();
+                    self.extras.clear();
+                    self.selected = None;
+                    self.detail.clear();
+                    self.rows_dirty = true;
                     self.start_list(ctx);
                 }
-                ui.add_space(8.0);
-                for (s, name) in [(ServiceScope::User, "User"), (ServiceScope::System, "System")] {
-                    if ui.selectable_label(self.scope == s, name).clicked() && self.scope != s {
-                        self.scope = s;
-                        self.units.clear();
-                        self.extras.clear();
-                        self.selected = None;
-                        self.detail.clear();
-                        self.rows_dirty = true;
-                        self.start_list(ctx);
-                    }
-                }
-                ui.label(RichText::new("Scope").color(t.text_faint).size(theme::SIZE_CAPTION));
-            });
+            }
+            // the space is always taken, so that the header does not move when a refresh starts
+            let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+            if self.list.is_loading() || self.extras.is_loading() {
+                ui.put(r, egui::Spinner::new().size(14.0));
+            }
+            if ui.button("Refresh").on_hover_text("Reads the unit list again").clicked() {
+                self.start_list(ctx);
+            }
         });
     }
 
@@ -820,31 +887,35 @@ impl ServicesView {
         let n_running = self.units.iter().filter(|u| is_running(u)).count();
         let n_enabled = self.units.iter().filter(|u| is_enabled(u)).count();
         ui.horizontal_wrapped(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search units").desired_width(200.0));
+            let width = ui.available_width().min(200.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search units").desired_width(width));
             if ctx.state.focus_search {
                 r.request_focus();
             }
             if r.changed() {
                 self.rows_dirty = true;
+                self.to_list = true;
             }
             ui.add_space(8.0);
-            for (label, on, count) in [
-                ("Failed", &mut self.only_failed, n_failed),
-                ("Running", &mut self.only_running, n_running),
-                ("Enabled", &mut self.only_enabled, n_enabled),
+            for (label, on, count, tip) in [
+                ("Failed", &mut self.only_failed, n_failed, "Show only units that failed"),
+                ("Running", &mut self.only_running, n_running, "Show only units that are running now"),
+                ("Enabled", &mut self.only_enabled, n_enabled, "Show only units that start at boot"),
             ] {
-                if toggle_chip(ui, &t, label, *on, Some(count)).clicked() {
+                if toggle_chip(ui, &t, label, *on, Some(count)).on_hover_text(tip).clicked() {
                     *on = !*on;
                     self.rows_dirty = true;
+                    self.to_list = true;
                 }
             }
             if self.only_failed || self.only_running || self.only_enabled || !self.search.is_empty() {
-                if ui.small_button("Clear filters").clicked() {
+                if ui.button("Clear filters").clicked() {
                     self.only_failed = false;
                     self.only_running = false;
                     self.only_enabled = false;
                     self.search.clear();
                     self.rows_dirty = true;
+                    self.to_list = true;
                 }
                 caption(ui, format!("showing {} of {}", self.shown_count, self.units.len()));
             }
@@ -889,15 +960,12 @@ impl ServicesView {
         });
     }
 
-    fn table_area(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let t = ctx.tokens();
+    /// Draws the list. Returns `true` when the user clicked a row.
+    fn table_area(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
         if self.units.is_empty() && self.list.is_loading() && self.init.is_none() {
             ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                state_label(ui, &describe_missing(&Missing::not_sampled(), &StateHints::default()));
-            });
-            return;
+            crate::widgets::loading(ui, "Reading the unit list\u{2026}");
+            return false;
         }
         if let Some(m) = &self.list_error
             && self.init == Some(InitSystem::Systemd)
@@ -917,27 +985,31 @@ impl ServicesView {
             if !m.detail.is_empty() {
                 caption(ui, sanitize_inline(&m.detail, 240));
             }
-            return;
+            if ui.button("Try again").clicked() {
+                self.start_list(ctx);
+            }
+            return false;
         }
         if self.units.is_empty() {
             ui.add_space(8.0);
             caption(ui, "The service manager lists no units in this scope.");
-            return;
+            caption(ui, "Choose the other scope above, or press Refresh.");
+            return false;
         }
         if self.table.is_empty() {
             ui.add_space(8.0);
             caption(ui, "No unit matches the filters.");
-            return;
+            caption(ui, "Press Clear filters to see every unit again.");
+            return false;
         }
         if let Some(ex) = self.extras.value()
             && let Some(m) = &ex.resources_error
         {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 state_label(ui, &describe_missing(m, &StateHints::thing("resource accounting")));
                 caption(ui, "Memory and CPU columns are unavailable.");
             });
         }
-        let _ = t;
         // text in a cell must not swallow the click that selects its row
         let r = ui
             .scope(|ui| {
@@ -949,18 +1021,26 @@ impl ServicesView {
             let name = self.table.row(i).map(|r| r.unit.name.clone());
             self.select(ctx, name);
         }
+        r.clicked.is_some()
     }
 
     fn detail_panel(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
         let Some(name) = self.selected.clone() else {
             ui.add_space(8.0);
-            caption(ui, "Select a unit to see its dependencies, restarts and log.");
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Select a unit to see its dependencies, restarts and log.")
+                        .size(theme::SIZE_CAPTION)
+                        .color(t.text_faint),
+                )
+                .wrap(),
+            );
             return;
         };
         let unit = self.units.iter().find(|u| u.name == name).cloned();
         let control = self.init == Some(InitSystem::Systemd);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("services-detail").auto_shrink([false, false]).show(ui, |ui| {
             ui.add(
                 egui::Label::new(RichText::new(sanitize_inline(&name, 80)).text_style(theme::section_style())).wrap(),
             );
@@ -994,10 +1074,7 @@ impl ServicesView {
                 }
                 _ => {
                     if self.detail.is_loading() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            caption(ui, "Reading the unit\u{2026}");
-                        });
+                        crate::widgets::loading(ui, "Reading the unit\u{2026}");
                     } else if let Some(e) = self.detail.error() {
                         state_label(ui, &describe_missing(e, &StateHints::thing("unit details")));
                     }
@@ -1016,50 +1093,86 @@ impl ServicesView {
     ) {
         let t = ctx.tokens();
         let up = unit.is_some_and(is_up);
+        let failed = unit.is_some_and(is_failed);
         let enabled = unit.is_some_and(is_enabled);
         let startup_known = unit.is_some_and(|u| u.startup.is_value());
         let masked = unit.is_some_and(|u| matches!(u.startup.value(), Some(StartupState::Masked)));
         let busy = self.action.is_loading() || self.pending.is_some();
         let mut fire: Option<ServiceOp> = None;
-        ui.horizontal_wrapped(|ui| {
-            for (op, label, ok, why) in [
-                (
-                    ServiceOp::Start,
-                    "Start",
-                    !up && !masked,
-                    if masked { "The unit is masked" } else { "The unit is already running" },
-                ),
-                (ServiceOp::Stop, "Stop", up, "The unit is not running"),
-                (ServiceOp::Restart, "Restart", !masked, "The unit is masked"),
-                (
-                    ServiceOp::Enable,
-                    "Enable",
-                    !enabled && !masked,
-                    if masked { "The unit is masked" } else { "Already enabled at boot" },
-                ),
-                (ServiceOp::Disable, "Disable", enabled || !startup_known, "Not enabled at boot"),
-            ] {
-                let enabled_btn = control && ok && !busy;
-                let r = ui.add_enabled(enabled_btn, egui::Button::new(label));
-                let r = if !control {
-                    r.on_disabled_hover_text("Service control needs systemd")
-                } else if !ok {
-                    r.on_disabled_hover_text(why)
-                } else if busy {
-                    r.on_disabled_hover_text("Another action is in progress")
-                } else {
-                    r.on_hover_text(match (self.scope, op) {
-                        (ServiceScope::System, _) => "Shows the exact command first. A system password prompt follows.",
-                        (ServiceScope::User, _) => {
-                            "Shows the exact command first. Your own user manager, no password needed."
-                        }
-                    })
-                };
-                if r.clicked() {
-                    fire = Some(op);
+        let mut off: Vec<String> = Vec::new();
+        for (group, ops) in [
+            (
+                "Now",
+                [
+                    Some((
+                        ServiceOp::Start,
+                        "Start",
+                        !up && !masked,
+                        if masked { "The unit is masked" } else { "The unit is already running" },
+                    )),
+                    Some((ServiceOp::Stop, "Stop", up, "The unit is not running")),
+                    Some((ServiceOp::Restart, "Restart", !masked, "The unit is masked")),
+                ],
+            ),
+            (
+                "At boot",
+                [
+                    Some((
+                        ServiceOp::Enable,
+                        "Enable",
+                        !enabled && !masked,
+                        if masked { "The unit is masked" } else { "Already enabled at boot" },
+                    )),
+                    Some((ServiceOp::Disable, "Disable", enabled || !startup_known, "Not enabled at boot")),
+                    None,
+                ],
+            ),
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                let w = 48.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(w, ui.spacing().interact_size.y), egui::Sense::hover());
+                ui.painter().text(
+                    r.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    group,
+                    egui::FontId::proportional(theme::SIZE_CAPTION),
+                    t.text_dim,
+                );
+                for (op, label, ok, why) in ops.into_iter().flatten() {
+                    // what to do instead about a unit that keeps failing
+                    let why = if op == ServiceOp::Stop && failed && enabled {
+                        "The unit is not running; to stop it failing again at each start, use Disable under \"At boot\""
+                    } else {
+                        why
+                    };
+                    let enabled_btn = control && ok && !busy;
+                    let r = ui.add_enabled(enabled_btn, egui::Button::new(label));
+                    let r = if !control {
+                        r.on_disabled_hover_text("Service control needs systemd")
+                    } else if !ok {
+                        off.push(format!("{label}: {}", why.to_lowercase()));
+                        r.on_disabled_hover_text(why)
+                    } else if busy {
+                        r.on_disabled_hover_text("Another action is in progress")
+                    } else {
+                        r.on_hover_text(match (self.scope, op) {
+                            (ServiceScope::System, _) => {
+                                "Shows the exact command first. A system password prompt follows."
+                            }
+                            (ServiceScope::User, _) => {
+                                "Shows the exact command first. Your own user manager, no password needed."
+                            }
+                        })
+                    };
+                    if r.clicked() {
+                        fire = Some(op);
+                    }
                 }
-            }
-        });
+            });
+        }
+        if control && !off.is_empty() {
+            caption(ui, format!("Greyed out: {}.", off.join("; ")));
+        }
         let note = match (control, self.scope) {
             (false, _) => "Start, Stop, Restart, Enable and Disable need systemd.",
             (true, ServiceScope::System) => {
@@ -1129,6 +1242,11 @@ impl ServicesView {
                 kv(ui, &t, "Memory", |ui| {
                     reading_label(ui, &d.resources.memory_bytes, &StateHints::thing("memory accounting"), |v| {
                         format_bytes(*v as f64)
+                    });
+                });
+                kv(ui, &t, "CPU time", |ui| {
+                    reading_label(ui, &d.resources.cpu_nsec, &StateHints::thing("CPU accounting"), |v| {
+                        format_seconds(*v as f64 / 1e9)
                     });
                 });
                 kv(ui, &t, "Tasks", |ui| {
@@ -1243,17 +1361,18 @@ impl ServicesView {
 
     fn log_line(&self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, e: &Event) {
         let t = ctx.tokens();
-        ui.horizontal_wrapped(|ui| {
+        // time and link on one row, the message below it: nothing squeezes the link in a narrow panel
+        ui.horizontal(|ui| {
             severity_dot(ui, e.severity);
             ui.label(
                 RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim).size(theme::SIZE_CAPTION),
             );
-            ui.add(
-                egui::Label::new(RichText::new(sanitize_inline(&e.message, 140)).size(theme::SIZE_CAPTION + 0.5))
-                    .wrap(),
-            );
             ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
         });
+        ui.add(
+            egui::Label::new(RichText::new(sanitize_inline(&e.message, 140)).size(theme::SIZE_CAPTION + 0.5)).wrap(),
+        );
+        ui.add_space(theme::SPACE);
     }
 }
 
@@ -1370,33 +1489,39 @@ impl View for ServicesView {
             self.list_at = Some(now);
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(REFRESH_SECS as u64));
-        let t = ctx.tokens();
-        ui.add_space(theme::SPACE);
-        self.header(ui, ctx);
-        ui.add_space(theme::SPACE);
-        if self.init.is_some_and(|i| i != InitSystem::Systemd) {
-            self.explanation(ui, ctx);
-            ui.add_space(theme::SPACE * 2.0);
+        if std::mem::take(&mut self.open_wanted) {
+            open_details(ui.ctx(), "services");
         }
-        self.filters(ui, ctx);
-        ui.add_space(theme::SPACE);
-        // The closures both need `self` and `ctx`: run the two halves one after the other through a cell.
-        let this = std::cell::RefCell::new((self, ctx));
-        ui::split_right(
-            ui,
-            &t,
-            304.0,
-            |ui| {
-                let mut g = this.borrow_mut();
-                let (v, c) = &mut *g;
-                v.table_area(ui, c);
-            },
-            |ui| {
-                let mut g = this.borrow_mut();
-                let (v, c) = &mut *g;
-                v.detail_panel(ui, c);
-            },
-        );
+        let t = ctx.tokens();
+        let explain = self.init.is_some_and(|i| i != InitSystem::Systemd);
+        page_scroll(ui, "services-page", if explain { 720.0 } else { 440.0 }, |ui| {
+            ui.add_space(theme::SPACE);
+            self.header(ui, ctx);
+            ui.add_space(theme::SPACE);
+            if explain {
+                self.explanation(ui, ctx);
+                ui.add_space(theme::SPACE * 2.0);
+            }
+            self.filters(ui, ctx);
+            ui.add_space(theme::SPACE);
+            let name = self.selected.as_ref().map(|n| sanitize_inline(n, 60));
+            let layout = MasterDetail::new("services", name.as_deref()).panel_width(288.0).min_list_width(500.0);
+            let to_list = std::mem::take(&mut self.to_list);
+            master_detail(ui, &t, layout, |ui, pane, details| match pane {
+                Pane::List => {
+                    if self.table_area(ui, ctx) {
+                        details.open();
+                    }
+                }
+                Pane::Details => {
+                    if to_list && details.is_narrow() {
+                        details.close();
+                        ui.ctx().request_repaint();
+                    }
+                    self.detail_panel(ui, ctx);
+                }
+            });
+        });
     }
 }
 

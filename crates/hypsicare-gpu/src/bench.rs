@@ -13,16 +13,20 @@
 //!   [`Confidence::Suspected`] in `TestResult::findings`, and is never `VerifiedErrors`: verified GPU errors come
 //!   only from the compute and VRAM tests.
 
+use crate::device::FaultSnapshot;
 use crate::device::GpuHandle;
 use crate::error::GpuError;
 use crate::moose::coat::DensityPreset;
 use crate::moose::mesh::MeshQuality;
 use crate::moose::render::{MooseAssets, MooseRenderer, RendererInfo, RendererOptions, RgbaFrame};
+use crate::moose::scene::{SCENE_REVISION, benchmark_segments, turntable_angle};
 use crate::moose::settings::{BenchPreset, LightingQuality, QualitySettings, ReflectionMode, ShadowSettings, SimMode};
+use crate::moose::view::{ViewDriver, ViewHandle};
 use crate::util::wait_submission;
 use hypsicare_core::{
-    CancelToken, Confidence, DiagnosticTest, Evidence, FaultInjection, FaultInjector, FaultKind, Finding, Novelty,
-    Score, Severity, TestKind, TestProgress, TestResult, TestRunId, TestSink, TestSpec, Timestamp, Verdict,
+    CancelToken, Confidence, DiagnosticTest, Evidence, FaultInjection, FaultInjector, FaultKind, Finding,
+    GPU_LIMIT_NOT_ENFORCED, Novelty, SCENE_REVISION_NOTE, Score, Severity, TestKind, TestProgress, TestResult,
+    TestRunId, TestSink, TestSpec, Timestamp, VIEW_MOVED_NOTE, Verdict,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -248,6 +252,7 @@ struct PreviewState {
 #[derive(Debug, Clone, Default)]
 pub struct PreviewHandle {
     state: Arc<Mutex<PreviewState>>,
+    view: ViewHandle,
 }
 
 impl PreviewHandle {
@@ -274,6 +279,13 @@ impl PreviewHandle {
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
         self.state.lock().size
+    }
+
+    /// Where the interface puts the user's view of the running scene. Accepts input only while the timed
+    /// frames are being drawn; a run whose view was moved says so in its notes.
+    #[must_use]
+    pub fn controls(&self) -> ViewHandle {
+        self.view.clone()
     }
 
     fn publish(&self, t: &wgpu::Texture, size: (u32, u32)) {
@@ -461,10 +473,75 @@ pub struct MooseBench {
     telemetry_log: Mutex<Vec<(Instant, crate::telemetry::Readings)>>,
     /// Set by `emit` when a sensor reading exceeded the spec's temperature limit; the frame loop stops on it.
     thermal_trip: Mutex<Option<String>>,
-    /// The sensors never produced a temperature during the run (so the limit could not be enforced).
-    temp_seen: std::sync::atomic::AtomicBool,
+    /// When the sensors produced a temperature during the run (the limit is only enforced then).
+    temp_watch: Mutex<TempWatch>,
     /// Sensor series of the last run as `(seconds since start, readings)`.
     last_telemetry: Vec<(f64, Vec<(String, f64)>)>,
+    /// The fault counts when the current run started.
+    fault_base: FaultSnapshot,
+}
+
+/// A run whose temperature sensor has been silent for this long was not guarded by the temperature
+/// limit. Sensor sources may hand out a cached reading for a few seconds before they go silent.
+const TEMP_SILENCE_LIMIT: Duration = Duration::from_secs(3);
+
+/// Which parts of a run the temperature limit could be checked in.
+#[derive(Debug, Default)]
+pub struct TempWatch {
+    /// The latest finite temperature reading (moved to the start of the frame loop when one came before it).
+    last: Option<Instant>,
+    /// Stretches without a reading: `(last reading before, first reading after)`, the second one `None`
+    /// while the sensor is still silent.
+    silences: Vec<(Instant, Option<Instant>)>,
+}
+
+impl TempWatch {
+    /// Scene building and warm-up take no readings, so silence is counted from the start of the frame loop and
+    /// what came before it is forgotten.
+    fn start_load(&mut self, now: Instant) {
+        self.silences.clear();
+        if self.last.is_some() {
+            self.last = Some(now);
+        }
+    }
+
+    /// Records one sample of the sensor. `true` when this one shows that the sensor has gone silent.
+    pub fn observe(&mut self, now: Instant, has_temp: bool) -> bool {
+        let open = self.silences.last_mut().filter(|s| s.1.is_none());
+        if has_temp {
+            if let Some(s) = open {
+                s.1 = Some(now);
+            }
+            self.last = Some(now);
+        } else if open.is_none()
+            && let Some(last) = self.last
+            && now.duration_since(last) >= TEMP_SILENCE_LIMIT
+        {
+            self.silences.push((last, None));
+            return true;
+        }
+        false
+    }
+
+    /// The result note about the silences, if there were any; times count from `start`.
+    #[must_use]
+    pub fn note(&self, limit: f64, start: Instant) -> Option<String> {
+        let at = |t: Instant| t.saturating_duration_since(start).as_secs_f64();
+        let (from, until) = *self.silences.last()?;
+        let what = match until {
+            None => format!("from about {:.0} s on: the temperature sensor stopped answering", at(from)),
+            Some(until) => format!(
+                "from about {:.0} s to {:.0} s: the temperature sensor stopped answering and answered again later",
+                at(from),
+                at(until)
+            ),
+        };
+        let earlier = match self.silences.len() - 1 {
+            0 => String::new(),
+            n => format!(" It had also stopped answering {n} time(s) before that."),
+        };
+        Some(format!("The {limit:.0} \u{b0}C {GPU_LIMIT_NOT_ENFORCED} {what}.{earlier}"))
+    }
 }
 
 /// Most sensor samples kept per run (older runs of hours stay bounded).
@@ -520,7 +597,8 @@ impl MooseBench {
             last_integrity: None,
             telemetry_log: Mutex::new(Vec::new()),
             thermal_trip: Mutex::new(None),
-            temp_seen: std::sync::atomic::AtomicBool::new(false),
+            fault_base: FaultSnapshot::default(),
+            temp_watch: Mutex::new(TempWatch::default()),
             last_telemetry: Vec::new(),
         }
     }
@@ -671,18 +749,23 @@ impl MooseBench {
     ) {
         if let Some(t) = &self.telemetry {
             let sample = t.sample();
-            if let Some((_, temp)) = sample.iter().find(|(n, _)| n == "gpu.temp_c") {
-                self.temp_seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Some(limit) = self.spec.stop.max_temp_c.filter(|l| l.is_finite())
-                    && temp.is_finite()
-                    && *temp > limit
-                {
+            let limit = self.spec.stop.max_temp_c.filter(|l| l.is_finite());
+            let temp = sample.iter().find(|(n, _)| n == "gpu.temp_c").map(|t| t.1).filter(|t| t.is_finite());
+            // A first reading that only comes once the frames are over guarded nothing, so it does not count.
+            let silent = phase != "finished" && self.temp_watch.lock().observe(Instant::now(), temp.is_some());
+            if let Some(limit) = limit {
+                if temp.is_some_and(|t| t > limit) {
                     let mut trip = self.thermal_trip.lock();
                     if trip.is_none() {
-                        *trip = Some(format!(
-                            "temperature limit exceeded: GPU at {temp:.1} \u{b0}C is above {limit:.1} \u{b0}C"
-                        ));
+                        *trip = temp.map(|t| {
+                            format!("temperature limit exceeded: GPU at {t:.1} \u{b0}C is above {limit:.1} \u{b0}C")
+                        });
                     }
+                }
+                if silent {
+                    sink.note(format!(
+                        "The GPU temperature sensor stopped answering: the {limit:.0} \u{b0}C limit is NOT being enforced."
+                    ));
                 }
             }
             if !sample.is_empty() {
@@ -693,7 +776,7 @@ impl MooseBench {
             }
             metrics.extend(sample);
         }
-        let f = self.gpu.faults.snapshot();
+        let f = self.gpu.faults.since(&self.fault_base);
         metrics.push(("faults.uncaptured_errors".into(), f.uncaptured_errors as f64));
         metrics.push(("faults.device_lost".into(), if f.device_lost { 1.0 } else { 0.0 }));
         sink.progress(TestProgress {
@@ -706,6 +789,10 @@ impl MooseBench {
         });
     }
 }
+
+/// Start of the note of a run that was paused while the window's surface was configured (see
+/// [`crate::device::SubmitGate`]).
+pub const PAUSED_NOTE: &str = "The window was resized during the run";
 
 /// Display label, unit and orientation of a `gpu.*` sensor metric.
 fn telemetry_label(name: &str) -> (&str, &'static str, bool) {
@@ -759,6 +846,7 @@ impl DiagnosticTest for MooseBench {
         let mut result = TestResult::with_verdict(run, self.spec.clone(), started, Timestamp::now(), outcome.verdict);
         result.scores = outcome.scores;
         result.notes = outcome.notes;
+        result.notes.push(format!("{SCENE_REVISION_NOTE}{SCENE_REVISION}"));
         result.findings = outcome.findings;
         if self.injection_configured {
             FaultInjection::mark_result(&mut result);
@@ -771,9 +859,11 @@ impl MooseBench {
     fn execute(&mut self, run: &TestRunId, cancel: &CancelToken, sink: &dyn TestSink) -> Outcome {
         let mut out = Outcome { verdict: Verdict::CompletedNoErrors, scores: vec![], notes: vec![], findings: vec![] };
         let t_start = Instant::now();
+        // Errors are this run's own: the handle can outlive many runs.
+        self.fault_base = self.gpu.faults.start_run();
         self.telemetry_log.lock().clear();
         *self.thermal_trip.lock() = None;
-        self.temp_seen.store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.temp_watch.lock() = TempWatch::default();
         let cfg = self.config.clone();
         let adapter = self.gpu.info.clone();
         if let Some(i) = &adapter {
@@ -831,14 +921,17 @@ impl MooseBench {
             out.notes.push(n.clone());
         }
         let info = renderer.info().clone();
+        let drawn = benchmark_segments(&cfg.settings);
         out.notes.push(format!(
-            "Scene: {}x{}, {} strands ({} guard + {} underfur, {} segments), {} guide hairs, {} triangles, MSAA x{}, {} MiB GPU memory.",
+            "Scene: {}x{}, {} strands ({} guard + {} underfur, {} simulated / {} drawn segments, underfur {} drawn), {} guide hairs, {} triangles, MSAA x{}, {} MiB GPU memory. From the benchmark's own view, barbs facing away are skipped, and guard barbs much narrower than a pixel (at low resolution) are drawn shortened.",
             cfg.settings.width,
             cfg.settings.height,
             info.strands,
             info.guard_strands,
             info.underfur_strands,
             info.segments,
+            drawn.0,
+            drawn.1,
             info.guides,
             info.triangles,
             info.msaa,
@@ -861,13 +954,50 @@ impl MooseBench {
         } else {
             None
         };
+        // Input during the scene build and the warm-up is dropped.
+        let view = self.preview.controls();
+        view.begin();
+        // One more reading before the load: a sensor read in the background may have had nothing to give when the
+        // run began, and a short run takes no other reading before its frames are over.
+        if let Some(t) = &self.telemetry {
+            let has_temp = t.sample().iter().any(|(n, v)| n == "gpu.temp_c" && v.is_finite());
+            self.temp_watch.lock().observe(Instant::now(), has_temp);
+        }
+        self.temp_watch.lock().start_load(Instant::now());
+        let load_start = Instant::now();
+        let waited_before = self.gpu.faults.gate().waited();
         let loop_result = self.frame_loop(run, cancel, sink, &mut renderer, &cfg, stress.as_ref(), deadline);
+        view.end();
+        let waited = self.gpu.faults.gate().waited();
+        if waited.0 > waited_before.0 {
+            out.notes.push(format!(
+                "{PAUSED_NOTE}: frames waited {} time(s), {:.0} ms in total. The frame rates include these pauses.",
+                waited.0 - waited_before.0,
+                (waited.1 - waited_before.1).as_secs_f64() * 1000.0
+            ));
+        }
+        // A silence that no progress report has seen yet (slow frames) is found here.
+        // Only for a sensor that had answered: a first reading here would not have guarded anything.
+        if let Some(t) = &self.telemetry
+            && self.temp_watch.lock().last.is_some()
+        {
+            let has_temp = t.sample().iter().any(|(n, v)| n == "gpu.temp_c" && v.is_finite());
+            self.temp_watch.lock().observe(Instant::now(), has_temp);
+        }
         let (times, idle_seconds, frames_done, loop_error) = match loop_result {
             Ok(v) => (v.0, v.1, v.2, None),
             Err((t, idle, n, e)) => (t, idle, n, Some(e)),
         };
         self.last_frame_times = times.iter().map(|&t| t as f32).collect();
-        let faults = self.gpu.faults.snapshot();
+        let moved = view.moved_frames();
+        if moved > 0 {
+            // Counted at submission; an interrupted run can have submitted more than it saw complete.
+            let total = frames_done.max(moved);
+            out.notes.push(format!(
+                "{VIEW_MOVED_NOTE}: {moved} of {total} frames were drawn from a view the user moved, so the frame rates are not comparable with other runs."
+            ));
+        }
+        let faults = self.gpu.faults.since(&self.fault_base);
         if faults.device_lost || faults.uncaptured_errors > 0 {
             out.notes.push(format!(
                 "GPU fault indicators: device lost = {}, uncaptured errors = {} ({} validation, {} out-of-memory). {}",
@@ -888,16 +1018,20 @@ impl MooseBench {
             None => {}
         }
         let trip = self.thermal_trip.lock().clone();
+        if let Some(limit) = self.spec.stop.max_temp_c.filter(|l| l.is_finite())
+            && let Some(note) = self.temp_watch.lock().note(limit, load_start)
+        {
+            out.notes.push(note);
+        }
         if let Some(reason) = trip {
             if matches!(out.verdict, Verdict::CompletedNoErrors) {
                 out.verdict = Verdict::Interrupted { reason };
             }
         } else if let Some(limit) = self.spec.stop.max_temp_c.filter(|l| l.is_finite())
-            && !self.temp_seen.load(std::sync::atomic::Ordering::SeqCst)
-            && stress.is_some()
+            && self.temp_watch.lock().last.is_none()
         {
             out.notes.push(format!(
-                "The {limit:.0} \u{b0}C GPU temperature limit was NOT enforced: no GPU temperature sensor was readable during this run."
+                "The {limit:.0} \u{b0}C {GPU_LIMIT_NOT_ENFORCED}: no GPU temperature sensor was readable during this run."
             ));
         }
         if let (Some(d), None, true) =
@@ -988,7 +1122,7 @@ impl MooseBench {
                 Err(e) => out.notes.push(format!("Integrity pass could not run: {e}")),
             }
             // Faults that appeared while the integrity pass ran count exactly like faults during the frame loop.
-            let after = self.gpu.faults.snapshot();
+            let after = self.gpu.faults.since(&self.fault_base);
             if after.device_lost && !matches!(out.verdict, Verdict::Failed { .. }) {
                 out.verdict = Verdict::Failed { reason: "the GPU device was lost during the integrity pass".into() };
             } else if after.uncaptured_errors > faults.uncaptured_errors
@@ -1036,6 +1170,9 @@ impl MooseBench {
         let mut in_idle = false;
         let mut scopes: Option<(wgpu::ErrorScopeGuard, wgpu::ErrorScopeGuard)> = None;
         let mut last_frame_ms = 0.0f64;
+        let view = self.preview.controls();
+        let mut driver = ViewDriver::default();
+        let mut last_view_step: Option<Instant> = None;
 
         macro_rules! finish {
             ($err:expr) => {{
@@ -1112,10 +1249,25 @@ impl MooseBench {
                 }
             }
 
+            // Wait for the window here, where a cancel and the time limit are still seen.
+            let over = || cancel.is_cancelled() || deadline.is_some_and(|limit| begin.elapsed() >= limit);
+            self.gpu.faults.gate().wait_unless(over);
+            if over() {
+                continue;
+            }
             if scopes.is_none() {
                 let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
                 let val = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 scopes = Some((oom, val));
+            }
+            if view.epoch() != 0 {
+                let now = Instant::now();
+                let dt = last_view_step.replace(now).map_or(1.0 / 120.0, |t| now.duration_since(t).as_secs_f32());
+                let v = driver.step(&view, turntable_angle(frame), dt);
+                if v.is_some() {
+                    view.count_moved_frame();
+                }
+                renderer.set_view(v);
             }
             let idx = renderer.render_frame(frame);
             frame = frame.wrapping_add(1);
@@ -1189,6 +1341,21 @@ impl MooseBench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sensor_silent_only_before_the_load_is_not_reported() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut watch = TempWatch::default();
+        watch.observe(at(0), true);
+        assert!(watch.observe(at(5), false), "silent while the scene is built");
+        watch.start_load(at(6));
+        watch.observe(at(7), true);
+        assert_eq!(watch.note(90.0, at(6)), None);
+        // Silence under load still counts, from the last reading on.
+        assert!(watch.observe(at(12), false));
+        assert!(watch.note(90.0, at(6)).is_some_and(|n| n.contains("from about 1 s on")));
+    }
 
     #[test]
     fn frame_stats_known_answers() {

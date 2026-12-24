@@ -21,11 +21,11 @@ use crate::theme;
 use crate::units::{format_hms_short, format_utc_clock, format_utc_datetime};
 use crate::widgets::chips::verdict_chip;
 use crate::widgets::{
-    StateHints, caption, chip, describe_missing, page_title, sanitize_inline, severity_dot, state_label,
+    StateHints, caption, chip, describe_missing, page_header, sanitize_inline, severity_dot, state_label, text_width,
 };
 use egui::{RichText, Ui};
 use hypsicare_analyze::query::{MetricEntry, SessionSummary, TestState};
-use hypsicare_analyze::timeline::{Timeline, TimelineRequest, build_timeline};
+use hypsicare_analyze::timeline::{EventLaneMode, RecordingState, Timeline, TimelineRequest, build_timeline};
 use hypsicare_analyze::{AnalyzeError, Query, Scope};
 use hypsicare_core::{
     CancelToken, EventOrigin, MetricId, Missing, Paths, SessionId, Severity, TimeRange, Unavailable, Verdict,
@@ -185,6 +185,35 @@ const SEVERITY_CHOICES: [(Severity, &str); 5] = [
     (Severity::Critical, "Critical and worse"),
 ];
 
+/// The word for a severity floor, as used in "at Warning or worse".
+fn floor_name(floor: Severity) -> &'static str {
+    SEVERITY_CHOICES.iter().find(|c| c.0 == floor).map_or("Warning", |c| c.1.trim_end_matches(" and worse"))
+}
+
+/// How many events of the loaded lane lie in `window`, in words, and whether that is exactly one. A lane that
+/// was binned or cut off only knows bounds, and says so instead of guessing.
+fn events_within(tl: &Timeline, window: TimeRange) -> (String, bool) {
+    let lane = &tl.lanes.events;
+    let inside = |r: TimeRange| window.start_ms <= r.start_ms && window.end_ms >= r.end_ms;
+    let (least, most) = if inside(tl.range) {
+        (lane.total, lane.total)
+    } else if lane.mode == EventLaneMode::Ticks {
+        let n = lane.ticks.iter().filter(|e| (window.start_ms..=window.end_ms).contains(&e.at.wall_ms)).count() as u64;
+        (n, n)
+    } else {
+        lane.density.iter().filter(|b| b.range.intersect(&window).is_some()).fold((0, 0), |(a, b), d| {
+            (a + if inside(d.range) { u64::from(d.total) } else { 0 }, b + u64::from(d.total))
+        })
+    };
+    if lane.truncated {
+        (format!("at least {least}"), false)
+    } else if least == most {
+        (least.to_string(), least == 1)
+    } else {
+        (format!("between {least} and {most}"), false)
+    }
+}
+
 /// The Timeline view.
 pub struct TimelineView {
     data: Option<Arc<dyn TimelineData>>,
@@ -192,7 +221,8 @@ pub struct TimelineView {
     sessions_at: Option<f64>,
     catalogue: Async<Vec<MetricEntry>>,
     catalogue_for: Option<SessionId>,
-    timeline: Async<Timeline>,
+    /// The loaded lanes with the severity floor they were read with (the picker may already say another).
+    timeline: Async<(Severity, Timeline)>,
     asked: Option<Ask>,
     asked_at: f64,
     session: Option<SessionId>,
@@ -366,7 +396,7 @@ impl TimelineView {
         ui.horizontal_wrapped(|ui| {
             caption(ui, "The window around the event you followed is selected.");
             ctx.evidence_link(ui, "Open the event in Events", &EvidenceTarget::Event(o));
-            if ui.small_button("Hide").clicked() {
+            if ui.button("Hide").clicked() {
                 clear = true;
             }
         });
@@ -416,7 +446,9 @@ impl TimelineView {
             req.event_filter.min_severity = Some(ask.min_severity);
             req.metrics = ask.metrics.clone();
             let data = self.provider(ctx);
-            self.timeline.start(&ctx.services.jobs, "timeline-lanes", move |c| data.timeline(&req, c));
+            let floor = ask.min_severity;
+            self.timeline
+                .start(&ctx.services.jobs, "timeline-lanes", move |c| data.timeline(&req, c).map(|tl| (floor, tl)));
             self.asked = Some(ask);
             self.asked_at = now;
         }
@@ -459,7 +491,7 @@ impl TimelineView {
             labelled_combo(ui, "Recording", 300.0, shown, |ui| {
                 for s in &sessions {
                     let is = Some(&s.id) == current.as_ref();
-                    if ui.selectable_label(is, session_label(s)).clicked() {
+                    if crate::widgets::selectable_label(ui, is, session_label(s)).clicked() {
                         picked = Some(s.id.clone());
                     }
                 }
@@ -467,18 +499,16 @@ impl TimelineView {
             if let Some(id) = picked {
                 self.choose_session(ctx, id);
             }
-            ui.separator();
             let before = self.min_severity;
             let name = SEVERITY_CHOICES.iter().find(|c| c.0 == self.min_severity).map_or("Warning and worse", |c| c.1);
             labelled_combo(ui, "Events", 150.0, name.to_string(), |ui| {
                 for (sev, label) in SEVERITY_CHOICES {
-                    ui.selectable_value(&mut self.min_severity, sev, label);
+                    crate::widgets::selectable_value(ui, &mut self.min_severity, sev, label);
                 }
             });
             if before != self.min_severity {
                 self.lanes.picked = None;
             }
-            ui.separator();
             self.metric_picker(ui);
         });
     }
@@ -487,10 +517,13 @@ impl TimelineView {
         let label = format!("Metrics ({})", self.metrics.len());
         let config =
             egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        egui::containers::menu::MenuButton::new(label).config(config).ui(ui, |ui| {
-            ui.set_min_width(340.0);
+        let wide = (ui.ctx().content_rect().width() - 40.0).min(340.0);
+        let (button, _) = egui::containers::menu::MenuButton::new(label).config(config).ui(ui, |ui| {
+            ui.set_min_width(wide);
             ui.add(
-                egui::TextEdit::singleline(&mut self.metric_filter).hint_text("Search metrics").desired_width(320.0),
+                egui::TextEdit::singleline(&mut self.metric_filter)
+                    .hint_text("Search metrics")
+                    .desired_width(wide - 20.0),
             );
             let needle = self.metric_filter.trim().to_lowercase();
             let cat: Vec<MetricEntry> = self.catalogue.value().cloned().unwrap_or_default();
@@ -541,11 +574,11 @@ impl TimelineView {
                 caption(ui, format!("At most {MAX_METRICS} graphs are shown at once."));
             }
         });
+        button.on_hover_text("Choose which measurements are drawn as graphs");
     }
 
     fn zoom_bar(&mut self, ui: &mut Ui, tl: &Timeline, span: TimeRange) {
         let bounds = (span.start_ms as f64, span.end_ms as f64);
-        let (v0, v1) = self.lanes.effective_view(tl);
         ui.horizontal_wrapped(|ui| {
             let mut changed = false;
             if ui.button("Earlier").on_hover_text("Pan half a window earlier").clicked() {
@@ -556,15 +589,20 @@ impl TimelineView {
                 self.lanes.pan_by(tl, bounds, 0.5);
                 changed = true;
             }
-            if ui.button("Zoom in").clicked() {
+            ui.separator();
+            if ui.button("Zoom in").on_hover_text("Show half as much time").clicked() {
                 self.lanes.zoom_by(tl, bounds, 2.0);
                 changed = true;
             }
-            if ui.button("Zoom out").clicked() {
+            if ui.button("Zoom out").on_hover_text("Show twice as much time").clicked() {
                 self.lanes.zoom_by(tl, bounds, 0.5);
                 changed = true;
             }
-            if ui.button("Fit").on_hover_text("Show the whole recording (double click on the lanes does the same)").clicked() {
+            if ui
+                .button("Fit")
+                .on_hover_text("Reset the zoom: show the whole recording (double click on the lanes does the same)")
+                .clicked()
+            {
                 self.lanes.view = None;
                 self.query_range = None;
                 changed = true;
@@ -572,16 +610,68 @@ impl TimelineView {
             if changed {
                 self.view_changed_at = Some(ui.input(|i| i.time));
             }
-            caption(
-                ui,
-                format!(
-                    "Showing {} to {} UTC ({}). Drag to select a range, Ctrl+scroll to zoom, scroll sideways or drag with the right button to pan.",
-                    format_utc_clock(v0 as i64),
-                    format_utc_clock(v1 as i64),
-                    format_hms_short(((v1 - v0) / 1000.0).max(0.0) as u64),
-                ),
-            );
         });
+        caption(
+            ui,
+            "Drag across the lanes to select a range. Ctrl+scroll zooms; scroll sideways or drag with the right button to pan; click a mark for its details.",
+        );
+    }
+
+    /// The plain answer before the lanes: the time on screen and what it holds.
+    fn answer(&self, ui: &mut Ui, floor: Severity, tl: &Timeline, span: TimeRange, live: bool) {
+        let (v0, v1) = self.lanes.effective_view(tl);
+        // a live recording grows between two readings, so its ends never match exactly
+        // (never more than a tenth of the time on screen, and only there: elsewhere a few ms of rounding)
+        let slack = if live { (2.0 * LIVE_REFRESH_SECS * 1000.0) as i64 } else { 5 };
+        let all = TimeRange::new(span.start_ms.min(tl.range.start_ms), span.end_ms.max(tl.range.end_ms));
+        let seen = TimeRange::new(v0 as i64, v1 as i64);
+        let seen = seen.intersect(&all).unwrap_or(seen);
+        let slack = slack.min(seen.len_ms() / 10).max(5);
+        let at_end = seen.end_ms >= all.end_ms.saturating_sub(slack);
+        let mut text = format!(
+            "Showing {} to {} UTC ({})",
+            format_utc_clock(seen.start_ms),
+            format_utc_clock(seen.end_ms),
+            format_hms_short((seen.len_ms() / 1000).max(0) as u64),
+        );
+        let read = tl.range.start_ms <= seen.start_ms.saturating_add(5)
+            && tl.range.end_ms >= seen.end_ms.saturating_sub(if at_end { slack } else { 5 });
+        if !read {
+            // zoomed out or panned past what was read: counts of the old stretch would be wrong here
+            text.push_str(if self.timeline.error().is_some() {
+                ". This stretch has not been read, so nothing is counted."
+            } else {
+                ". Counting what is on screen…"
+            });
+        } else {
+            let (events, one) = events_within(tl, seen);
+            let tests = tl.lanes.tests.iter().filter(|b| b.range.intersect(&seen).is_some());
+            let (tests, unfinished) =
+                tests.fold((0, 0), |(n, u), b| (n + 1, u + usize::from(b.state == TestState::Unfinished)));
+            let gaps = tl
+                .lanes
+                .recording
+                .iter()
+                .filter(|s| matches!(s.state, RecordingState::Gap { .. } | RecordingState::NotRecorded { .. }))
+                .filter(|s| s.range.intersect(&seen).is_some())
+                .count();
+            text.push_str(&format!(
+                ": {events} {} at {} or worse, {tests} {}",
+                if one { "event" } else { "events" },
+                floor_name(floor),
+                if tests == 1 { "test" } else { "tests" },
+            ));
+            if unfinished > 0 {
+                text.push_str(&format!(" ({unfinished} without a result)"));
+            }
+            let whole = seen.start_ms <= all.start_ms.saturating_add(slack) && at_end;
+            text.push_str(&format!(
+                ", {gaps} {} in {}.",
+                if gaps == 1 { "gap" } else { "gaps" },
+                if whole { "the recording" } else { "this range" },
+            ));
+        }
+        crate::widgets::summary_line(ui, text);
     }
 
     fn selection_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, span: TimeRange) {
@@ -661,6 +751,9 @@ impl TimelineView {
                     ui,
                     "Recordings are written while Hypsicare is running with recording on. Stored sessions then appear here and in the Previous run view.",
                 );
+                if ui.button("Open recorder settings").clicked() {
+                    ctx.navigate(ViewId::Settings);
+                }
             });
             return;
         }
@@ -694,10 +787,19 @@ impl TimelineView {
         }
         ui.add_space(theme::SPACE);
         match (self.timeline.value().cloned(), self.timeline.error().cloned()) {
-            (Some(tl), _) => {
+            (Some((floor, tl)), error) => {
+                if let Some(m) = error {
+                    state_label(ui, &describe_missing(&m, &StateHints::thing("the timeline")));
+                    caption(ui, "The recording could not be read again. The lanes below are from the earlier reading.");
+                    if ui.button("Try again").clicked() {
+                        self.asked = None;
+                    }
+                }
+                self.answer(ui, floor, &tl, span, live);
+                ui.add_space(theme::SPACE / 2.0);
                 self.zoom_bar(ui, &tl, span);
                 ui.add_space(theme::SPACE / 2.0);
-                self.lane_stack(ui, ctx, &tl, span);
+                self.lane_stack(ui, ctx, floor, &tl, span);
                 ui.add_space(theme::SPACE);
                 self.selection_bar(ui, ctx, span);
                 ui.add_space(theme::SPACE / 2.0);
@@ -713,27 +815,20 @@ impl TimelineView {
                 }
             }
             (None, None) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    caption(ui, "Reading the recording…");
-                });
+                crate::widgets::loading(ui, "Reading the recording…");
             }
         }
     }
 
-    fn lane_stack(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, tl: &Timeline, span: TimeRange) {
-        let events_empty = format!(
-            "No events at {} or worse",
-            SEVERITY_CHOICES
-                .iter()
-                .find(|c| c.0 == self.min_severity)
-                .map_or("Warning", |c| c.1.trim_end_matches(" and worse"))
-        );
+    fn lane_stack(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, floor: Severity, tl: &Timeline, span: TimeRange) {
+        let events_empty = format!("No events at {} or worse", floor_name(floor));
         let opts = LaneOptions {
             id: "timeline",
             prefs: ctx.prefs(),
             bounds: (span.start_ms as f64, span.end_ms as f64),
-            graph_height: 88.0,
+            // taller graphs where the window has the room
+            graph_height: ((ui.ctx().content_rect().height() - 520.0) / tl.lanes.metrics.len().max(1) as f32)
+                .clamp(88.0, 160.0),
             selection: self.selection,
             interactive: true,
             marker: None,
@@ -776,10 +871,7 @@ impl TimelineView {
                 self.sessions_at = None;
             }
         } else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                caption(ui, "Looking for recordings…");
-            });
+            crate::widgets::loading(ui, "Looking for recordings…");
         }
     }
 }
@@ -789,8 +881,11 @@ pub(crate) fn picked_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, lanes: &mut LaneSt
     let Some(p) = lanes.picked.clone() else { return };
     let t = ctx.tokens();
     card(ui, &t, |ui| {
-        ui.horizontal(|ui| {
-            match &p {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if ui.button("Close").clicked() {
+                lanes.picked = None;
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| match &p {
                 Picked::Event(e) => {
                     severity_dot(ui, e.severity);
                     ui.label(RichText::new(sanitize_inline(&e.title, 300)).strong());
@@ -826,10 +921,7 @@ pub(crate) fn picked_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, lanes: &mut LaneSt
                 Picked::Boot(b) => {
                     ui.label(RichText::new(format!("Boot {}", sanitize_inline(&b.label, 16))).strong());
                 }
-            }
-            if ui.small_button("Close").clicked() {
-                lanes.picked = None;
-            }
+            });
         });
         ui.horizontal_wrapped(|ui| {
             caption(ui, format!("at {} UTC", format_utc_datetime(p.at_ms())));
@@ -858,7 +950,8 @@ pub(crate) fn picked_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, lanes: &mut LaneSt
     });
 }
 
-/// A combo box with its label in front of it and as its accessible name.
+/// A combo box with its label in front of it (above it when there is little room) and as its accessible name.
+/// It is never wider than the page; a longer selection is shortened and shown in full in the tooltip.
 pub(crate) fn labelled_combo<R>(
     ui: &mut Ui,
     label: &str,
@@ -866,11 +959,41 @@ pub(crate) fn labelled_combo<R>(
     selected: String,
     add: impl FnOnce(&mut Ui) -> R,
 ) {
-    ui.label(label);
-    let r =
-        egui::ComboBox::from_id_salt(("labelled-combo", label)).width(width).selected_text(selected).show_ui(ui, add);
+    // the whole row, not what is left of it: inside a wrapping row the rest may be a sliver
+    let room = ui.max_rect().width();
+    let text_w = text_width(ui, label, &egui::TextStyle::Body);
+    let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width;
+    // label and box stay on one row whenever they fit on one
+    let need = text_w + ui.spacing().item_spacing.x + width + padding;
+    let stacked = need > room;
+    if !stacked && need > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    let most = if stacked { room } else { room - text_w - ui.spacing().item_spacing.x } - padding;
+    let full = selected.clone();
     let name = label.to_string();
-    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name.clone()));
+    let combo = |ui: &mut Ui| {
+        let r = egui::ComboBox::from_id_salt(("labelled-combo", label))
+            .width(width.min(most).max(60.0))
+            .truncate()
+            .selected_text(selected)
+            .show_ui(ui, add);
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name.clone()));
+        r.response.on_hover_text(full);
+    };
+    if stacked {
+        ui.label(label);
+        ui.end_row();
+        combo(ui);
+        ui.end_row();
+    } else {
+        // one item of the wrapping row, as high as the box, so that the label is centred on a new row too
+        let size = egui::vec2(need, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(label);
+            combo(ui);
+        });
+    }
 }
 
 pub(crate) use crate::widgets::card;
@@ -898,15 +1021,43 @@ impl View for TimelineView {
         self.load_sessions(ui, ctx);
         self.resolve_session(ctx);
         egui::ScrollArea::vertical()
+            .id_salt("timeline-page")
             .auto_shrink([false, false])
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL | egui::scroll_area::ScrollSource::SCROLL_BAR)
             .show(ui, |ui| {
                 ui.add_space(theme::SPACE);
-                page_title(ui, "Timeline");
-                caption(ui, "Everything that was recorded, on one time axis.");
+                let t = ctx.tokens();
+                page_header(ui, &t, "Timeline", "Everything that was recorded, on one time axis.", |_| {});
                 ui.add_space(theme::SPACE);
                 self.body(ui, ctx);
                 ui.add_space(theme::SPACE);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hypsicare_analyze::timeline::DensityBucket;
+
+    #[test]
+    fn a_binned_or_cut_off_event_lane_gives_bounds_never_a_guess() {
+        let data = DemoTimelineData::new(1_797_735_600_000);
+        let cancel = CancelToken::new();
+        let session = data.sessions(&cancel).map(|l| l[0].id.clone()).unwrap_or_else(|m| panic!("{m:?}"));
+        let mut tl = data.timeline(&TimelineRequest::new(session), &cancel).unwrap_or_else(|m| panic!("{m:?}"));
+        tl.range = TimeRange::new(0, 100);
+        let bucket = |a, b, total| DensityBucket { range: TimeRange::new(a, b), by_severity: vec![0; 8], total };
+        tl.lanes.events.mode = EventLaneMode::Density;
+        tl.lanes.events.total = 12;
+        tl.lanes.events.truncated = false;
+        tl.lanes.events.density = vec![bucket(0, 50, 5), bucket(50, 100, 7)];
+        let say = |tl: &Timeline, a, b| events_within(tl, TimeRange::new(a, b)).0;
+        assert_eq!(say(&tl, 0, 100), "12");
+        assert_eq!(say(&tl, 0, 75), "between 5 and 12");
+        assert_eq!(say(&tl, 0, 50), "5");
+        tl.lanes.events.truncated = true;
+        assert_eq!(say(&tl, 0, 100), "at least 12");
+        assert_eq!(say(&tl, 0, 75), "at least 5");
     }
 }

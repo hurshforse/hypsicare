@@ -56,6 +56,8 @@ pub struct ConfirmRequest {
 pub struct ConfirmState {
     pending: Option<ConfirmRequest>,
     answers: HashMap<String, bool>,
+    /// Counts the requests: a new one starts at the top of its explanation, whatever its id.
+    serial: u64,
 }
 
 impl ConfirmState {
@@ -66,6 +68,7 @@ impl ConfirmState {
         }
         self.answers.remove(&req.id);
         self.pending = Some(req);
+        self.serial += 1;
     }
 
     /// `true` while a dialog is open.
@@ -104,23 +107,28 @@ impl ConfirmState {
 pub fn confirm_dialog(ctx: &Context, state: &mut ConfirmState) {
     let Some(req) = state.pending.clone() else { return };
     let t = theme::current(ctx).tokens;
+    let serial = state.serial;
     let mut decision: Option<bool> = None;
     let modal = Modal::new(Id::unique("hypsicare-confirm")).show(ctx, |ui| {
-        ui.set_max_width(460.0);
+        let screen = ui.ctx().content_rect().size();
+        ui.set_max_width((screen.x - 40.0).min(460.0));
         ui.label(RichText::new(&req.title).text_style(theme::section_style()));
         ui.add_space(theme::SPACE);
-        ui.label(&req.summary);
-        if let Some(cmd) = &req.command {
-            ui.add_space(theme::SPACE);
-            ui.label(RichText::new("This will run:").color(t.text_dim));
-            Frame::new().fill(t.bg_raised).inner_margin(Margin::same(8)).corner_radius(4).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(cmd).monospace()).wrap());
-            });
-        }
-        if let Some(n) = req.password.notice() {
-            ui.add_space(theme::SPACE);
-            ui.label(RichText::new(n).color(t.warn));
-        }
+        // long explanations scroll, so the buttons stay on a short window
+        egui::ScrollArea::vertical().id_salt(serial).max_height((screen.y - 160.0).max(80.0)).show(ui, |ui| {
+            ui.label(&req.summary);
+            if let Some(cmd) = &req.command {
+                ui.add_space(theme::SPACE);
+                ui.label(RichText::new("This will run:").color(t.text_dim));
+                Frame::new().fill(t.bg_raised).inner_margin(Margin::same(8)).corner_radius(4).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(cmd).monospace()).wrap());
+                });
+            }
+            if let Some(n) = req.password.notice() {
+                ui.add_space(theme::SPACE);
+                ui.label(RichText::new(n).color(t.warn));
+            }
+        });
         ui.add_space(2.0 * theme::SPACE);
         ui.horizontal(|ui| {
             let confirm_text = RichText::new(&req.confirm_label).color(if req.destructive { t.crit } else { t.accent });
@@ -180,6 +188,39 @@ mod tests {
         s.request(req("b"));
         assert_eq!(s.take_answer("a"), Some(false));
         assert_eq!(s.pending().map(|p| p.id.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn a_new_request_starts_at_the_top_even_with_the_same_id() {
+        let mut long = req("same");
+        long.summary = format!("FIRST LINE\n{}", "more explanation\n".repeat(40));
+        long.command = None;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(320.0, 320.0)).build_ui_state(
+            |ui, st: &mut ConfirmState| {
+                crate::theme::Theme::dark().apply(ui.ctx());
+                confirm_dialog(ui.ctx(), st);
+            },
+            ConfirmState::default(),
+        );
+        h.state_mut().request(long.clone());
+        h.run_steps(4);
+        let top = |h: &egui_kittest::Harness<'_, ConfirmState>| h.get_by_label_contains("FIRST LINE").rect().min.y;
+        let first = top(&h);
+        h.hover_at(egui::pos2(160.0, 150.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+        assert!(top(&h) < first - 50.0, "it scrolled: {first} then {}", top(&h));
+        h.state_mut().cancel();
+        h.run_steps(3);
+        h.state_mut().request(long);
+        h.run_steps(4);
+        assert!((top(&h) - first).abs() < 1.0, "reopened at {} instead of {first}", top(&h));
     }
 
     #[test]

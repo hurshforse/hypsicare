@@ -1,6 +1,6 @@
 # Hypsicare — architecture contract
 
-Hypsicare is the name of the suite (the 3D GPU benchmark is **Moose Bench**).
+Hypsicare is the name of the suite (the 3D GPU benchmark is **Hypsi Bench**).
 This file is the binding contract between crates. If code and this file disagree,
 fix one of them in the same change.
 
@@ -29,7 +29,7 @@ crates/
   hypsicare-sysmgmt         devices↔drivers, services, unified events, OS-stability findings
   hypsicare-health          block-device map, SMART/NVMe health + self-tests, board sensors, EDAC/AER/MCE
   hypsicare-engines         CPU / RAM / storage test engines, presets, test runner/scheduler
-  hypsicare-gpu             wgpu: Moose Bench renderer, VRAM test, GPU compute test
+  hypsicare-gpu             wgpu: Hypsi Bench renderer, VRAM test, GPU compute test
   hypsicare-net             network health, guided test, throughput, connection stages
   hypsicare-recorder        recorder daemon library + control IPC (bin: hypsicared)
   hypsicare-analyze         timelines, previous-run reconstruction, incident reports, comparisons
@@ -48,7 +48,7 @@ Dependency direction (no cycles): `core` ← everything. `store` ← recorder, a
 `analyze` ← report, mcp, app. `report` ← app (mcp uses it only as a dev-dependency for consistency tests).
 
 Rendering stack decision: **eframe (egui + wgpu)** for the application, and a **custom wgpu renderer**
-for Moose Bench. Bevy was evaluated and not used: a fixed, repeatable benchmark needs exact control of
+for Hypsi Bench. Bevy was evaluated and not used: a fixed, repeatable benchmark needs exact control of
 the frame loop, draw counts and timing, and a second ECS/runtime would add a large dependency surface for
 one scene. `hypsicare-gpu` takes a `&wgpu::Device`/`&wgpu::Queue` so the same code renders into an egui
 texture in the app and into an offscreen target under lavapipe in CI. `hypsicare-gpu` must use the *same
@@ -210,7 +210,7 @@ Sources (prefer kernel interfaces, then D-Bus, then optional tools):
 - Processes: `/proc/<pid>/{stat,status,cmdline,cgroup,io}`; cgroup → systemd unit mapping.
 - Services: systemd over D-Bus if present; otherwise detect OpenRC/runit/s6 read-only and say what is unsupported.
 - Events: journald (via `journalctl --output=json` follow/query, argv-only; optional direct libsystemd is NOT required), `/dev/kmsg` (often restricted → state it), file logs (`/var/log/{messages,syslog,kern.log,dmesg}`), pstore (`/sys/fs/pstore`) for previous-crash dumps.
-- GPU driver info (inventory + shown on the GPU card and Moose Bench results, recorded in every snapshot so driver changes show up in snapshot diffs):
+- GPU driver info (inventory + shown on the GPU card and Hypsi Bench results, recorded in every snapshot so driver changes show up in snapshot diffs):
   kernel driver + module name, module version / `srcversion`, in-tree vs out-of-tree (DKMS/akmods) and taint flags, NVIDIA proprietary vs open kernel module
   (`/proc/driver/nvidia/version`, `/sys/module/nvidia/version`, NVML driver + VBIOS version), Mesa version, Vulkan driver name / driver version / API version /
   conformance version (from the wgpu adapter info and `VkPhysicalDeviceDriverProperties`), OpenGL renderer string where cheaply available, loaded GPU firmware files,

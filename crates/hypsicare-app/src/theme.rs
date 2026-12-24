@@ -4,11 +4,20 @@
 //! draws must come from [`Tokens`] or [`SeriesColors`]; nothing else hard-codes a colour. The hex values
 //! are checked against the design document by a test, so a drift between code and document fails the build.
 //!
-//! Switching the theme at runtime is [`Theme::apply`] on the egui context; the selected kind is part of
-//! the persisted settings.
+//! Switching the theme at runtime is [`Theme::apply`] on the egui context. What is persisted is the
+//! [`ThemePreference`] (which may follow the desktop); [`ThemeKind`] is what it resolved to.
+//!
+//! The module also holds the interface scale ([`UiScale`]) and the contrast arithmetic the colour rules are
+//! tested with ([`contrast`], [`composite`], [`Tokens::on_fill`]).
 
 use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
 use serde::{Deserialize, Serialize};
+
+/// The height of every button, checkbox and text field, points.
+pub const BUTTON_HEIGHT: f32 = 24.0;
+
+/// The height of the full-width button that starts tests (Stability, Hypsi Bench), points.
+pub const MAIN_BUTTON_HEIGHT: f32 = 32.0;
 
 /// Body text size in points.
 pub const SIZE_BODY: f32 = 12.5;
@@ -25,7 +34,27 @@ pub const CARD_PADDING: f32 = 12.0;
 /// Card corner radius.
 pub const CARD_RADIUS: u8 = 6;
 /// Smallest window size (width, height) in points.
-pub const MIN_WINDOW: (f32, f32) = (1100.0, 700.0);
+pub const MIN_WINDOW: (f32, f32) = (480.0, 480.0);
+/// The size a new window opens at where the screen has room for it.
+pub const FIRST_WINDOW: (f32, f32) = (1280.0, 800.0);
+/// What a title bar and a panel take of the screen's height, in points at 100 %.
+const DESKTOP_CHROME: f32 = 100.0;
+
+/// For a screen of `monitor` points (at 100 %): `None` where a window of [`FIRST_WINDOW`] fits with its title
+/// bar beside a panel, else the size the window should have before it is maximised (what it returns to).
+#[must_use]
+pub fn first_window_fit(monitor: egui::Vec2) -> Option<egui::Vec2> {
+    let (w, h) = FIRST_WINDOW;
+    let room = egui::vec2(monitor.x, monitor.y - DESKTOP_CHROME);
+    if !(monitor.x > 0.0 && monitor.y > 0.0) || (room.x >= w && room.y >= h) {
+        return None;
+    }
+    Some(egui::vec2(room.x.min(w), room.y.min(h)).max(egui::vec2(MIN_WINDOW.0, MIN_WINDOW.1)))
+}
+/// Alpha (of 255) of the accent tint behind selected rows and selected labels. Text stays 4.5:1 on it.
+pub const SELECTION_ALPHA: u8 = 30;
+/// Alpha (of 255) of the tint behind a filled chip. Its label stays 4.5:1 on it.
+pub const CHIP_ALPHA: u8 = 36;
 /// The text style used for section headings.
 pub const SECTION_STYLE: &str = "Section";
 
@@ -36,6 +65,9 @@ const THEME_MEMORY_ID: &str = "hypsicare-active-theme";
 pub fn current(ctx: &Context) -> Theme {
     ctx.data(|d| d.get_temp::<Theme>(egui::Id::unique(THEME_MEMORY_ID))).unwrap_or_default()
 }
+
+/// The corner colour of the Hypsi Bench studio backdrop: what surrounds the rendered picture, in both themes.
+pub const BENCH_STUDIO: Color32 = Color32::from_rgb(0, 20, 54);
 
 /// The text style for section headings, see [`SIZE_SECTION`].
 #[must_use]
@@ -87,6 +119,240 @@ impl ThemeKind {
     }
 }
 
+/// Which theme the user asked for. Persisted in `config.toml` under the key `theme` as `system`, `dark` or
+/// `light`. [`ThemePreference::resolve`] turns it into the [`ThemeKind`] that is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    /// Follow the desktop's colour scheme.
+    System,
+    /// Always "Night plumage" (the default).
+    #[default]
+    Dark,
+    /// Always "Eggshell".
+    Light,
+}
+
+impl ThemePreference {
+    /// The three choices in the order the switch shows them.
+    pub const ALL: [ThemePreference; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// The theme to draw, given what the desktop reports (`None`: unknown or no preference, which is dark).
+    #[must_use]
+    pub fn resolve(self, desktop: Option<ThemeKind>) -> ThemeKind {
+        match self {
+            Self::System => desktop.unwrap_or(ThemeKind::Dark),
+            Self::Dark => ThemeKind::Dark,
+            Self::Light => ThemeKind::Light,
+        }
+    }
+
+    /// Parses `system` / `dark` / `light` (case-insensitive).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            other => ThemeKind::parse(other).map(Self::from),
+        }
+    }
+}
+
+impl From<ThemeKind> for ThemePreference {
+    fn from(k: ThemeKind) -> Self {
+        match k {
+            ThemeKind::Dark => Self::Dark,
+            ThemeKind::Light => Self::Light,
+        }
+    }
+}
+
+impl PartialEq<ThemeKind> for ThemePreference {
+    fn eq(&self, k: &ThemeKind) -> bool {
+        *self == Self::from(*k)
+    }
+}
+
+/// The percentages the scale buttons and `Ctrl+` / `Ctrl-` step through.
+pub const SCALE_STEPS: [u16; 9] = [75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The interface scale the user asked for: `"auto"` or a percentage under the `config.toml` key `ui_scale`.
+/// It is applied with egui's zoom factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UiScale {
+    /// Picked from the window size, see [`auto_percent`].
+    #[default]
+    Auto,
+    /// A fixed percentage, [`UiScale::MIN`] to [`UiScale::MAX`].
+    Percent(u16),
+}
+
+impl UiScale {
+    /// Smallest percentage accepted.
+    pub const MIN: u16 = 50;
+    /// Largest percentage accepted.
+    pub const MAX: u16 = 300;
+
+    /// Forces a percentage into the accepted range.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        match self {
+            Self::Auto => Self::Auto,
+            Self::Percent(p) => Self::Percent(p.clamp(Self::MIN, Self::MAX)),
+        }
+    }
+
+    /// Parses `auto` or a percentage (`150` or `150%`) within the accepted range.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("auto") {
+            return Some(Self::Auto);
+        }
+        let p: u16 = s.strip_suffix('%').unwrap_or(s).trim().parse().ok()?;
+        (Self::MIN..=Self::MAX).contains(&p).then_some(Self::Percent(p))
+    }
+
+    /// The percentage asked for in a window of `native` points (the size at 100 %), before the window's
+    /// limit ([`limit_percent`]). `previous` is the last automatic percentage, for the hysteresis of
+    /// [`UiScale::Auto`]; it is `None` at the start and after a fixed choice.
+    #[must_use]
+    pub fn percent(self, native: egui::Vec2, previous: Option<u16>) -> u16 {
+        match self.sanitized() {
+            Self::Auto => auto_percent(native, previous),
+            Self::Percent(p) => p,
+        }
+    }
+}
+
+impl Serialize for UiScale {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::Percent(p) => s.serialize_u16(*p),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UiScale {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = UiScale;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("\"auto\" or a percentage")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<UiScale, E> {
+                if v == "auto" { Ok(UiScale::Auto) } else { Err(E::custom("not \"auto\" or a percentage")) }
+            }
+            // out of range numbers are kept here and clamped by `Settings::sanitized`
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<UiScale, E> {
+                Ok(UiScale::Percent(u16::try_from(v.max(0)).unwrap_or(u16::MAX)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<UiScale, E> {
+                Ok(UiScale::Percent(u16::try_from(v).unwrap_or(u16::MAX)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// The fewest points the shorter side of the window keeps when the interface is enlarged.
+pub const MIN_SCALED_POINTS: f32 = 320.0;
+
+/// The percentage actually drawn in a window of `native` points when `percent` is asked for: an enlargement
+/// that would leave the shorter side under [`MIN_SCALED_POINTS`] is cut down to the largest step that does
+/// not. Never cuts below 100 % and leaves 100 % and less alone. The saved choice is not changed.
+#[must_use]
+pub fn limit_percent(percent: u16, native: egui::Vec2) -> u16 {
+    let short = native.x.min(native.y);
+    // half a point of slack: the size comes back from egui with rounding error
+    let room = (short + 0.5) / MIN_SCALED_POINTS * 100.0;
+    if percent <= 100 || !room.is_finite() || f32::from(percent) <= room {
+        return percent;
+    }
+    SCALE_STEPS.into_iter().rev().find(|s| *s <= percent && f32::from(*s) <= room).unwrap_or(100).max(100)
+}
+
+/// Window sizes (in points at 100 %) from which [`auto_percent`] enlarges the interface.
+const AUTO_TIERS: [(u16, f32, f32); 2] = [(150, 3400.0, 1900.0), (125, 2200.0, 1200.0)];
+/// How far below a threshold a window may shrink before the scale steps back down.
+pub const AUTO_HYSTERESIS: f32 = 0.05;
+
+fn auto_tier(w: f32, h: f32, slack: f32) -> u16 {
+    AUTO_TIERS.iter().find(|(_, tw, th)| w >= tw * slack && h >= th * slack).map_or(100, |t| t.0)
+}
+
+/// The automatic scale for a window of `native` points: 100 % normally, 125 % from 2200x1200, 150 % from
+/// 3400x1900, never under 100 %. A window already scaled up stays so until it is 5 % under the threshold,
+/// so resizing across it does not flicker.
+#[must_use]
+pub fn auto_percent(native: egui::Vec2, previous: Option<u16>) -> u16 {
+    let up = auto_tier(native.x, native.y, 1.0);
+    // only a percentage Auto itself can pick holds anything
+    let Some(prev) = previous.filter(|p| *p == 100 || AUTO_TIERS.iter().any(|t| t.0 == *p)) else { return up };
+    let held = auto_tier(native.x, native.y, 1.0 - AUTO_HYSTERESIS);
+    up.max(held.min(prev))
+}
+
+/// The next step above (`up`) or below `percent`; the end steps are kept.
+#[must_use]
+pub fn scale_step(percent: u16, up: bool) -> u16 {
+    if up {
+        SCALE_STEPS
+            .into_iter()
+            .find(|s| *s > percent)
+            .unwrap_or_else(|| percent.max(SCALE_STEPS[SCALE_STEPS.len() - 1]))
+    } else {
+        SCALE_STEPS.into_iter().rev().find(|s| *s < percent).unwrap_or_else(|| percent.min(SCALE_STEPS[0]))
+    }
+}
+
+/// WCAG relative luminance of an opaque colour.
+#[must_use]
+pub fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours, 1 to 21.
+#[must_use]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The colour seen when `fg` is painted with `alpha` (of 255) over the opaque `bg` (egui blends the stored
+/// sRGB values).
+#[must_use]
+pub fn composite(fg: Color32, alpha: u8, bg: Color32) -> Color32 {
+    let a = f32::from(alpha) / 255.0;
+    let m = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(m(fg.r(), bg.r()), m(fg.g(), bg.g()), m(fg.b(), bg.b()))
+}
+
+impl Tokens {
+    /// The label colour for a filled button or bar in `fill`: `text` or the window colour, whichever reads
+    /// better.
+    #[must_use]
+    pub fn on_fill(&self, fill: Color32) -> Color32 {
+        if contrast(self.text, fill) >= contrast(self.bg_window, fill) { self.text } else { self.bg_window }
+    }
+
+    /// An opaque fill for a progress bar in `color` with its label on it: as strong as it can be while
+    /// `text` stays 4.5:1 on it. Use as `ProgressBar::new(f).fill(t.progress_fill(t.accent))`.
+    #[must_use]
+    pub fn progress_fill(&self, color: Color32) -> Color32 {
+        (0..=24u8)
+            .rev()
+            .map(|k| composite(color, 8 + k * 8, self.bg_raised))
+            .find(|c| contrast(self.text, *c) >= 4.6)
+            .unwrap_or(self.bg_hover)
+    }
+}
+
 /// The colour tokens of UI_DESIGN section 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tokens {
@@ -100,6 +366,8 @@ pub struct Tokens {
     pub bg_hover: Color32,
     /// `line`: separators and grid.
     pub line: Color32,
+    /// `line.control`: the outline of a button, checkbox, radio button or text field.
+    pub line_control: Color32,
     /// `text`: primary text.
     pub text: Color32,
     /// `text.dim`: secondary text.
@@ -269,8 +537,24 @@ pub fn adjust_lightness(c: Color32, delta: f32) -> Color32 {
     from_hsl(h, s, (l + delta).clamp(0.0, 1.0))
 }
 
-fn light_series() -> SeriesColors {
-    let a = |c| adjust_lightness(c, LIGHT_SERIES_LIGHTNESS_DELTA);
+/// Contrast a graph line keeps against every light ground.
+const SERIES_MIN_CONTRAST: f32 = 3.05;
+
+/// `c` darkened by at least [`LIGHT_SERIES_LIGHTNESS_DELTA`], further where the line would still be too pale
+/// on the light grounds.
+fn light_series_color(c: Color32, grounds: &[Color32]) -> Color32 {
+    let mut delta = LIGHT_SERIES_LIGHTNESS_DELTA;
+    loop {
+        let out = adjust_lightness(c, delta);
+        if delta <= -0.6 || grounds.iter().all(|g| contrast(out, *g) >= SERIES_MIN_CONTRAST) {
+            return out;
+        }
+        delta -= 0.01;
+    }
+}
+
+fn light_series(grounds: &[Color32]) -> SeriesColors {
+    let a = |c| light_series_color(c, grounds);
     let d = SERIES_DARK;
     SeriesColors {
         cpu: a(d.cpu),
@@ -308,14 +592,15 @@ impl Theme {
                 bg_raised: hex(0x11283a),
                 bg_hover: hex(0x193549),
                 line: hex(0x213d52),
+                line_control: hex(0x587890),
                 text: hex(0xf1ecdd),
-                text_dim: hex(0xa3b4b8),
-                text_faint: hex(0x6b808c),
+                text_dim: hex(0xb0bfc3),
+                text_faint: hex(0x92a3ac),
                 accent: hex(0xf0a92e),
                 accent_2: hex(0x3fb58a),
                 ok: hex(0x5fc98b),
                 warn: hex(0xf08c3a),
-                crit: hex(0xef5b5b),
+                crit: hex(0xf37a7a),
                 info: hex(0x6aa9f0),
             },
             series: SERIES_DARK,
@@ -333,17 +618,18 @@ impl Theme {
                 bg_raised: hex(0xece8dc),
                 bg_hover: hex(0xe0dccd),
                 line: hex(0xd2cdbb),
+                line_control: hex(0x807b69),
                 text: hex(0x0f2233),
-                text_dim: hex(0x465a68),
-                text_faint: hex(0x7b8a92),
-                accent: hex(0xa86a05),
-                accent_2: hex(0x16795a),
-                ok: hex(0x1e8a4f),
-                warn: hex(0xb85a08),
-                crit: hex(0xc22f2f),
-                info: hex(0x2563b8),
+                text_dim: hex(0x3d4f5c),
+                text_faint: hex(0x525d63),
+                accent: hex(0x805104),
+                accent_2: hex(0x13674d),
+                ok: hex(0x17683c),
+                warn: hex(0x904606),
+                crit: hex(0xa82929),
+                info: hex(0x2159a6),
             },
-            series: light_series(),
+            series: light_series(&[hex(0xf6f3ea), hex(0xfffdf7), hex(0xece8dc)]),
         }
     }
 
@@ -395,7 +681,7 @@ impl Theme {
         style.spacing.item_spacing = egui::vec2(2.0 * SPACE, 2.0 * SPACE);
         style.spacing.button_padding = egui::vec2(2.0 * SPACE, SPACE);
         style.spacing.window_margin = egui::Margin::same(CARD_PADDING as i8);
-        style.spacing.interact_size.y = 22.0;
+        style.spacing.interact_size.y = BUTTON_HEIGHT;
 
         let mut v = if self.is_dark() { Visuals::dark() } else { Visuals::light() };
         let r = CornerRadius::same(CARD_RADIUS);
@@ -412,7 +698,7 @@ impl Theme {
         v.hyperlink_color = t.accent_2;
         v.warn_fg_color = t.warn;
         v.error_fg_color = t.crit;
-        v.selection.bg_fill = Self::alpha(t.accent, 70);
+        v.selection.bg_fill = Self::alpha(t.accent, SELECTION_ALPHA);
         v.selection.stroke = Stroke::new(1.0, t.accent);
         for w in [
             &mut v.widgets.noninteractive,
@@ -429,7 +715,7 @@ impl Theme {
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, t.text);
         v.widgets.inactive.bg_fill = t.bg_raised;
         v.widgets.inactive.weak_bg_fill = t.bg_raised;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.line);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.line_control);
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, t.text);
         v.widgets.hovered.bg_fill = t.bg_hover;
         v.widgets.hovered.weak_bg_fill = t.bg_hover;
@@ -441,7 +727,7 @@ impl Theme {
         v.widgets.active.fg_stroke = Stroke::new(2.0, t.text);
         v.widgets.open.bg_fill = t.bg_hover;
         v.widgets.open.weak_bg_fill = t.bg_hover;
-        v.widgets.open.bg_stroke = Stroke::new(1.0, t.line);
+        v.widgets.open.bg_stroke = Stroke::new(1.0, t.line_control);
         v.widgets.open.fg_stroke = Stroke::new(1.0, t.text);
         style.visuals = v;
         ctx.set_global_style(style);
@@ -486,6 +772,7 @@ mod tests {
             "bg.raised" => t.bg_raised,
             "bg.hover" => t.bg_hover,
             "line" => t.line,
+            "line.control" => t.line_control,
             "text" => t.text,
             "text.dim" => t.text_dim,
             "text.faint" => t.text_faint,
@@ -502,7 +789,7 @@ mod tests {
     #[test]
     fn tokens_match_the_design_document_exactly() {
         let rows = token_rows();
-        assert_eq!(rows.len(), 14, "the design document lists 14 tokens");
+        assert_eq!(rows.len(), 15, "the design document lists 15 tokens");
         for (name, dark, light) in rows {
             assert_eq!(token_of(&Theme::dark().tokens, &name), dark, "dark {name}");
             assert_eq!(token_of(&Theme::light().tokens, &name), light, "light {name}");
@@ -544,7 +831,7 @@ mod tests {
     fn type_scale_and_spacing_follow_the_design() {
         assert_eq!((SIZE_BODY, SIZE_CAPTION, SIZE_SECTION, SIZE_TITLE), (12.5, 11.0, 15.0, 20.0));
         assert_eq!((SPACE, CARD_PADDING, CARD_RADIUS), (4.0, 12.0, 6));
-        assert_eq!(MIN_WINDOW, (1100.0, 700.0));
+        assert_eq!(MIN_WINDOW, (480.0, 480.0));
     }
 
     #[test]
@@ -561,6 +848,144 @@ mod tests {
             assert_eq!(s.visuals.panel_fill, th.tokens.bg_window);
             assert_eq!(s.visuals.selection.stroke.color, th.tokens.accent);
         }
+    }
+
+    /// The colour rules of the design: every text token is 4.5:1 on every ground it is drawn on, including
+    /// inside chips, selected rows, filled buttons and progress bars; graph lines are 3:1.
+    #[test]
+    fn contrast_rules_hold_in_both_themes() {
+        for kind in ThemeKind::ALL {
+            let th = Theme::of(kind);
+            let t = th.tokens;
+            let grounds = [("window", t.bg_window), ("panel", t.bg_panel), ("raised", t.bg_raised)];
+            let check = |what: &str, fg: Color32, bg: Color32, min: f32| {
+                let c = contrast(fg, bg);
+                assert!(c >= min, "{kind:?} {what}: {c:.2} < {min}");
+            };
+            for (name, c) in [("text", t.text), ("text.dim", t.text_dim), ("text.faint", t.text_faint)] {
+                for (g, bg) in grounds.iter().copied().chain([("hover", t.bg_hover)]) {
+                    check(&format!("{name} on {g}"), c, bg, 4.5);
+                }
+            }
+            for (g, bg) in grounds {
+                check(&format!("control outline on {g}"), t.line_control, bg, 3.0);
+            }
+            let states = [
+                ("accent", t.accent),
+                ("accent.2", t.accent_2),
+                ("ok", t.ok),
+                ("warn", t.warn),
+                ("crit", t.crit),
+                ("info", t.info),
+            ];
+            for (name, c) in states {
+                for (g, bg) in grounds {
+                    check(&format!("{name} on {g}"), c, bg, 4.5);
+                }
+                check(&format!("label on a {name} button"), t.on_fill(c), c, 4.5);
+                check(&format!("text on a {name} progress bar"), t.text, t.progress_fill(c), 4.5);
+                assert_ne!(t.progress_fill(c), t.bg_raised, "{kind:?} {name}: the bar can be seen");
+            }
+            for (name, c) in states.into_iter().chain([("text.faint", t.text_faint), ("text.dim", t.text_dim)]) {
+                for (g, bg) in grounds {
+                    check(&format!("{name} chip on {g}"), c, composite(c, CHIP_ALPHA, bg), 4.5);
+                }
+            }
+            for (g, bg) in grounds {
+                let row = composite(t.accent, SELECTION_ALPHA, bg);
+                for (name, c) in [
+                    ("text", t.text),
+                    ("text.dim", t.text_dim),
+                    ("text.faint", t.text_faint),
+                    ("accent", t.accent),
+                    ("accent.2", t.accent_2),
+                    ("warn", t.warn),
+                    ("crit", t.crit),
+                ] {
+                    check(&format!("{name} in a selected row on {g}"), c, row, 4.5);
+                }
+                for k in SeriesKind::ALL {
+                    check(&format!("{k:?} line on {g}"), th.series_color(k), bg, 3.0);
+                }
+            }
+            assert!(
+                contrast(t.text_dim, t.bg_window) > contrast(t.text_faint, t.bg_window),
+                "faint stays weaker than dim"
+            );
+        }
+    }
+
+    #[test]
+    fn contrast_arithmetic() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert_eq!(composite(Color32::WHITE, 0, Color32::BLACK), Color32::BLACK);
+        assert_eq!(composite(Color32::WHITE, 255, Color32::BLACK), Color32::WHITE);
+    }
+
+    #[test]
+    fn auto_scale_steps_with_the_window_and_does_not_flicker() {
+        let p = |w, h, prev| auto_percent(egui::vec2(w, h), prev);
+        assert_eq!(p(480.0, 480.0, None), 100);
+        assert_eq!(p(1920.0, 1080.0, None), 100);
+        assert_eq!(p(2200.0, 1200.0, None), 125);
+        assert_eq!(p(3440.0, 1440.0, None), 125, "wide but not tall enough for 150");
+        assert_eq!(p(3840.0, 2160.0, None), 150);
+        // just under a threshold: kept when coming from above, not granted when coming from below
+        assert_eq!(p(2150.0, 1180.0, Some(125)), 125);
+        assert_eq!(p(2150.0, 1180.0, Some(100)), 100);
+        assert_eq!(p(2150.0, 1180.0, Some(150)), 125);
+        assert_eq!(p(2000.0, 1100.0, Some(125)), 100);
+        assert_eq!(p(3300.0, 1850.0, Some(150)), 150);
+        assert_eq!(p(3300.0, 1850.0, Some(100)), 125);
+        assert_eq!(p(10.0, 10.0, Some(200)), 100, "never under 100 %");
+    }
+
+    #[test]
+    fn a_fixed_percentage_never_holds_the_automatic_scale() {
+        for prev in [110, 130, 140, 175, 200] {
+            for (w, h) in [(2150.0, 1180.0), (3300.0, 1850.0)] {
+                let got = auto_percent(egui::vec2(w, h), Some(prev));
+                assert_eq!(got, auto_percent(egui::vec2(w, h), None), "{prev} at {w}x{h}");
+                assert!([100, 125, 150].contains(&got));
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_window_limits_an_enlargement() {
+        let small = egui::vec2(480.0, 480.0);
+        for (asked, drawn) in [(75, 75), (100, 100), (125, 125), (150, 150), (175, 150), (200, 150), (300, 150)] {
+            assert_eq!(limit_percent(asked, small), drawn, "{asked}");
+        }
+        assert_eq!(limit_percent(200, egui::vec2(1280.0, 800.0)), 200);
+        assert_eq!(limit_percent(200, egui::vec2(200.0, 200.0)), 100, "never cut below 100 %");
+    }
+
+    #[test]
+    fn scale_parses_steps_and_clamps() {
+        assert_eq!(UiScale::parse("auto"), Some(UiScale::Auto));
+        assert_eq!(UiScale::parse("150%"), Some(UiScale::Percent(150)));
+        for bad in ["", "49", "301", "-5", "1.5", "big"] {
+            assert_eq!(UiScale::parse(bad), None, "{bad}");
+        }
+        assert_eq!(UiScale::Percent(1000).sanitized(), UiScale::Percent(300));
+        assert_eq!(scale_step(100, true), 110);
+        assert_eq!(scale_step(100, false), 90);
+        assert_eq!(scale_step(200, true), 200);
+        assert_eq!(scale_step(75, false), 75);
+        assert_eq!(scale_step(130, true), 150);
+        assert_eq!(scale_step(60, false), 60);
+        assert_eq!(scale_step(260, true), 260);
+    }
+
+    #[test]
+    fn theme_preference_resolves() {
+        assert_eq!(ThemePreference::System.resolve(None), ThemeKind::Dark);
+        assert_eq!(ThemePreference::System.resolve(Some(ThemeKind::Light)), ThemeKind::Light);
+        assert_eq!(ThemePreference::Dark.resolve(Some(ThemeKind::Light)), ThemeKind::Dark);
+        assert_eq!(ThemePreference::parse("System"), Some(ThemePreference::System));
+        assert_eq!(ThemePreference::parse("neon"), None);
+        assert_eq!(ThemePreference::default(), ThemePreference::Dark);
     }
 
     #[test]

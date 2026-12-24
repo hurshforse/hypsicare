@@ -5,7 +5,8 @@
 
 use crate::nav::{Badge, EvidenceTarget, RailGroup, ShortcutAction, ViewId};
 use crate::services::source::PreviousRunNotice;
-use crate::theme::{Theme, ThemeKind};
+use crate::services::system_theme::DesktopTheme;
+use crate::theme::{Theme, ThemePreference, UiScale, scale_step};
 use crate::units::UnitPrefs;
 use crate::widgets::{ConfirmState, Toasts};
 use hypsicare_core::{EventFilter, EventOrigin, MetricId, Missing, Paths, SessionId, TestRunId, TestSpec, TimeRange};
@@ -23,8 +24,12 @@ pub const INTERVAL_PRESETS_MS: [u64; 6] = [250, 500, 1000, 2000, 5000, 10_000];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Active theme.
-    pub theme: ThemeKind,
+    /// The theme asked for.
+    pub theme: ThemePreference,
+    /// Interface scale.
+    pub ui_scale: UiScale,
+    /// The side bar is hidden on wide windows.
+    pub rail_hidden: bool,
     /// Show temperatures in Fahrenheit.
     pub fahrenheit: bool,
     /// Repaint cap in frames per second (5 to 60).
@@ -54,8 +59,10 @@ pub struct Settings {
 }
 
 /// The keys of [`Settings`] this version owns (everything else in `config.toml` belongs to someone else).
-pub const KNOWN_KEYS: [&str; 9] = [
+pub const KNOWN_KEYS: [&str; 11] = [
     "theme",
+    "ui_scale",
+    "rail_hidden",
     "fahrenheit",
     "repaint_cap_hz",
     "sampling_interval_ms",
@@ -69,7 +76,9 @@ pub const KNOWN_KEYS: [&str; 9] = [
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: ThemeKind::Dark,
+            theme: ThemePreference::Dark,
+            ui_scale: UiScale::Auto,
+            rail_hidden: false,
             fahrenheit: false,
             repaint_cap_hz: 30,
             sampling_interval_ms: 1000,
@@ -89,6 +98,7 @@ impl Settings {
     /// Forces every value into its valid range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        self.ui_scale = self.ui_scale.sanitized();
         self.repaint_cap_hz = self.repaint_cap_hz.clamp(5, 60);
         self.sampling_interval_ms = self.sampling_interval_ms.clamp(250, 10_000);
         self.range_secs = self.range_secs.clamp(60, 86_400);
@@ -371,8 +381,10 @@ pub enum AppAction {
     StopTest(TestRunId),
     /// Persist the settings now.
     SaveSettings,
-    /// Switch theme.
-    SetTheme(ThemeKind),
+    /// Choose the theme.
+    SetTheme(ThemePreference),
+    /// Choose the interface scale.
+    SetUiScale(UiScale),
 }
 
 /// What the Incident view hands to the Stability view when a suggested test is chosen
@@ -419,8 +431,21 @@ pub struct AppState {
     pub settings: Settings,
     /// Settings changed and not saved yet.
     pub settings_dirty: bool,
-    /// The active theme (derived from `settings.theme`).
+    /// The active theme (resolved from [`AppState::theme_preference`] and [`AppState::desktop_theme`]).
     pub theme: Theme,
+    /// `--theme` for this run only; dropped as soon as the user chooses a theme.
+    pub theme_override: Option<ThemePreference>,
+    /// What the desktop answered when last asked.
+    pub desktop_theme: DesktopTheme,
+    /// `--scale` for this run only; dropped as soon as the user chooses a size.
+    pub scale_override: Option<UiScale>,
+    /// The interface scale in force, percent (set by the shell every frame).
+    pub ui_percent: u16,
+    /// The percentage asked for, when the window is too small for it and [`AppState::ui_percent`] is less
+    /// (set by the shell every frame).
+    pub ui_limited_from: Option<u16>,
+    /// The navigation drawer of narrow windows is open.
+    pub drawer_open: bool,
     /// The view on screen.
     pub current: ViewId,
     /// Global time range.
@@ -484,7 +509,13 @@ impl AppState {
         }
         Self {
             paths,
-            theme: Theme::of(settings.theme),
+            theme: Theme::of(settings.theme.resolve(None)),
+            theme_override: None,
+            desktop_theme: DesktopTheme::NotAsked,
+            scale_override: None,
+            ui_percent: 100,
+            ui_limited_from: None,
+            drawer_open: false,
             current: settings.last_view.unwrap_or(ViewId::Overview),
             range: RangeSel::Live { secs: settings.range_secs },
             interval: Duration::from_millis(settings.sampling_interval_ms),
@@ -521,6 +552,7 @@ impl AppState {
     /// Asks the shell to show `view` at the end of this frame.
     pub fn navigate(&mut self, view: ViewId) {
         self.pending_view = Some(view);
+        self.drawer_open = false;
     }
 
     /// The view requested for the end of this frame.
@@ -574,14 +606,67 @@ impl AppState {
         self.navigate(to);
     }
 
+    /// The theme asked for: the `--theme` override of this run, else the saved preference.
+    #[must_use]
+    pub fn theme_preference(&self) -> ThemePreference {
+        self.theme_override.unwrap_or(self.settings.theme)
+    }
+
+    /// Re-resolves [`AppState::theme`] from the preference and the desktop's answer.
+    pub fn resolve_theme(&mut self) {
+        let kind = self.theme_preference().resolve(self.desktop_theme.kind());
+        if self.theme.kind != kind {
+            self.theme = Theme::of(kind);
+        }
+    }
+
     /// Changes the theme and marks the settings dirty.
-    pub fn set_theme(&mut self, kind: ThemeKind) {
-        if self.settings.theme != kind || self.settings.invalid_keys.contains("theme") {
-            self.settings.theme = kind;
+    pub fn set_theme(&mut self, preference: impl Into<ThemePreference>) {
+        let p = preference.into();
+        if self.settings.theme != p || self.settings.invalid_keys.contains("theme") {
+            self.settings.theme = p;
             self.settings.invalid_keys.remove("theme");
             self.settings_dirty = true;
         }
-        self.theme = Theme::of(kind);
+        self.theme_override = None;
+        self.theme = Theme::of(p.resolve(self.desktop_theme.kind()));
+    }
+
+    /// The scale asked for: the `--scale` override of this run, else the saved one.
+    #[must_use]
+    pub fn ui_scale(&self) -> UiScale {
+        self.scale_override.unwrap_or(self.settings.ui_scale)
+    }
+
+    /// Changes the interface scale and marks the settings dirty.
+    pub fn set_ui_scale(&mut self, scale: UiScale) {
+        let scale = scale.sanitized();
+        if self.settings.ui_scale != scale || self.settings.invalid_keys.contains("ui_scale") {
+            self.settings.ui_scale = scale;
+            self.settings.invalid_keys.remove("ui_scale");
+            self.settings_dirty = true;
+        }
+        self.scale_override = None;
+    }
+
+    /// One step larger (`up`) or smaller than the scale in force.
+    pub fn step_ui_scale(&mut self, up: bool) {
+        // "larger" while the window already limits the size would replace a larger saved choice with a smaller
+        if up && self.ui_limited_from.is_some() {
+            return;
+        }
+        let next = scale_step(self.ui_percent, up);
+        self.ui_percent = next;
+        self.set_ui_scale(UiScale::Percent(next));
+    }
+
+    /// Shows or hides the side bar of wide windows (and persists it).
+    pub fn set_rail_hidden(&mut self, hidden: bool) {
+        if self.settings.rail_hidden != hidden || self.settings.invalid_keys.contains("rail_hidden") {
+            self.settings.rail_hidden = hidden;
+            self.settings.invalid_keys.remove("rail_hidden");
+            self.settings_dirty = true;
+        }
     }
 
     /// Changes the live range (and persists it).
@@ -638,12 +723,22 @@ pub fn group_target(current: ViewId, group: usize) -> Option<ViewId> {
 /// Reads the shortcuts of UI_DESIGN section 4 from this frame's input and consumes the keys it uses.
 ///
 /// `Ctrl+1` to `Ctrl+8` select the rail groups (seven groups plus Settings), `Ctrl+R` toggles recording,
-/// `Ctrl+F` focuses the search box, `Ctrl+.` stops all tests and `Esc` closes dialogs (only consumed when
+/// `Ctrl+F` focuses the search box, `Ctrl+.` stops all tests, `Ctrl` with `+`/`=` and `-` changes the interface
+/// scale, `Ctrl+0` returns it to automatic, and `Esc` closes dialogs (only consumed when
 /// `dialog_open`, so text fields keep their own `Esc` behaviour).
 pub fn shortcut_action(input: &mut egui::InputState, dialog_open: bool) -> Option<ShortcutAction> {
     use egui::{Key, Modifiers};
     if dialog_open && input.consume_key(Modifiers::NONE, Key::Escape) {
         return Some(ShortcutAction::CloseDialogs);
+    }
+    if input.consume_key(Modifiers::COMMAND, Key::Plus) || input.consume_key(Modifiers::COMMAND, Key::Equals) {
+        return Some(ShortcutAction::ZoomIn);
+    }
+    if input.consume_key(Modifiers::COMMAND, Key::Minus) {
+        return Some(ShortcutAction::ZoomOut);
+    }
+    if input.consume_key(Modifiers::COMMAND, Key::Num0) {
+        return Some(ShortcutAction::ZoomReset);
     }
     const NUM: [Key; 8] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
     for (i, k) in NUM.iter().enumerate() {
@@ -666,6 +761,7 @@ pub fn shortcut_action(input: &mut egui::InputState, dialog_open: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemeKind;
 
     #[test]
     fn settings_round_trip_and_keep_unknown_keys() {
@@ -772,6 +868,60 @@ mod tests {
         assert_eq!(t["recorder"]["new_key"].as_integer(), Some(1));
         assert_eq!(t["range_secs"].as_integer(), Some(900));
         assert!(!t.contains_key("last_view"), "an option set back to None is removed");
+    }
+
+    #[test]
+    fn scale_and_theme_persist_and_an_unreadable_scale_survives_a_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(paths.config_dir()).expect("mkdir");
+        std::fs::write(paths.config_file(), "theme = \"system\"\nui_scale = \"huge\"\n").expect("write");
+        let l = Settings::load(&paths);
+        assert!(l.warning.as_deref().is_some_and(|w| w.contains("ui_scale")), "{:?}", l.warning);
+        assert_eq!(l.settings.theme, ThemePreference::System);
+        assert_eq!(l.settings.ui_scale, UiScale::Auto);
+        let mut s = l.settings;
+        s.fahrenheit = true;
+        s.save(&paths).expect("save");
+        assert_eq!(table(&paths)["ui_scale"].as_str(), Some("huge"), "kept until the user chooses");
+        let mut st = AppState::new(paths.clone(), LoadedSettings { settings: s, first_run: false, warning: None });
+        st.set_ui_scale(UiScale::Auto);
+        st.settings.save(&paths).expect("save");
+        assert_eq!(table(&paths)["ui_scale"].as_str(), Some("auto"));
+        st.set_ui_scale(UiScale::Percent(125));
+        st.set_rail_hidden(true);
+        st.settings.save(&paths).expect("save");
+        assert_eq!(table(&paths)["ui_scale"].as_integer(), Some(125));
+        let again = Settings::load(&paths).settings;
+        assert_eq!((again.ui_scale, again.rail_hidden), (UiScale::Percent(125), true));
+        std::fs::write(paths.config_file(), "ui_scale = 9000\n").expect("write");
+        assert_eq!(Settings::load(&paths).settings.ui_scale, UiScale::Percent(300), "clamped like the other keys");
+        std::fs::write(paths.config_file(), "ui_scale = -4\n").expect("write");
+        assert_eq!(Settings::load(&paths).settings.ui_scale, UiScale::Percent(50));
+    }
+
+    #[test]
+    fn a_run_only_override_is_not_saved_and_a_choice_drops_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut st = AppState::new(
+            Paths::under(dir.path()),
+            LoadedSettings { settings: Settings::default(), first_run: true, warning: None },
+        );
+        st.theme_override = Some(ThemePreference::Light);
+        st.scale_override = Some(UiScale::Percent(150));
+        st.resolve_theme();
+        assert_eq!(st.theme.kind, ThemeKind::Light);
+        assert_eq!(st.ui_scale(), UiScale::Percent(150));
+        assert_eq!(st.settings, Settings::default());
+        st.set_theme(ThemePreference::System);
+        st.ui_percent = 150;
+        st.step_ui_scale(true);
+        assert_eq!((st.theme_override, st.scale_override), (None, None));
+        assert_eq!(st.settings.ui_scale, UiScale::Percent(175));
+        assert_eq!(st.theme.kind, ThemeKind::Dark, "system with no answer is dark");
+        st.desktop_theme = DesktopTheme::Light;
+        st.resolve_theme();
+        assert_eq!(st.theme.kind, ThemeKind::Light);
     }
 
     #[test]

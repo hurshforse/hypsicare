@@ -24,7 +24,8 @@ use crate::services::jobs::Async;
 use crate::theme::{self, Tokens};
 use crate::units::format_utc_datetime;
 use crate::widgets::{
-    ConfirmRequest, PasswordPrompt, caption, card, chip, dim, page_title, sanitize_inline, section_heading,
+    ConfirmRequest, PasswordPrompt, WidthClass, card, chip, dim, page_header, primary_button, primary_button_enabled,
+    sanitize_inline, section_heading,
 };
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -41,6 +42,17 @@ use std::time::{Duration, Instant};
 const REFRESH: Duration = Duration::from_secs(2);
 /// Rows the audit table draws at most.
 const AUDIT_SHOWN: usize = 300;
+/// Widest the page gets; beyond it lines of text get too long to follow.
+const PAGE_MAX: f32 = 1200.0;
+/// From this width the cards above the audit trail stand in two columns, and the page may be this much wider.
+const TWO_COLUMNS_FROM: f32 = 1500.0;
+const TWO_COLUMNS_MAX: f32 = 2000.0;
+/// From this width the status and the limits of an assistant stand side by side.
+const SIDE_BY_SIDE_FROM: f32 = 900.0;
+/// Below this width an audit call is a short block of lines instead of a table row.
+const AUDIT_TABLE_FROM: f32 = 700.0;
+/// From this width the audit table also shows which grant allowed a call.
+const AUDIT_GRANT_FROM: f32 = 940.0;
 /// The id of the confirmation dialog of the wizard.
 const CONFIRM_ID: &str = "ai-access-share";
 
@@ -362,15 +374,17 @@ impl AiAccessView {
         let mut revoke: Option<String> = None;
         let mut revoke_all = false;
         card(ui, &t, |ui| {
+            let compact = WidthClass::of_ui(ui).is_compact();
+            let big = |text: String, color: egui::Color32| {
+                let text = RichText::new(text).color(color);
+                if compact { text.text_style(theme::section_style()) } else { text.heading() }
+            };
             let Some(snap) = snap else {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Reading the sharing state\u{2026}");
-                });
+                crate::widgets::loading(ui, "Reading the sharing state\u{2026}");
                 return;
             };
             if let Err(e) = &snap.grants {
-                ui.label(RichText::new("Sharing is OFF").heading().color(t.crit));
+                ui.label(big("Sharing is OFF".to_string(), t.crit));
                 ui.label(
                     RichText::new(format!(
                         "The sharing file cannot be trusted, so nothing is shared: {}",
@@ -383,16 +397,12 @@ impl AiAccessView {
             let active = snap.active();
             match active.as_slice() {
                 [] => {
-                    ui.label(RichText::new("Sharing is OFF").heading().color(t.ok));
+                    ui.label(big("Sharing is OFF".to_string(), t.ok));
                     ui.label("No AI client can read anything. Hypsicare listens on no network port.");
                 }
                 [g] => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("Sharing: {} {}", grant_short(g), until_text(g)))
-                                .heading()
-                                .color(t.warn),
-                        );
+                        ui.label(big(format!("Sharing: {} {}", grant_short(g), until_text(g)), t.warn));
                         if ui.button("Revoke").on_hover_text("Stops this sharing at once").clicked() {
                             revoke = Some(g.id.clone());
                         }
@@ -400,9 +410,7 @@ impl AiAccessView {
                 }
                 many => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("Sharing: {} grants active", many.len())).heading().color(t.warn),
-                        );
+                        ui.label(big(format!("Sharing: {} grants active", many.len()), t.warn));
                         if ui.button("Revoke all").on_hover_text("Stops all sharing at once").clicked() {
                             revoke_all = true;
                         }
@@ -442,7 +450,7 @@ impl AiAccessView {
                 "Control services or change any setting",
                 "Start tests or put any load on the machine",
             ] {
-                ui.label(format!("\u{2022} {line}"));
+                ui.add(egui::Label::new(format!("\u{2022} {line}")).wrap());
             }
             dim(
                 ui,
@@ -458,7 +466,7 @@ impl AiAccessView {
             section_heading(ui, "Share with an AI assistant");
             if !self.wizard.open {
                 dim(ui, &t, "Choose what to share, for how long, and see what is redacted before anything is allowed.");
-                if ui.button("Start sharing\u{2026}").clicked() {
+                if primary_button(ui, &t, "Start sharing\u{2026}").clicked() {
                     self.open_wizard(ctx);
                 }
                 return;
@@ -467,7 +475,7 @@ impl AiAccessView {
                 for s in Step::ALL {
                     let current = s == self.wizard.step;
                     let text = RichText::new(s.title()).color(if current { t.accent } else { t.text_faint });
-                    ui.label(if current { text.strong() } else { text });
+                    ui.label(if current { text.strong().underline() } else { text });
                     if s != Step::Confirm {
                         ui.label(RichText::new(">").color(t.text_faint));
                     }
@@ -489,13 +497,13 @@ impl AiAccessView {
         self.reload_sessions(ctx);
     }
 
-    fn nav_buttons(&mut self, ui: &mut Ui, can_next: bool, next_label: &str) {
+    fn nav_buttons(&mut self, ui: &mut Ui, t: &Tokens, can_next: bool, next_label: &str) {
         ui.add_space(theme::SPACE);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.wizard.step != Step::Scope && ui.button("Back").clicked() {
                 self.wizard.step = Step::ALL[Step::ALL.iter().position(|s| *s == self.wizard.step).unwrap_or(1) - 1];
             }
-            if ui.add_enabled(can_next, egui::Button::new(next_label)).clicked() {
+            if !next_label.is_empty() && primary_button_enabled(ui, t, can_next, next_label).clicked() {
                 let i = Step::ALL.iter().position(|s| *s == self.wizard.step).unwrap_or(0);
                 self.wizard.step = Step::ALL[(i + 1).min(3)];
             }
@@ -533,6 +541,9 @@ impl AiAccessView {
                 }
             });
         }
+        if self.sessions.error().is_some() && !self.sessions.is_loading() && ui.button("Try again").clicked() {
+            self.reload_sessions(ctx);
+        }
         ui.radio_value(&mut self.wizard.kind, Kind::Session, "One whole session");
         if matches!(self.wizard.kind, Kind::View | Kind::Session) {
             self.session_combo(ui, collected);
@@ -547,8 +558,7 @@ impl AiAccessView {
             });
         }
         let resolved = self.resolve(collected);
-        self.nav_buttons(ui, resolved.is_ok(), "Next: expiry");
-        let _ = ctx;
+        self.nav_buttons(ui, t, resolved.is_ok(), "Next: expiry");
     }
 
     fn session_combo(&mut self, ui: &mut Ui, collected: &Collected) {
@@ -558,15 +568,21 @@ impl AiAccessView {
             .as_ref()
             .and_then(|id| list.iter().find(|s| &s.id == id))
             .map_or_else(|| "no recording".to_string(), session_label);
-        ui.horizontal(|ui| {
-            labelled_combo(ui, "Recording", 360.0, text, |ui| {
-                for s in list {
-                    let sel = current.as_ref() == Some(&s.id);
-                    if ui.selectable_label(sel, session_label(s)).clicked() {
-                        self.wizard.session = Some(s.id.clone());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Recording");
+            let r = egui::ComboBox::from_id_salt("ai-recording")
+                .width(ui.available_width().min(360.0))
+                .wrap_mode(egui::TextWrapMode::Truncate)
+                .selected_text(text)
+                .show_ui(ui, |ui| {
+                    for s in list {
+                        let sel = current.as_ref() == Some(&s.id);
+                        if crate::widgets::selectable_label(ui, sel, session_label(s)).clicked() {
+                            self.wizard.session = Some(s.id.clone());
+                        }
                     }
-                }
-            });
+                });
+            r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Recording"));
         });
     }
 
@@ -582,11 +598,13 @@ impl AiAccessView {
                 ui.label(RichText::new("It stays active until you revoke it here.").color(t.warn));
             }
         }
-        ui.horizontal(|ui| {
-            ui.label("Note (optional)");
-            ui.add(egui::TextEdit::singleline(&mut self.wizard.label).desired_width(280.0).char_limit(120));
+        ui.horizontal_wrapped(|ui| {
+            let l = ui.label("Note (optional)");
+            let width = ui.available_width().min(280.0);
+            ui.add(egui::TextEdit::singleline(&mut self.wizard.label).desired_width(width).char_limit(120))
+                .labelled_by(l.id);
         });
-        self.nav_buttons(ui, true, "Next: redaction preview");
+        self.nav_buttons(ui, t, true, "Next: redaction preview");
     }
 
     fn step_redaction(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
@@ -608,7 +626,7 @@ impl AiAccessView {
                 can_next = self.redaction_result(ui, t);
             }
         }
-        self.nav_buttons(ui, can_next, "Next: confirm");
+        self.nav_buttons(ui, t, can_next, "Next: confirm");
     }
 
     /// Draws the dry run; `true` when it is there to be read.
@@ -625,6 +643,10 @@ impl AiAccessView {
                 RichText::new(format!("The dry run failed, so nothing can be shown or shared: {}", detail(e)))
                     .color(t.crit),
             );
+            if ui.button("Try again").clicked() {
+                // no scope tried yet: the next frame runs the dry run again
+                self.dry_scope = None;
+            }
             return false;
         }
         let Some(d) = self.dry.value() else { return false };
@@ -642,7 +664,7 @@ impl AiAccessView {
             ui.label(RichText::new("The sample contains no identifiers that need replacing. Redaction stays on and is applied again on every request.").color(t.text_dim));
         } else {
             ui.label(RichText::new("Replaced before an AI client sees the text").strong());
-            egui::Grid::new("ai-redaction-counts").num_columns(3).spacing([18.0, 3.0]).show(ui, |ui| {
+            egui::Grid::new("ai-redaction-counts").num_columns(3).spacing([14.0, 3.0]).show(ui, |ui| {
                 ui.label(RichText::new("Category").color(t.text_faint));
                 ui.label(RichText::new("Replacements").color(t.text_faint));
                 ui.label(RichText::new("Distinct values").color(t.text_faint));
@@ -701,7 +723,7 @@ impl AiAccessView {
     fn step_confirm(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
         let Ok((scope, _)) = self.resolve(collected) else {
             ui.label(RichText::new("The scope changed; go back and choose it again.").color(t.warn));
-            self.nav_buttons(ui, false, "");
+            self.nav_buttons(ui, t, false, "");
             return;
         };
         let expires = self.wizard.expiry.ends_at(ctx.now_ms());
@@ -710,11 +732,11 @@ impl AiAccessView {
         ui.label(RichText::new(format!("Allow AI clients to read {}, {until}.", scope_sentence(&scope))).strong());
         ui.label("Text is redacted first. You can revoke at any time; revoking takes effect on the next call.");
         ui.add_space(theme::SPACE);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Back").clicked() {
                 self.wizard.step = Step::Redaction;
             }
-            if ui.add(egui::Button::new("Share").fill(t.accent)).clicked() {
+            if crate::widgets::primary_button(ui, t, "Share").clicked() {
                 self.pending = Some(Pending { scope: scope.clone(), label: self.wizard.label.clone(), expires_ms: expires });
                 ctx.confirm(ConfirmRequest {
                     id: CONFIRM_ID.to_string(),
@@ -744,7 +766,7 @@ impl AiAccessView {
         let mut revoke_all = false;
         let mut prune = false;
         card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Active grants");
                 if active.len() > 1 {
                     let r = ui.button("Revoke all");
@@ -810,9 +832,9 @@ impl AiAccessView {
         let Some(snap) = snap else { return };
         card(ui, &t, |ui| {
             section_heading(ui, "Connect an assistant");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for tab in Tab::ALL {
-                    ui.selectable_value(&mut self.tab, tab, tab.label());
+                    crate::widgets::selectable_value(ui, &mut self.tab, tab, tab.label());
                 }
             });
             ui.separator();
@@ -938,12 +960,15 @@ impl AiAccessView {
                         Some(Outcome::Error),
                         Some(Outcome::Cancelled),
                     ] {
-                        ui.selectable_value(&mut self.outcome_filter, o, outcome_label(o));
+                        crate::widgets::selectable_value(ui, &mut self.outcome_filter, o, outcome_label(o));
                     }
                 });
+                let width = ui.available_width().min(180.0);
                 let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.text_filter).hint_text("client or tool").desired_width(180.0),
+                    egui::TextEdit::singleline(&mut self.text_filter).hint_text("client or tool").desired_width(width),
                 );
+                field
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Filter by client or tool"));
                 if ctx.state.focus_search {
                     field.request_focus();
                 }
@@ -973,54 +998,96 @@ impl AiAccessView {
                 return;
             }
             dim(ui, &t, format!("{} of {} calls shown", rows.len(), snap.audit.len()));
-            let row_h = 20.0;
-            ui.scope(|ui| {
-                ui.style_mut().interaction.selectable_labels = false;
-                TableBuilder::new(ui)
-                    .id_salt("ai-audit-table")
-                    .striped(true)
-                    .max_scroll_height(260.0)
-                    .auto_shrink([false, true])
-                    .column(Column::exact(150.0))
-                    .column(Column::exact(150.0))
-                    .column(Column::exact(160.0))
-                    .column(Column::exact(190.0))
-                    .column(Column::exact(60.0))
-                    .column(Column::remainder().clip(true))
-                    .header(22.0, |mut h| {
-                        for title in ["Time (UTC)", "Client", "Tool", "Grant", "Rows", "Outcome"] {
-                            h.col(|ui| {
-                                ui.label(RichText::new(title).color(t.text_faint).size(theme::SIZE_CAPTION));
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(row_h, rows.len(), |mut row| {
-                            let e = rows[row.index()];
-                            row.col(|ui| {
-                                ui.label(format_utc_datetime(e.time_ms));
-                            });
-                            row.col(|ui| {
-                                ui.label(client_text(e));
-                            });
-                            row.col(|ui| {
-                                ui.label(sanitize_inline(&e.tool, 40));
-                            });
-                            row.col(|ui| {
-                                ui.label(grant_column(e, &labels));
-                            });
-                            row.col(|ui| {
-                                ui.label(e.rows.to_string());
-                            });
-                            row.col(|ui| {
-                                let (text, color) = outcome_text(e, &t);
-                                ui.label(RichText::new(text).color(color));
-                            });
-                        });
-                    });
-            });
+            let width = ui.available_width();
+            if width < AUDIT_TABLE_FROM {
+                audit_blocks(ui, &t, &rows, &labels);
+            } else {
+                let with_grant = width >= AUDIT_GRANT_FROM;
+                audit_table(ui, &t, &rows, &labels, with_grant);
+                if !with_grant {
+                    dim(ui, &t, "Hidden at this width: Grant. Point at an outcome to see it.");
+                }
+            }
         });
     }
+}
+
+/// The audit trail as a table, one call per row.
+fn audit_table(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &str)], with_grant: bool) {
+    let cell = |ui: &mut Ui, text: String| {
+        ui.add(egui::Label::new(text).truncate());
+    };
+    let titles: &[&str] = if with_grant {
+        &["Time (UTC)", "Client", "Tool", "Grant", "Rows", "Outcome"]
+    } else {
+        &["Time (UTC)", "Client", "Tool", "Rows", "Outcome"]
+    };
+    ui.scope(|ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        let mut table = TableBuilder::new(ui)
+            .id_salt(("ai-audit-table", with_grant))
+            .striped(true)
+            .max_scroll_height(260.0)
+            .auto_shrink([false, true])
+            .column(Column::exact(150.0))
+            .column(Column::exact(140.0))
+            .column(Column::exact(160.0));
+        if with_grant {
+            table = table.column(Column::exact(170.0));
+        }
+        table
+            .column(Column::exact(44.0))
+            .column(Column::remainder().clip(true))
+            .header(22.0, |mut h| {
+                for title in titles {
+                    h.col(|ui| {
+                        ui.label(RichText::new(*title).color(t.text_faint).size(theme::SIZE_CAPTION));
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, rows.len(), |mut row| {
+                    let e = rows[row.index()];
+                    row.col(|ui| cell(ui, format_utc_datetime(e.time_ms)));
+                    row.col(|ui| cell(ui, client_text(e)));
+                    row.col(|ui| cell(ui, sanitize_inline(&e.tool, 40)));
+                    if with_grant {
+                        row.col(|ui| cell(ui, grant_column(e, labels)));
+                    }
+                    row.col(|ui| cell(ui, e.rows.to_string()));
+                    row.col(|ui| {
+                        let (text, color) = outcome_text(e, t);
+                        let tip = format!("{text}\nGrant: {}", grant_column(e, labels));
+                        ui.add(egui::Label::new(RichText::new(text).color(color)).truncate()).on_hover_text(tip);
+                    });
+                });
+            });
+    });
+}
+
+/// The audit trail for a narrow window: every value of a call, on a few wrapped lines.
+fn audit_blocks(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &str)]) {
+    egui::ScrollArea::vertical().id_salt("ai-audit-list").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+        for e in rows {
+            let (text, color) = outcome_text(e, t);
+            ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(sanitize_inline(&e.tool, 40));
+                ui.label(client_text(e));
+            });
+            dim(
+                ui,
+                t,
+                format!(
+                    "{} UTC \u{b7} {} \u{b7} grant {}",
+                    format_utc_datetime(e.time_ms),
+                    plural(e.rows, "row", "rows"),
+                    grant_column(e, labels)
+                ),
+            );
+            ui.separator();
+        }
+    });
 }
 
 /// A command or configuration in a selectable monospace block with a Copy button.
@@ -1033,7 +1100,7 @@ fn config_block_text(ui: &mut Ui, ctx: &mut ViewCtx<'_>, text: &str) {
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).monospace()).selectable(true));
+            ui.add(egui::Label::new(RichText::new(text).monospace()).wrap().selectable(true));
         });
     if ui.button("Copy").clicked() {
         ui.ctx().copy_text(text.to_string());
@@ -1149,20 +1216,54 @@ impl View for AiAccessView {
         let snap: Option<Arc<Snapshot>> = self.snapshot.value().cloned();
         let collected = Collected::from_state(ctx.state);
         let t = ctx.tokens();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("ai-access-page").auto_shrink([false, false]).show(ui, |ui| {
+            let wide = ui.available_width() >= TWO_COLUMNS_FROM;
+            ui.set_max_width(ui.available_width().min(if wide { TWO_COLUMNS_MAX } else { PAGE_MAX }));
             ui.add_space(theme::SPACE);
-            page_title(ui, "AI access");
-            caption(ui, "Let an AI assistant read your recordings, only what you choose and only for a while.");
+            page_header(
+                ui,
+                &t,
+                "AI access",
+                "Let an AI assistant read your recordings, only what you choose and only for a while.",
+                |_| {},
+            );
             ui.add_space(theme::SPACE);
-            self.status_card(ui, ctx, snap.as_deref());
-            ui.add_space(theme::SPACE);
-            Self::never_card(ui, &t);
-            ui.add_space(theme::SPACE);
-            self.wizard_card(ui, ctx, &collected);
-            ui.add_space(theme::SPACE);
-            self.grants_card(ui, ctx, snap.as_deref());
-            ui.add_space(theme::SPACE);
-            self.help_card(ui, ctx, snap.as_deref());
+            if wide {
+                ui.columns(2, |cols| {
+                    // columns justify their text, which spreads the words of a wrapped line apart
+                    let left = egui::Layout::top_down(egui::Align::Min);
+                    cols[0].with_layout(left, |ui| {
+                        self.status_card(ui, ctx, snap.as_deref());
+                        ui.add_space(theme::SPACE);
+                        self.wizard_card(ui, ctx, &collected);
+                        ui.add_space(theme::SPACE);
+                        self.grants_card(ui, ctx, snap.as_deref());
+                    });
+                    cols[1].with_layout(left, |ui| {
+                        Self::never_card(ui, &t);
+                        ui.add_space(theme::SPACE);
+                        self.help_card(ui, ctx, snap.as_deref());
+                    });
+                });
+            } else {
+                if ui.available_width() >= SIDE_BY_SIDE_FROM {
+                    ui.columns(2, |cols| {
+                        let left = egui::Layout::top_down(egui::Align::Min);
+                        cols[0].with_layout(left, |ui| self.status_card(ui, ctx, snap.as_deref()));
+                        cols[1].with_layout(left, |ui| Self::never_card(ui, &t));
+                    });
+                } else {
+                    self.status_card(ui, ctx, snap.as_deref());
+                    ui.add_space(theme::SPACE);
+                    Self::never_card(ui, &t);
+                }
+                ui.add_space(theme::SPACE);
+                self.wizard_card(ui, ctx, &collected);
+                ui.add_space(theme::SPACE);
+                self.grants_card(ui, ctx, snap.as_deref());
+                ui.add_space(theme::SPACE);
+                self.help_card(ui, ctx, snap.as_deref());
+            }
             ui.add_space(theme::SPACE);
             self.audit_card(ui, ctx, snap.as_deref());
             ui.add_space(theme::SPACE * 2.0);

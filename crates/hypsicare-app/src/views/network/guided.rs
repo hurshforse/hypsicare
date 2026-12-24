@@ -11,12 +11,14 @@ use super::forward::Forwarder;
 use super::paint::{card, key, ms, outage_text, span_text, stage_bar, timeline_strip, value_or_state, waiting_label};
 use super::provider::{Env, GuidedOutcome, Progress, UrlCheck, check_url, url_authority};
 use super::runner::{NetRunHandle, Tee, rebind_evidence};
+use super::{detail_prose, small_prose};
 use crate::nav::EvidenceTarget;
 use crate::theme::{self, Theme};
 use crate::widgets::chips::severity_color;
 use crate::widgets::{
-    ConfirmRequest, Glyph, PasswordPrompt, StateHints, caption, confidence_chip, describe_missing, glyph,
-    sanitize_inline, section_heading, state_label, verdict_chip,
+    ConfirmRequest, Glyph, PasswordPrompt, StateHints, WidthClass, caption, card_grid, columns_for, confidence_chip,
+    describe_missing, evidence_link, glyph, primary_button_enabled, prose, sanitize_inline, section_heading,
+    state_label, verdict_chip,
 };
 use egui::{RichText, Ui};
 use hypsicare_core::{Finding, Reading, Severity, TestKind, TestSpec, Unavailable};
@@ -42,6 +44,8 @@ pub(super) struct GuidedPanel {
     pending: Option<GuidedConfig>,
     stopped: bool,
     forward: Forwarder,
+    /// The conclusion's "details" link was pressed: bring the test card into view.
+    reveal: bool,
 }
 
 impl Default for GuidedPanel {
@@ -55,6 +59,7 @@ impl Default for GuidedPanel {
             pending: None,
             stopped: false,
             forward: Forwarder::default(),
+            reveal: false,
         }
     }
 }
@@ -187,7 +192,7 @@ fn probe_lane(
             Reading::Unavailable(m) => {
                 state_label(ui, &describe_missing(m, &StateHints::thing(&title.to_lowercase())));
                 if !m.detail.is_empty() {
-                    caption(ui, sanitize_inline(&m.detail, 200));
+                    detail_prose(ui, sanitize_inline(&m.detail, 200));
                 }
             }
         }
@@ -242,7 +247,7 @@ fn dns_lane(ui: &mut Ui, th: &Theme, rep: &GuidedReport, span_ms: f64) {
         section_heading(ui, "DNS");
         if let Some(m) = &rep.dns_unavailable {
             state_label(ui, &describe_missing(m, &StateHints::thing("DNS resolvers")));
-            caption(ui, sanitize_inline(&m.detail, 200));
+            detail_prose(ui, sanitize_inline(&m.detail, 200));
         }
         for (i, r) in rep.resolvers.iter().take(3).enumerate() {
             if i > 0 {
@@ -269,13 +274,13 @@ fn finding_row(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
         ui.label(RichText::new(sanitize_inline(&f.title, 120)).strong());
         confidence_chip(ui, f.confidence);
     });
-    ui.label(RichText::new(sanitize_inline(&f.summary, 600)).color(t.text_dim));
+    prose(ui, RichText::new(sanitize_inline(&f.summary, 600)).color(t.text_dim));
     evidence_links(ui, ctx, f);
     for m in f.missing.iter().take(3) {
-        caption(ui, format!("Missing: {}", sanitize_inline(m, 200)));
+        detail_prose(ui, format!("Missing: {}", sanitize_inline(m, 200)));
     }
     for n in f.next_tests.iter().take(2) {
-        caption(ui, format!("Next: {}", sanitize_inline(n, 200)));
+        detail_prose(ui, format!("Next: {}", sanitize_inline(n, 200)));
     }
     ui.add_space(theme::SPACE);
 }
@@ -398,6 +403,7 @@ impl GuidedPanel {
         let th = ctx.theme();
         let t = th.tokens;
         let color = severity_color(f.severity, &th);
+        let mut reveal = false;
         egui::Frame::new()
             .fill(Theme::alpha(color, 20))
             .stroke(egui::Stroke::new(1.0, Theme::alpha(color, 110)))
@@ -405,10 +411,11 @@ impl GuidedPanel {
             .inner_margin(egui::Margin::same(theme::CARD_PADDING as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // the sentence has its own line: after it, the chips would be squeezed into a letter column
+                ui.label(RichText::new("Conclusion").size(theme::SIZE_CAPTION).color(t.text_dim));
+                prose(ui, RichText::new(headline(f)).size(theme::SIZE_SECTION).color(t.text).strong());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(RichText::new("Conclusion").size(theme::SIZE_CAPTION).color(t.text_dim));
-                    ui.label(RichText::new(headline(f)).size(theme::SIZE_SECTION).color(t.text).strong());
                     confidence_chip(ui, f.confidence);
                     verdict_chip(ui, &out.result.verdict);
                 });
@@ -422,14 +429,13 @@ impl GuidedPanel {
                                 &EvidenceTarget::Metric { metric: metric.clone(), range: *range },
                             );
                         }
-                        ctx.evidence_link(
-                            ui,
-                            "Guided test details",
-                            &EvidenceTarget::View(crate::nav::ViewId::Network),
-                        );
+                        // the details are on this page: the link scrolls to them
+                        let here = EvidenceTarget::View(crate::nav::ViewId::Network);
+                        reveal = evidence_link(ui, "Guided test details", &here).is_some();
                     });
                 }
             });
+        self.reveal |= reveal;
         ui.add_space(2.0 * theme::SPACE);
     }
 
@@ -437,25 +443,31 @@ impl GuidedPanel {
         let t = ctx.tokens();
         let check = check_url(&self.dest);
         let running = self.run.is_active();
+        let compact = WidthClass::of_ui(ui).is_compact();
+        let field = if compact { ui.available_width() } else { 330.0 };
+        if compact {
+            // label over field: side by side they do not fit
+            self.destination_field(ui, field, running);
+        }
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Destination");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.dest)
-                    .hint_text("https://your-server.example/ (optional)")
-                    .desired_width(330.0)
-                    .interactive(!running),
-            )
-            .labelled_by(label.id);
-            if self.dest.len() > 2100 {
-                self.dest = self.dest.chars().take(2100).collect();
+            if !compact {
+                self.destination_field(ui, field, running);
             }
-            egui::ComboBox::from_label("Duration").selected_text(format!("{} s", self.secs)).show_ui(ui, |ui| {
-                for d in DURATIONS {
-                    ui.selectable_value(&mut self.secs, d, format!("{d} s"));
-                }
-            });
+            let label = ui.label("Duration");
+            egui::ComboBox::from_id_salt("guided-duration")
+                .selected_text(format!("{} s", self.secs))
+                .show_ui(ui, |ui| {
+                    for d in DURATIONS {
+                        crate::widgets::selectable_value(ui, &mut self.secs, d, format!("{d} s"));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
             let can = !running && !busy_other && !matches!(check, UrlCheck::Invalid(_));
-            if ui.add_enabled(can, egui::Button::new("Run guided test\u{2026}")).clicked() {
+            if primary_button_enabled(ui, &t, can, "Run guided test\u{2026}")
+                .on_hover_text("Shows every target and asks before anything is sent")
+                .clicked()
+            {
                 let dest = match &check {
                     UrlCheck::Valid(u) => Some(u.clone()),
                     _ => None,
@@ -468,13 +480,17 @@ impl GuidedPanel {
                 ctx.toast_info("Guided network test stopped.");
             }
         });
+        if busy_other && !running {
+            caption(ui, "The throughput test is running; wait for it to finish or stop it first.");
+        }
         match &check {
             UrlCheck::Invalid(why) => {
                 ui.label(RichText::new(format!("This destination cannot be used: {why}.")).color(t.crit));
             }
             UrlCheck::Empty => {
-                caption(
+                small_prose(
                     ui,
+                    t.text_faint,
                     "Optional. Leave it empty to probe only your gateway and DNS servers. Nothing outside your machine's own configuration is contacted without an address you typed.",
                 );
             }
@@ -501,24 +517,55 @@ impl GuidedPanel {
         );
     }
 
+    fn destination_field(&mut self, ui: &mut Ui, width: f32, running: bool) {
+        let label = ui.label("Destination");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.dest)
+                .hint_text("https://your-server.example/ (optional)")
+                .desired_width(width.min(ui.available_width()))
+                .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
+                .align(egui::Align2::LEFT_CENTER)
+                .interactive(!running),
+        )
+        .labelled_by(label.id);
+        if self.dest.len() > 2100 {
+            self.dest = self.dest.chars().take(2100).collect();
+        }
+    }
+
     /// Draws the panel.
     pub(super) fn show(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, env: &Env<'_>, busy_other: bool) {
         self.answer(ctx, env);
         let th = ctx.theme();
         let t = th.tokens;
+        if std::mem::take(&mut self.reveal) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Guided test");
                 ui.label(RichText::new("Gateway \u{b7} DNS \u{b7} Destination").color(t.text_dim));
             });
+            small_prose(
+                ui,
+                t.text_faint,
+                "Start here when something is slow or drops out: it checks your router (the gateway), name lookup \
+                 (DNS) and, if you name one, a server on the internet, and says where the connection breaks.",
+            );
+            ui.add_space(theme::SPACE);
             self.inputs(ui, ctx, env, busy_other);
             ui.add_space(theme::SPACE);
             if self.run.is_active() {
                 let p = self.progress.get();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     match p.fraction {
                         Some(f) => {
-                            ui.add(egui::ProgressBar::new(f.clamp(0.0, 1.0)).desired_width(260.0).show_percentage());
+                            ui.add(
+                                egui::ProgressBar::new(f.clamp(0.0, 1.0))
+                                    .fill(t.progress_fill(t.accent))
+                                    .desired_width(ui.available_width().min(260.0))
+                                    .show_percentage(),
+                            );
                         }
                         None => {
                             ui.spinner();
@@ -532,7 +579,7 @@ impl GuidedPanel {
             let Some(out) = self.result.as_ref() else {
                 if let Some(e) = self.run.error() {
                     state_label(ui, &describe_missing(e, &StateHints::thing("guided test result")));
-                    caption(ui, sanitize_inline(&e.detail, 240));
+                    detail_prose(ui, sanitize_inline(&e.detail, 240));
                 } else if self.stopped {
                     caption(ui, "The test was stopped. Results lists it as interrupted; no report was kept.");
                 } else {
@@ -540,7 +587,7 @@ impl GuidedPanel {
                 }
                 return;
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 verdict_chip(ui, &out.result.verdict);
                 caption(
                     ui,
@@ -564,13 +611,27 @@ impl GuidedPanel {
             ui.add_space(theme::SPACE);
             let span_ms = out.report.planned_secs.max(1.0) * 1000.0;
             let rep = &out.report;
-            ui.columns(3, |cols| {
-                let dest_sub = rep.stages.value().map_or(String::new(), |s| s.host.clone());
-                let sub_gw = rep.gateway_iface.clone().unwrap_or_default();
-                probe_lane(&mut cols[0], ctx, &th, "Gateway", &sub_gw, &rep.gateway, span_ms);
-                dns_lane(&mut cols[1], &th, rep, span_ms);
-                probe_lane(&mut cols[2], ctx, &th, "Destination", &dest_sub, &rep.destination, span_ms);
-            });
+            let lane = |ui: &mut Ui, ctx: &mut ViewCtx<'_>, i: usize| match i {
+                0 => {
+                    let sub = rep.gateway_iface.clone().unwrap_or_default();
+                    probe_lane(ui, ctx, &th, "Gateway", &sub, &rep.gateway, span_ms);
+                }
+                1 => dns_lane(ui, &th, rep, span_ms),
+                _ => {
+                    let sub = rep.stages.value().map_or(String::new(), |s| s.host.clone());
+                    probe_lane(ui, ctx, &th, "Destination", &sub, &rep.destination, span_ms);
+                }
+            };
+            // in two columns the tall DNS card stands alone, beside the two short ones
+            if columns_for(ui.available_width(), 260.0, 3) == 2 {
+                ui.columns(2, |cols| {
+                    lane(&mut cols[0], ctx, 0);
+                    lane(&mut cols[0], ctx, 2);
+                    lane(&mut cols[1], ctx, 1);
+                });
+            } else {
+                card_grid(ui, 3, 260.0, 3, |ui, i| lane(ui, ctx, i));
+            }
             ui.add_space(theme::SPACE * 2.0);
             section_heading(ui, "Connection stages");
             match &rep.stages {
@@ -595,7 +656,7 @@ impl GuidedPanel {
                     } else {
                         state_label(ui, &describe_missing(m, &StateHints::thing("connection stages")));
                     }
-                    caption(ui, sanitize_inline(&m.detail, 200));
+                    detail_prose(ui, sanitize_inline(&m.detail, 200));
                 }
             }
             ui.add_space(theme::SPACE * 2.0);
@@ -607,13 +668,17 @@ impl GuidedPanel {
                 caption(ui, format!("+{} more findings in the test record", rep.findings.len() - 6));
             }
             if rep.findings.iter().any(|f| f.severity.is_at_least(Severity::Warning)) {
-                caption(
+                small_prose(
                     ui,
+                    t.text_faint,
                     "A suspected finding is not proof: the evidence points this way but other causes remain possible.",
                 );
             }
             for c in rep.route_changes.iter().take(3) {
-                caption(ui, format!("Route change at {}: {}", span_text(c.at_ms), sanitize_inline(&c.detail, 140)));
+                detail_prose(
+                    ui,
+                    format!("Route change at {}: {}", span_text(c.at_ms), sanitize_inline(&c.detail, 140)),
+                );
             }
             self.forward.show(ui, ctx);
         });

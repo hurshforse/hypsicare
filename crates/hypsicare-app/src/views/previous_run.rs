@@ -20,8 +20,8 @@ use crate::services::jobs::Async;
 use crate::theme;
 use crate::units::{format_hms_short, format_utc_clock, format_utc_datetime};
 use crate::widgets::{
-    StateHints, caption, chip, confidence_chip, describe_missing, page_title, sanitize_inline, section_heading,
-    severity_dot, state_label,
+    StateHints, WidthClass, caption, chip, confidence_chip, describe_missing, page_header, prose, sanitize_inline,
+    section_heading, severity_dot, state_label,
 };
 use egui::{RichText, Ui};
 use hypsicare_analyze::previous_run::{
@@ -214,8 +214,11 @@ impl PreviousRunData for DemoPreviousRun {
 
     fn report(&self, req: &PreviousRunRequest, _: &CancelToken) -> Result<RunOutcome, Missing> {
         let defs = self.world.defs();
+        // The demo's ids carry their start second, and the notice and this provider read the clock apart:
+        // the part after the date says which demo recording is meant.
+        let kind = |id: &SessionId| id.as_str().rsplit('-').next().map(str::to_owned);
         let def = match &req.session {
-            Some(id) => defs.into_iter().find(|d| &d.id == id),
+            Some(id) => defs.into_iter().find(|d| kind(&d.id) == kind(id)),
             None => defs.into_iter().find(|d| d.is_unterminated()),
         };
         let Some(def) = def else {
@@ -230,6 +233,9 @@ impl PreviousRunData for DemoPreviousRun {
         }
     }
 }
+
+/// From this width the ending and the headline facts stand side by side.
+const TWO_COLUMNS_FROM: f32 = 1300.0;
 
 /// The words for how a recording's own end record reads.
 fn recording_end_text(e: RecordingEnd) -> &'static str {
@@ -365,6 +371,8 @@ impl PreviousRunView {
             let data = self.provider(ctx);
             let req =
                 PreviousRunRequest { session: want.0.clone(), final_minutes: want.1, ..PreviousRunRequest::default() };
+            // never show one report under another recording's name or another window, also not when the new one fails
+            self.report.take_value();
             self.report.start(&ctx.services.jobs, "previous-run", move |c| data.report(&req, c));
             self.asked = Some(want);
             self.lanes = LaneState::default();
@@ -383,69 +391,97 @@ impl PreviousRunView {
                 .find(|s| Some(&s.id) == current)
                 .map_or_else(|| "automatic".to_string(), session_label);
             labelled_combo(ui, "Recording", 320.0, shown, |ui| {
-                if ui.selectable_label(self.chosen.is_none(), "Newest one without a stop record").clicked() {
+                if crate::widgets::selectable_label(ui, self.chosen.is_none(), "Newest one without a stop record")
+                    .clicked()
+                {
                     self.chosen = None;
                     ctx.state.previous_run.notice = None;
                 }
                 for s in &candidates {
-                    if ui.selectable_label(Some(&s.id) == self.chosen.as_ref(), session_label(s)).clicked() {
+                    if crate::widgets::selectable_label(ui, Some(&s.id) == self.chosen.as_ref(), session_label(s))
+                        .clicked()
+                    {
                         self.chosen = Some(s.id.clone());
                     }
                 }
             });
             labelled_combo(ui, "Final minutes", 90.0, format!("{} min", self.final_minutes), |ui| {
                 for m in FINAL_CHOICES {
-                    ui.selectable_value(&mut self.final_minutes, m, format!("{m} min"));
+                    crate::widgets::selectable_value(ui, &mut self.final_minutes, m, format!("{m} min"));
                 }
             });
         });
+        if self.chosen.is_none() {
+            caption(
+                ui,
+                if ctx.state.previous_run.notice.is_some() {
+                    "Automatic: the recording named in the notice about an unclean end."
+                } else {
+                    "Automatic: the newest recording that ended without a stop record."
+                },
+            );
+        }
     }
 
     fn headline(&self, ui: &mut Ui, ctx: &ViewCtx<'_>, r: &PreviousRunReport) {
         let t = ctx.tokens();
         section_heading(ui, "Headline facts");
         card(ui, &t, |ui| {
-            egui::Grid::new("previous-run-facts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                let mut row = |k: &str, v: String| {
-                    ui.label(RichText::new(k).color(t.text_dim));
-                    ui.label(v);
-                    ui.end_row();
-                };
-                row("Boot started", format!("{} UTC", format_utc_datetime(r.boot_range.start_ms)));
-                row(
-                    "Last saved sample",
-                    r.last_sample.map_or_else(
-                        || "none: the recording holds no metric sample".to_string(),
-                        |s| {
-                            format!(
-                                "{} UTC, {} into the boot",
-                                format_utc_datetime(s.wall_ms),
-                                format_hms_short(((s.wall_ms - r.boot_range.start_ms) / 1000).max(0) as u64)
-                            )
-                        },
-                    ),
-                );
-                row(
-                    "Last record written",
-                    r.last_record
-                        .map_or_else(|| "unknown".to_string(), |s| format!("{} UTC", format_utc_datetime(s.wall_ms))),
-                );
-                row(
-                    "Boot",
-                    r.boot_id.as_ref().map_or_else(
-                        || "unknown".to_string(),
-                        |b| b.as_str().chars().rev().take(8).collect::<String>().chars().rev().collect(),
-                    ),
-                );
-                row("The recording ended", recording_end_text(r.recording_end).to_string());
-                row(
-                    "Next start seen",
-                    r.next_boot.as_ref().map_or_else(
-                        || "not seen: no later start of the computer is known".to_string(),
-                        |n| next_boot_text(n, r.last_sample.map(|s| s.wall_ms)),
-                    ),
-                );
-            });
+            let stacked = WidthClass::of_ui(ui).is_compact();
+            let mut row = |k: &str, v: String| {
+                let key = RichText::new(k).color(t.text_dim);
+                if stacked {
+                    ui.label(key);
+                    prose(ui, v);
+                    ui.add_space(4.0);
+                } else {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(140.0, 0.0),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(140.0);
+                                ui.label(key);
+                            },
+                        );
+                        prose(ui, v);
+                    });
+                }
+            };
+            row("Boot started", format!("{} UTC", format_utc_datetime(r.boot_range.start_ms)));
+            row(
+                "Last saved sample",
+                r.last_sample.map_or_else(
+                    || "none: the recording holds no metric sample".to_string(),
+                    |s| {
+                        format!(
+                            "{} UTC, {} into the boot",
+                            format_utc_datetime(s.wall_ms),
+                            format_hms_short(((s.wall_ms - r.boot_range.start_ms) / 1000).max(0) as u64)
+                        )
+                    },
+                ),
+            );
+            row(
+                "Last record written",
+                r.last_record
+                    .map_or_else(|| "unknown".to_string(), |s| format!("{} UTC", format_utc_datetime(s.wall_ms))),
+            );
+            row(
+                "Boot",
+                r.boot_id.as_ref().map_or_else(
+                    || "unknown".to_string(),
+                    |b| b.as_str().chars().rev().take(8).collect::<String>().chars().rev().collect(),
+                ),
+            );
+            row("The recording ended", recording_end_text(r.recording_end).to_string());
+            row(
+                "Next start seen",
+                r.next_boot.as_ref().map_or_else(
+                    || "not seen: no later start of the computer is known".to_string(),
+                    |n| next_boot_text(n, r.last_sample.map(|s| s.wall_ms)),
+                ),
+            );
         });
     }
 
@@ -467,7 +503,7 @@ impl PreviousRunView {
                 confidence_chip(ui, r.ending.confidence);
             });
             ui.add_space(theme::SPACE / 2.0);
-            ui.label(sanitize_inline(&r.ending.summary, 500));
+            prose(ui, sanitize_inline(&r.ending.summary, 500));
             if let EndingClass::EvidenceOfCrash { kinds } = &r.ending.class {
                 for k in kinds {
                     caption(ui, format!("Seen: {}", CrashEvidenceKind::describe(*k)));
@@ -477,30 +513,28 @@ impl PreviousRunView {
                 ui.add_space(theme::SPACE / 2.0);
                 caption(ui, "Why this is the reading:");
                 for reason in &r.ending.reasons {
-                    ui.label(format!("• {}", sanitize_inline(reason, 300)));
+                    prose(ui, format!("• {}", sanitize_inline(reason, 300)));
                 }
             }
             if !r.ending.evidence.is_empty() {
                 ui.add_space(theme::SPACE / 2.0);
                 caption(ui, "Evidence:");
                 for e in &r.ending.evidence {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(sanitize_inline(&e.description, 300));
-                        if let Some(o) = &e.origin {
-                            ctx.evidence_link(ui, "Open in Events", &EvidenceTarget::Event(o.clone()));
-                        }
-                    });
+                    prose(ui, sanitize_inline(&e.description, 300));
+                    if let Some(o) = &e.origin {
+                        ctx.evidence_link(ui, "Open in Events", &EvidenceTarget::Event(o.clone()));
+                    }
                 }
             }
             if !r.ending.missing.is_empty() {
                 ui.add_space(theme::SPACE / 2.0);
                 caption(ui, "Not known:");
                 for m in &r.ending.missing {
-                    ui.label(format!("• {}", sanitize_inline(m, 300)));
+                    prose(ui, format!("• {}", sanitize_inline(m, 300)));
                 }
             }
             ui.add_space(theme::SPACE / 2.0);
-            ui.label(RichText::new(CAVEAT).color(t.text_dim));
+            prose(ui, RichText::new(CAVEAT).color(t.text_dim));
         });
     }
 
@@ -520,7 +554,7 @@ impl PreviousRunView {
         };
         self.lanes.show(ui, &r.timeline, &opts);
         picked_card(ui, ctx, &mut self.lanes);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Open the whole recording in the Timeline").clicked() {
                 ctx.state.selected_session = Some(r.session.clone());
                 ctx.state.time_selection = Some(r.final_window);
@@ -584,8 +618,9 @@ impl PreviousRunView {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(format!("{:+} s", a.offset_ms / 1000)).monospace().color(t.text_dim));
                         severity_dot(ui, a.event.severity);
-                        ui.label(sanitize_inline(&a.event.message, 240));
+                        // before the message, so that a long one cannot squeeze the link
                         ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(a.event.origin.clone()));
+                        ui.label(sanitize_inline(&a.event.message, 240));
                     });
                 }
                 if events.len() > MAX_LOG_LINES {
@@ -620,52 +655,67 @@ impl PreviousRunView {
         section_heading(ui, "Missing samples");
         card(ui, &t, |ui| {
             if let Some(ms) = m.expected_interval_ms {
-                ui.label(format!("The recorder samples every {}.", format_hms_ms(ms)));
+                prose(ui, format!("The recorder samples every {}.", format_hms_ms(ms)));
             }
             match m.silent_tail_ms {
                 Some(d) if d > 0 => {
-                    ui.label(format!(
-                        "Other records continued for {} after the last sample; no sample was saved in that time.",
-                        format_hms_short((d / 1000).max(1) as u64)
-                    ));
+                    prose(
+                        ui,
+                        format!(
+                            "Other records continued for {} after the last sample; no sample was saved in that time.",
+                            format_hms_short((d / 1000).max(1) as u64)
+                        ),
+                    );
                 }
                 _ => {
-                    ui.label("The last record is the last sample.");
+                    prose(ui, "The last record is the last sample.");
                 }
             }
             if m.gaps.is_empty() {
-                ui.label("The recorder wrote no gap in the final window.");
+                prose(ui, "The recorder wrote no gap in the final window.");
             }
             for g in &m.gaps {
-                ui.label(format!(
-                    "Gap {} to {} UTC ({}): {}",
-                    format_utc_clock(g.from_ms),
-                    format_utc_clock(g.to_ms),
-                    format_hms_short((g.duration_ms / 1000).max(0) as u64),
-                    sanitize_inline(&g.reason, 160)
-                ));
+                prose(
+                    ui,
+                    format!(
+                        "Gap {} to {} UTC ({}): {}",
+                        format_utc_clock(g.from_ms),
+                        format_utc_clock(g.to_ms),
+                        format_hms_short((g.duration_ms / 1000).max(0) as u64),
+                        sanitize_inline(&g.reason, 160)
+                    ),
+                );
             }
             for u in &m.unavailable_metrics {
                 let reasons: Vec<String> =
                     u.reasons.iter().map(|(why, n)| format!("{} in {n} samples", why.label())).collect();
-                ui.label(format!(
-                    "{}: {}{}",
-                    sanitize_inline(u.metric.as_str(), 60),
-                    reasons.join(", "),
-                    if u.never_had_a_value { " (never had a value)" } else { "" }
-                ));
+                prose(
+                    ui,
+                    format!(
+                        "{}: {}{}",
+                        sanitize_inline(u.metric.as_str(), 60),
+                        reasons.join(", "),
+                        if u.never_had_a_value { " (never had a value)" } else { "" }
+                    ),
+                );
             }
             if m.torn_tail_bytes > 0 {
-                ui.label(format!(
-                    "The last write of the recording is incomplete ({} bytes at the end of the newest segment are not a valid record). A killed recorder, a full disk or a machine that stopped each leave this; it does not say which.",
-                    m.torn_tail_bytes
-                ));
+                prose(
+                    ui,
+                    format!(
+                        "The last write of the recording is incomplete ({} bytes at the end of the newest segment are not a valid record). A killed recorder, a full disk or a machine that stopped each leave this; it does not say which.",
+                        m.torn_tail_bytes
+                    ),
+                );
             }
             if m.unsynced_tail_bytes > 0 {
-                ui.label(format!(
-                    "{} bytes were written after the last checkpoint; they may not have reached the disk.",
-                    m.unsynced_tail_bytes
-                ));
+                prose(
+                    ui,
+                    format!(
+                        "{} bytes were written after the last checkpoint; they may not have reached the disk.",
+                        m.unsynced_tail_bytes
+                    ),
+                );
             }
             if m.skipped_frames > 0 {
                 caption(ui, format!("{} damaged records were skipped while reading.", m.skipped_frames));
@@ -677,9 +727,18 @@ impl PreviousRunView {
     }
 
     fn report_ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &PreviousRunReport) {
-        self.headline(ui, ctx, r);
-        ui.add_space(theme::SPACE);
-        self.ending(ui, ctx, r);
+        if ui.available_width() >= TWO_COLUMNS_FROM {
+            ui.columns(2, |c| {
+                // a column is a justified layout, which would stretch words apart
+                let plain = egui::Layout::top_down(egui::Align::Min);
+                c[0].with_layout(plain, |ui| self.ending(ui, ctx, r));
+                c[1].with_layout(plain, |ui| self.headline(ui, ctx, r));
+            });
+        } else {
+            self.ending(ui, ctx, r);
+            ui.add_space(theme::SPACE);
+            self.headline(ui, ctx, r);
+        }
         ui.add_space(theme::SPACE);
         self.final_minutes_lanes(ui, ctx, r);
         ui.add_space(theme::SPACE);
@@ -692,7 +751,11 @@ impl PreviousRunView {
 }
 
 fn format_hms_ms(ms: u64) -> String {
-    if ms < 1000 { format!("{ms} ms") } else { format_hms_short(ms / 1000) }
+    match ms {
+        0..1000 => format!("{ms} ms"),
+        1000..60_000 => format!("{} s", ms / 1000),
+        _ => format_hms_short(ms / 1000),
+    }
 }
 
 impl View for PreviousRunView {
@@ -717,12 +780,14 @@ impl View for PreviousRunView {
         let outcome = self.report.value().cloned();
         let error = self.report.error().cloned();
         egui::ScrollArea::vertical()
+            .id_salt("previous-run-page")
             .auto_shrink([false, false])
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL | egui::scroll_area::ScrollSource::SCROLL_BAR)
             .show(ui, |ui| {
                 ui.add_space(theme::SPACE);
-                page_title(ui, "Previous run");
-                caption(ui, "What the last recording that did not end cleanly shows about how it ended.");
+                let t = ctx.tokens();
+                let about = "What the last recording that did not end cleanly shows about how it ended.";
+                page_header(ui, &t, "Previous run", about, |_| {});
                 ui.add_space(theme::SPACE);
                 let current = match &outcome {
                     Some(RunOutcome::Report(r)) => Some(r.session.clone()),
@@ -738,20 +803,29 @@ impl View for PreviousRunView {
                             ui.label(RichText::new("No earlier recording to show").strong());
                             ui.label(sanitize_inline(&why, 300));
                             caption(ui, "Choose another recording above, or open the Timeline for the current one.");
+                            if ui.button("Open the Timeline").clicked() {
+                                ctx.navigate(ViewId::Timeline);
+                            }
                         });
                     }
                     (None, Some(m)) => {
                         state_label(ui, &describe_missing(&m, &StateHints::thing("the previous run")));
                         caption(ui, "The recording could not be analysed.");
-                        if ui.button("Try again").clicked() {
-                            self.asked = None;
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Try again").clicked() {
+                                self.asked = None;
+                            }
+                            // the notice may name a recording that is gone: the other one is a click away
+                            if self.chosen.is_none()
+                                && ctx.state.previous_run.notice.is_some()
+                                && ui.button("Show the newest one without a stop record").clicked()
+                            {
+                                ctx.state.previous_run.notice = None;
+                            }
+                        });
                     }
                     (None, None) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            caption(ui, "Reading the recording…");
-                        });
+                        crate::widgets::loading(ui, "Reading the recording…");
                     }
                 }
                 ui.add_space(theme::SPACE);
@@ -873,5 +947,46 @@ mod tests {
         ];
         let words: std::collections::BTreeSet<_> = all.iter().map(|r| logs_unavailable_text(*r)).collect();
         assert_eq!(words.len(), all.len());
+    }
+
+    #[test]
+    fn the_demo_finds_the_noticed_recording_when_the_clock_moved_between_the_two_readings() {
+        let now = 1_797_735_600_000;
+        let data = DemoPreviousRun::new(now);
+        // the notice was made a second later than the provider
+        let id = SessionId::new(now + 1000 - 3 * 3_600_000, 0xD3_70);
+        let req = PreviousRunRequest { session: Some(id), final_minutes: 10, ..PreviousRunRequest::default() };
+        let out = data.report(&req, &CancelToken::new());
+        assert!(matches!(out, Ok(RunOutcome::Report(_))), "{out:?}");
+    }
+
+    #[test]
+    fn an_old_report_is_not_left_standing_when_the_next_reading_fails() {
+        use crate::views::services::ui::testkit::{NOW_MS, harness, texts, wait};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct OnlyOnce(DemoPreviousRun, AtomicUsize);
+        impl PreviousRunData for OnlyOnce {
+            fn sessions(&self, c: &CancelToken) -> Result<Vec<SessionSummary>, Missing> {
+                self.0.sessions(c)
+            }
+            fn report(&self, r: &PreviousRunRequest, c: &CancelToken) -> Result<RunOutcome, Missing> {
+                if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return self.0.report(r, c);
+                }
+                Err(Missing::error("gone"))
+            }
+        }
+        let data = Arc::new(OnlyOnce(DemoPreviousRun::new(NOW_MS), AtomicUsize::new(0)));
+        let view = PreviousRunView { data: Some(data), ..PreviousRunView::default() };
+        let mut h = harness(view, (1280.0, 2400.0));
+        wait(&mut h, "the first report", |v, _| v.report.value().is_some());
+        assert!(texts(&h).iter().any(|t| t == "Headline facts"));
+        // the same recording, a longer window, and this time it cannot be read
+        h.state_mut().0.final_minutes = 30;
+        wait(&mut h, "the failure", |v, _| v.report.error().is_some());
+        let shown = texts(&h);
+        assert!(shown.iter().any(|t| t == "Try again"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "Headline facts"), "{shown:?}");
     }
 }

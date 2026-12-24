@@ -571,6 +571,39 @@ pub const FAULT_INJECTION_PARAM: &str = "inject_fault";
 /// Note every result produced with injection active must carry.
 pub const FAULT_INJECTION_NOTE: &str = "FAULT INJECTION ACTIVE";
 
+/// Start of the note of a benchmark or stress run whose view the user moved while frames were being timed.
+/// Such a run drew a different picture, so its frame rates and frame times are not comparable with other runs.
+pub const VIEW_MOVED_NOTE: &str = "VIEW MOVED DURING THE RUN";
+
+/// `true` when a result's notes say the view was moved during the run (see [`VIEW_MOVED_NOTE`]).
+#[must_use]
+pub fn view_was_moved(notes: &[String]) -> bool {
+    notes.iter().any(|n| n.starts_with(VIEW_MOVED_NOTE))
+}
+
+/// Start of the note that records which revision of the Hypsi Bench scene a result was drawn with; the number
+/// follows (see `hypsicare_gpu::moose::scene::SCENE_REVISION`). Results made before it was recorded have no
+/// such note. Older versions of the program read it as one more note.
+pub const SCENE_REVISION_NOTE: &str = "Hypsi scene revision: ";
+
+/// The scene revision a result's notes record; `None` when they record none.
+#[must_use]
+pub fn scene_revision(notes: &[String]) -> Option<u32> {
+    notes.iter().find_map(|n| n.strip_prefix(SCENE_REVISION_NOTE)?.parse().ok())
+}
+
+/// Part of every note that says a run's GPU temperature limit was not, or not always, enforced because the
+/// sensor gave no readings.
+pub const GPU_LIMIT_NOT_ENFORCED: &str = "GPU temperature limit was NOT enforced";
+
+/// `true` for a note that says some temperature limit was not enforced, in any of the engines' wordings
+/// ([`GPU_LIMIT_NOT_ENFORCED`], "is NOT being enforced", "is not enforced").
+#[must_use]
+pub fn says_limit_not_enforced(note: &str) -> bool {
+    let n = note.to_ascii_lowercase();
+    n.contains("limit") && ["not enforced", "not being enforced"].iter().any(|w| n.contains(w))
+}
+
 /// What kind of fault to simulate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FaultKind {
@@ -694,6 +727,23 @@ impl FaultInjector {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_scene_revision_and_the_unguarded_limit_are_read_from_notes() {
+        let notes = |n: &str| vec!["Adapter: x".to_string(), n.to_string()];
+        assert_eq!(super::scene_revision(&notes("Hypsi scene revision: 3")), Some(3));
+        for n in ["Scene: 1920x1080", "Hypsi scene revision: next"] {
+            assert_eq!(super::scene_revision(&notes(n)), None, "{n}");
+        }
+        for n in [
+            "The 90 \u{b0}C GPU temperature limit was NOT enforced: no sensor.",
+            "temperature probe returned no usable value: the temperature limit is NOT being enforced",
+            "could not start the temperature monitor (x); the limit is not enforced",
+        ] {
+            assert!(super::says_limit_not_enforced(n), "{n}");
+        }
+        assert!(!super::says_limit_not_enforced("The stress run ended at its time limit of 60 s."));
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -10,7 +10,7 @@
 #[path = "results/demo.rs"]
 mod demo;
 #[path = "results/model.rs"]
-mod model;
+pub(crate) mod model;
 #[path = "results/provider.rs"]
 mod provider;
 
@@ -21,16 +21,17 @@ use crate::theme::{self, Tokens};
 use crate::units::{UnitPrefs, format_seconds, format_utc_datetime, format_value};
 use crate::widgets::graph::{GraphSeries, TimeGraph, XLabels, YAxis};
 use crate::widgets::{
-    Column, ConfirmRequest, PasswordPrompt, StateHints, TableState, VirtualTable, caption, describe_missing,
-    page_title, sanitize_inline, section_heading, state_label, verdict_chip,
+    Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
+    card_grid, columns_for, describe_missing, master_detail, open_details, page_header, page_scroll, prose,
+    sanitize_inline, section_heading, state_label, verdict_chip, verdict_text,
 };
 use demo::DemoProvider;
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use hypsicare_analyze::compare::{OverclockVerdict, ScoreDelta};
 use hypsicare_core::{Reading, TestKind, TestRunId, Unit};
 use model::{
-    Filters, Picks, ResultRow, ResultsData, Role, RunKey, VerdictFilter, by_date, by_duration, by_score, by_verdict,
-    kind_label,
+    Filters, Picks, ResultRow, ResultsData, Role, RunKey, VIEW_MOVED_REASON, VerdictFilter, by_date, by_duration,
+    by_score, by_verdict, kind_label,
 };
 use provider::{Comparison, GraphPair, PairSeries, RealProvider, ResultsProvider};
 use std::sync::Arc;
@@ -39,6 +40,9 @@ use std::sync::Arc;
 const CONFIRM_ID: &str = "results-mark-baseline";
 /// Seconds after a test finishes before the table reads the saved results again.
 const RELOAD_AFTER_FINISH: f64 = 1.5;
+/// Narrowest and widest the comparison gets beside the table.
+const PANEL_MIN: f32 = 520.0;
+const PANEL_MAX: f32 = 1100.0;
 /// The graph sync group of the comparison.
 const SYNC: &str = "results-compare";
 /// Rows of the other inventory differences shown before the user asks for all.
@@ -47,7 +51,7 @@ const OTHER_CHANGES_SHOWN: usize = 12;
 const LABEL_MAX: usize = 40;
 
 /// Kinds offered in the kind filter, in menu order.
-const KIND_CHOICES: [TestKind; 10] = [
+const KIND_CHOICES: [TestKind; 13] = [
     TestKind::CpuBench,
     TestKind::CpuStress,
     TestKind::Ram,
@@ -58,6 +62,9 @@ const KIND_CHOICES: [TestKind; 10] = [
     TestKind::StorageRead,
     TestKind::StorageIo,
     TestKind::StorageWrite,
+    TestKind::NetGuided,
+    TestKind::NetThroughput,
+    TestKind::OsResponsiveness,
 ];
 
 /// The Results view.
@@ -78,6 +85,8 @@ pub struct ResultsView {
     mark_sent: Option<String>,
     /// The result the open confirmation is about (the run and its start time).
     mark_target: Option<(RunKey, Option<i64>)>,
+    /// The run whose mark is being written.
+    marked_key: Option<RunKey>,
     marking: Async<()>,
     /// When the table is read again after a test finished (the save of its result is under way).
     reload_at: Option<f64>,
@@ -87,6 +96,14 @@ pub struct ResultsView {
     show_all_changes: bool,
     /// A run an evidence link asked for ([`EvidenceTarget::TestRun`]): picked once the list is loaded.
     want_run: Option<TestRunId>,
+    /// What to say about the run the user came from or clicked; it stays across reloads.
+    run_note: Option<String>,
+    /// The unrecorded run that [`Self::run_note`] is about, so that the note goes once a recording holds it.
+    note_about: Option<TestRunId>,
+    /// The user came from "Compare to…": the single pick waits for an earlier run.
+    awaiting_earlier: bool,
+    /// Focus the filter field when it is next drawn (Ctrl+F pressed over a comparison that hides it).
+    focus_pending: bool,
     /// Runs finished in this window that no recording holds, and how many finished runs they came from.
     unrecorded: Vec<ResultRow>,
     finished_seen: usize,
@@ -108,6 +125,7 @@ impl Default for ResultsView {
             mark_label: "stock".to_string(),
             mark_sent: None,
             mark_target: None,
+            marked_key: None,
             marking: Async::default(),
             reload_at: None,
             notes: Vec::new(),
@@ -115,6 +133,10 @@ impl Default for ResultsView {
             loaded: false,
             show_all_changes: false,
             want_run: None,
+            run_note: None,
+            note_about: None,
+            awaiting_earlier: false,
+            focus_pending: false,
             unrecorded: Vec::new(),
             finished_seen: 0,
             copy: super::scope::CopyMarkdown::default(),
@@ -135,37 +157,57 @@ fn tokens_of(ui: &Ui) -> Tokens {
     theme::current(ui.ctx()).tokens
 }
 
+/// A table cell's text: cut with an ellipsis rather than widening the table.
+fn cell(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).truncate())
+}
+
+/// Everything a row says, for the tooltip: columns may be hidden or cut short.
+fn row_text(r: &ResultRow) -> String {
+    let verdict = if r.provisional { "still running, not final".to_string() } else { verdict_text(&r.verdict) };
+    let mut s = format!(
+        "{} \u{b7} {} \u{b7} {}\nVerdict: {verdict}\nScore: {}\nDuration: {}\nSession: {}",
+        r.date,
+        r.test,
+        r.preset,
+        r.score.as_deref().unwrap_or("\u{2014}"),
+        r.duration_text(),
+        r.session
+    );
+    if let Some(tag) = &r.tag {
+        s.push('\n');
+        s.push_str(tag);
+    }
+    s
+}
+
 fn new_table() -> VirtualTable<ResultRow> {
     let columns = vec![
         Column {
-            title: "Pick",
-            width: 62.0,
-            cmp: None,
-            cell: |ui: &mut Ui, r: &ResultRow| {
-                if r.role != Role::None {
-                    ui.label(RichText::new(r.role.word()).strong().color(tokens_of(ui).accent));
-                }
-            },
-            right: false,
-        },
-        Column {
             title: "Date",
-            width: 128.0,
+            // wide enough that the date stays whole when the columns are squeezed beside the comparison
+            width: 164.0,
             cmp: Some(by_date),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                ui.label(&r.date);
+                cell(ui, &r.date).on_hover_text(row_text(r));
             },
             right: false,
         },
         Column {
             title: "Test",
-            width: 112.0,
+            width: 150.0,
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.test.cmp(&b.test)),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                let l = ui.label(RichText::new(&r.test).strong());
-                if let Some(k) = r.kind {
-                    l.on_hover_text(format!("{} ({})", kind_label(k), k.name()));
+                if r.role != Role::None {
+                    ui.label(RichText::new(r.role.word()).strong().color(tokens_of(ui).accent));
                 }
+                let l = cell(ui, RichText::new(&r.test).strong());
+                // the whole row too: the name is often cut beside the comparison
+                let row = row_text(r);
+                l.on_hover_text(match r.kind {
+                    Some(k) => format!("{} ({})\n{row}", kind_label(k), k.name()),
+                    None => row,
+                });
             },
             right: false,
         },
@@ -174,7 +216,7 @@ fn new_table() -> VirtualTable<ResultRow> {
             width: 106.0,
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.preset.cmp(&b.preset)),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                ui.label(RichText::new(&r.preset).color(tokens_of(ui).text_dim));
+                cell(ui, RichText::new(&r.preset).color(tokens_of(ui).text_dim));
             },
             right: false,
         },
@@ -184,10 +226,11 @@ fn new_table() -> VirtualTable<ResultRow> {
             cmp: Some(by_verdict),
             cell: |ui: &mut Ui, r: &ResultRow| {
                 if r.provisional {
-                    ui.label(RichText::new("still running, not final").color(tokens_of(ui).text_dim))
+                    cell(ui, RichText::new("still running, not final").color(tokens_of(ui).text_dim))
                         .on_hover_text("The recording is still open and no result has been written for this run yet.");
                 } else {
-                    verdict_chip(ui, &r.verdict);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    verdict_chip(ui, &r.verdict).on_hover_text(verdict_text(&r.verdict));
                 }
             },
             right: false,
@@ -198,10 +241,10 @@ fn new_table() -> VirtualTable<ResultRow> {
             cmp: Some(by_score),
             cell: |ui: &mut Ui, r: &ResultRow| match &r.score {
                 Some(s) => {
-                    ui.label(s).on_hover_text(&r.score_hover);
+                    cell(ui, s).on_hover_text(&r.score_hover);
                 }
                 None => {
-                    ui.label(RichText::new("\u{2014}").color(tokens_of(ui).text_dim))
+                    cell(ui, RichText::new("\u{2014}").color(tokens_of(ui).text_dim))
                         .on_hover_text("This test does not produce a score.");
                 }
             },
@@ -212,7 +255,7 @@ fn new_table() -> VirtualTable<ResultRow> {
             width: 84.0,
             cmp: Some(by_duration),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                ui.label(r.duration_text());
+                cell(ui, r.duration_text());
             },
             right: true,
         },
@@ -222,15 +265,21 @@ fn new_table() -> VirtualTable<ResultRow> {
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.session.cmp(&b.session)),
             cell: |ui: &mut Ui, r: &ResultRow| {
                 let t = tokens_of(ui);
-                ui.label(RichText::new(&r.session).monospace().small().color(t.text_dim));
                 if let Some(tag) = &r.tag {
                     ui.label(RichText::new(tag).small().strong().color(t.accent_2));
                 }
+                cell(ui, RichText::new(&r.session).monospace().small().color(t.text_dim)).on_hover_text(&r.session);
             },
             right: false,
         },
     ];
-    VirtualTable::new(columns, ResultRow::search_text).with_row_height(24.0)
+    VirtualTable::new(columns, ResultRow::search_text)
+        .with_row_name(|r: &ResultRow| format!("{} {}", r.test, r.date))
+        .with_row_height(24.0)
+        // three rows: the page is short of room long before the default 200 points fit under the pick lines
+        .with_min_body_height(84.0)
+        .with_priorities(&[u8::MAX, u8::MAX, 3, u8::MAX, 4, 2, 1])
+        .with_max_widths(&[164.0, 240.0, 180.0, 480.0, 320.0, 120.0, 260.0])
 }
 
 fn card<R>(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -315,6 +364,19 @@ fn shown(v: &Option<String>) -> String {
     v.as_deref().map_or_else(|| "(not set)".to_string(), |s| sanitize_inline(s.trim_matches('"'), 80))
 }
 
+fn all_rows<'a>(rows: &'a [ResultRow], unrecorded: &'a [ResultRow]) -> impl Iterator<Item = &'a ResultRow> {
+    rows.iter().chain(unrecorded.iter().filter(|u| !rows.iter().any(|r| r.key.run == u.key.run)))
+}
+
+fn find<'a>(rows: &'a [ResultRow], unrecorded: &'a [ResultRow], key: &RunKey) -> Option<&'a ResultRow> {
+    all_rows(rows, unrecorded).find(|r| r.key == *key)
+}
+
+/// Whether the window is too short to spend rows on explanations above the table.
+fn is_short(ui: &Ui) -> bool {
+    ui.ctx().content_rect().height() < 500.0
+}
+
 impl ResultsView {
     fn start_load(&mut self, ctx: &mut ViewCtx<'_>) {
         if let Some(p) = self.provider.clone() {
@@ -338,42 +400,69 @@ impl ResultsView {
 
     /// Adopts a finished load.
     fn adopt(&mut self) {
-        let Some(d) = self.data.take_value() else { return };
+        if let Some(d) = self.data.take_value() {
+            self.adopt_data(d);
+        }
+    }
+
+    fn adopt_data(&mut self, d: model::ResultsData) {
         self.rows = d.rows;
         self.notes = d.notes;
         self.sessions = d.sessions;
         self.loaded = true;
-        self.picks.retain_in(&self.rows);
-        if let Some(run) = self.want_run.take() {
-            match self.rows.iter().find(|r| r.key.run == run).map(|r| r.key.clone()) {
-                Some(key) => {
-                    self.filters = Filters::default();
+        let (rows, unrecorded) = (&self.rows, &self.unrecorded);
+        self.picks.retain(|k| find(rows, unrecorded, k).is_some());
+        if let Some(run) = &self.note_about
+            && self.rows.iter().any(|r| r.key.run == *run)
+        {
+            self.note_about = None;
+            self.run_note = None;
+        }
+        if let Some(run) = self.want_run.clone() {
+            match self.rows.iter().find(|r| r.key.run == run).map(|r| (r.key.clone(), r.kind)) {
+                Some((key, kind)) => {
+                    self.want_run = None;
+                    self.run_note = None;
+                    self.filters = Filters { kind, ..Filters::default() };
                     self.tstate.filter.clear();
-                    self.picks.clear();
-                    self.picks.toggle(key);
+                    self.picks.pick_candidate(key);
+                    self.awaiting_earlier = true;
                 }
-                None => self.notes.push(format!(
-                    "The run {} is not in any recording yet (it was not recorded, or the recorder has not stored it).",
-                    sanitize_inline(&run.0, 60)
-                )),
+                // a save is still on its way: look again after the reload that follows it
+                None if self.reload_at.is_some() => {
+                    self.run_note = Some("Waiting for the run you came from to be saved\u{2026}".to_string());
+                }
+                None => {
+                    self.want_run = None;
+                    self.run_note = Some(format!(
+                        "The run {} is not in any recording (it was not recorded, or the recorder has not stored it), so it cannot be compared.",
+                        sanitize_inline(&run.0, 60)
+                    ));
+                }
             }
         }
         self.refilter();
     }
 
-    /// Rebuilds the table rows from the loaded rows, the filters and the picks.
+    /// Every row there is: the stored ones and, after them, the runs of this window that no recording holds.
+    fn all_rows(&self) -> impl Iterator<Item = &ResultRow> {
+        all_rows(&self.rows, &self.unrecorded)
+    }
+
+    /// Rebuilds the table rows from the loaded rows, the filters and the picks, newest first.
     fn refilter(&mut self) {
-        let rows: Vec<ResultRow> = self
-            .rows
-            .iter()
-            .chain(self.unrecorded.iter().filter(|u| !self.rows.iter().any(|r| r.key.run == u.key.run)))
+        let (stored, unrecorded) = (&self.rows, &self.unrecorded);
+        self.picks.arrange(|k| find(stored, unrecorded, k).map(|r| (r.started_ms, r.tag.is_some())));
+        let mut rows: Vec<ResultRow> = all_rows(&self.rows, &self.unrecorded)
             .filter(|r| self.filters.accepts(r))
             .map(|r| ResultRow { role: self.picks.role(&r.key), ..r.clone() })
             .collect();
+        // stable: stored runs that started together keep their order
+        rows.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
         self.tstate.selected = rows
             .iter()
             .position(|r| r.role == Role::Candidate)
-            .or_else(|| rows.iter().position(|r| r.role == Role::Baseline));
+            .or_else(|| rows.iter().position(|r| r.role != Role::None));
         self.table.set_rows(rows);
     }
 
@@ -391,7 +480,7 @@ impl ResultsView {
     }
 
     fn row_of(&self, key: &RunKey) -> Option<&ResultRow> {
-        self.rows.iter().find(|r| r.key == *key)
+        find(&self.rows, &self.unrecorded, key)
     }
 
     fn pick_text(&self, key: Option<&RunKey>) -> String {
@@ -403,42 +492,55 @@ impl ResultsView {
 
     // ---- top bars -----------------------------------------------------------------------------------------
 
-    fn filter_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let focus_search = ctx.state.focus_search;
+    fn filter_bar(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
+        let focus_search = std::mem::take(&mut self.focus_pending) || ctx.state.focus_search;
         let mut changed = false;
-        let mut reload = false;
         ui.horizontal_wrapped(|ui| {
+            // a label and its control stay together on one row
+            let keep = |ui: &mut Ui, width: f32| {
+                if ui.available_size_before_wrap().x < width {
+                    ui.end_row();
+                    // as tall as the control, so that the label is centred on it
+                    ui.set_row_height(ui.spacing().interact_size.y);
+                }
+            };
+            keep(ui, 200.0);
             let l = ui.label("Filter");
             let before = self.tstate.filter.clone();
             let field = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.tstate.filter)
                         .hint_text("date, test, verdict, session...")
-                        .desired_width(240.0),
+                        .desired_width(ui.available_size_before_wrap().x.min(240.0)),
                 )
                 .labelled_by(l.id);
             if focus_search {
                 field.request_focus();
             }
             changed |= before != self.tstate.filter;
+            keep(ui, 220.0);
             let l = ui.label("Verdict");
             egui::ComboBox::from_id_salt("results-verdict")
                 .selected_text(self.filters.verdict.label())
                 .show_ui(ui, |ui| {
                     for v in VerdictFilter::ALL {
-                        changed |= ui.selectable_value(&mut self.filters.verdict, v, v.label()).changed();
+                        changed |=
+                            crate::widgets::selectable_value(ui, &mut self.filters.verdict, v, v.label()).changed();
                     }
                 })
                 .response
                 .labelled_by(l.id);
+            keep(ui, 170.0);
             let l = ui.label("Test");
             let kind_text = self.filters.kind.map_or("All tests", kind_label);
             egui::ComboBox::from_id_salt("results-kind")
                 .selected_text(kind_text)
                 .show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(&mut self.filters.kind, None, "All tests").changed();
+                    changed |=
+                        crate::widgets::selectable_value(ui, &mut self.filters.kind, None, "All tests").changed();
                     for k in KIND_CHOICES {
-                        changed |= ui.selectable_value(&mut self.filters.kind, Some(k), kind_label(k)).changed();
+                        changed |= crate::widgets::selectable_value(ui, &mut self.filters.kind, Some(k), kind_label(k))
+                            .changed();
                     }
                 })
                 .response
@@ -448,24 +550,15 @@ impl ResultsView {
                 self.filters = Filters::default();
                 changed = true;
             }
-            if ui.button("Refresh").on_hover_text("Read the recordings again").clicked() {
-                reload = true;
-            }
-            if self.data.is_loading() {
-                ui.spinner();
-            }
         });
         if changed {
             self.refilter();
-        }
-        if reload {
-            self.start_load(ctx);
         }
     }
 
     fn count_line(&self, ui: &mut Ui) {
         let shown = self.table.visible_len();
-        let total = self.rows.len();
+        let total = self.all_rows().count();
         let mut s = format!(
             "{shown} of {total} result{} from {} recording{}",
             if total == 1 { "" } else { "s" },
@@ -476,10 +569,18 @@ impl ResultsView {
         if saved > 0 {
             s.push_str(&format!(" and {saved} saved result{} without a recording", if saved == 1 { "" } else { "s" }));
         }
+        let unrecorded = total - self.rows.len();
+        if unrecorded > 0 {
+            s.push_str(&format!(" and {unrecorded} not recorded"));
+        }
         if shown != total {
             s.push_str(" (filtered)");
         }
-        caption(ui, s);
+        // before the first read ends the counts are not the answer yet
+        if !self.loaded {
+            s = format!("{shown} of {total} results so far: still reading");
+        }
+        crate::widgets::summary_line(ui, s);
     }
 
     fn selection_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
@@ -487,22 +588,44 @@ impl ResultsView {
         let mut swap = false;
         let mut copy = false;
         {
-            if self.picks.is_empty() {
-                caption(
-                    ui,
-                    "Click a row to pick it as the baseline, then another as the candidate to compare them. A third click replaces the older pick; click a picked row to unpick it.",
-                );
+            if self.picks.is_empty() && self.loaded {
+                let how = "The older run is the baseline and the newer one the candidate, unless one is marked as a baseline; Swap exchanges them. A third click replaces your earlier pick; click a picked row to unpick it.";
+                if is_short(ui) {
+                    caption(ui, "Click two rows to compare them.").on_hover_text(how);
+                } else {
+                    caption(ui, format!("Click two rows to compare them. {how}"));
+                }
             }
             if self.picks.len() == 1 {
                 // a single pick has no pair yet: show it by role
-                if let Some(r) = self.rows.iter().find(|r| self.picks.role(&r.key) == Role::Baseline) {
+                if let Some(r) = self.picks.keys().first().and_then(|k| find(&self.rows, &self.unrecorded, k)) {
+                    let waiting = self.awaiting_earlier && self.picks.role(&r.key) == Role::Candidate;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Baseline:").strong());
+                        ui.label(RichText::new(if waiting { "Candidate:" } else { "Picked:" }).strong());
                         ui.label(format!("{} \u{b7} {} \u{b7} {}", r.test, r.preset, r.date));
-                        caption(ui, "Pick a second result to compare.");
+                        caption(
+                            ui,
+                            if waiting {
+                                "Pick the earlier run to compare with."
+                            } else {
+                                "Pick a second result to compare."
+                            },
+                        );
                         clear = ui.button("Clear").clicked();
                         copy = ui.button("Copy as Markdown").clicked();
                     });
+                    // what a narrow table may not show, in words
+                    let mut s = format!(
+                        "{} \u{b7} score {} \u{b7} {} \u{b7} session {}",
+                        if r.provisional { "still running, not final".to_string() } else { verdict_text(&r.verdict) },
+                        r.score.as_deref().unwrap_or("\u{2014}"),
+                        r.duration_text(),
+                        r.session
+                    );
+                    if let Some(tag) = &r.tag {
+                        s.push_str(&format!(" \u{b7} {tag}"));
+                    }
+                    caption(ui, s);
                 }
             }
             if self.picks.len() == 2 {
@@ -519,10 +642,13 @@ impl ResultsView {
                         .clicked();
                 });
             }
-            self.baseline_row(ui, ctx);
+            // where height is short, the row waits until there is something to mark
+            if !self.picks.is_empty() || ui.available_width() >= 600.0 {
+                self.baseline_row(ui, ctx);
+            }
         }
         if let (true, false, Some(p)) = (copy, self.copy.is_busy(), self.provider.clone()) {
-            let keys = self.picks.keys().to_vec();
+            let keys = self.picks.ordered();
             self.copy.start(ctx, move |redactor, cancel| p.markdown(&keys, redactor, cancel));
         }
         if swap {
@@ -539,25 +665,36 @@ impl ResultsView {
 
     /// "Mark as baseline": a note in the saved copy of the picked result. No recording has to be running.
     fn baseline_row(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        // nothing to mark yet: a short window shows rows instead
+        if self.picks.is_empty() && is_short(ui) {
+            return;
+        }
         let target = self.picks.keys().last().cloned();
-        let target_row = target.as_ref().and_then(|k| self.rows.iter().find(|r| &r.key == k));
+        let target_row = target.as_ref().and_then(|k| find(&self.rows, &self.unrecorded, k));
         let label = sanitize_inline(self.mark_label.trim(), LABEL_MAX);
         let mut open = false;
+        let moved = target_row.is_some_and(|r| r.view_moved);
         ui.horizontal_wrapped(|ui| {
             let l = ui.label("Baseline label");
             ui.add(egui::TextEdit::singleline(&mut self.mark_label).desired_width(120.0)).labelled_by(l.id);
-            let ready = target_row.is_some() && !label.is_empty() && !self.marking.is_loading();
+            let ready = target_row.is_some() && !moved && !label.is_empty() && !self.marking.is_loading();
             let b = ui.add_enabled(ready, egui::Button::new("Mark picked result as baseline"));
             let b = b.on_hover_text(
                 "Adds the note \"baseline: <label>\" to the saved copy of the result you picked last. No recording needs to be running.",
             );
+            let b = if moved { b.on_disabled_hover_text(VIEW_MOVED_REASON) } else { b };
             open = b.clicked();
-            if target_row.is_none() {
+            if moved {
+                caption(ui, format!("Cannot be a baseline. {VIEW_MOVED_REASON}"));
+            } else if target_row.is_none() {
                 caption(ui, "Pick a result first.");
             } else if label.eq_ignore_ascii_case("stock") {
                 caption(ui, "\"stock\" declares the settings of that result to be your restored stock settings.");
             }
-            if let Some(m) = &self.mark_sent {
+            // only a mark that was written is reported as made
+            if self.marking.is_loading() {
+                caption(ui, "Saving the mark\u{2026}");
+            } else if let Some(m) = &self.mark_sent {
                 caption(ui, format!("Marked as \"baseline: {m}\"."));
             }
         });
@@ -580,16 +717,95 @@ impl ResultsView {
         }
     }
 
+    // ---- page -----------------------------------------------------------------------------------------------
+
+    fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let t = ctx.tokens();
+        let mut reload = false;
+        let loading = self.data.is_loading();
+        page_header(ui, &t, "Results", "Stored test results. Pick two to compare them.", |ui| {
+            // before the button, so that it does not move while the recordings are read
+            if loading {
+                ui.spinner();
+            }
+            if ui.button("Refresh").on_hover_text("Read the recordings again").clicked() {
+                reload = true;
+            }
+        });
+        if reload {
+            self.start_load(ctx);
+        }
+        // a short window needs the height for the rows, so the sentence is left out there
+        let about = "Every saved test result and every result inside a recording. A verdict says what the test verified, never that the hardware is good.";
+        if !is_short(ui) {
+            prose(ui, RichText::new(about).size(theme::SIZE_CAPTION).color(t.text_faint));
+        }
+        if ctx.state.synthetic {
+            prose(ui, RichText::new("Demo data: these recordings and results are synthetic, written for this window. None of them come from this machine.").color(t.warn));
+        }
+        ui.add_space(theme::SPACE / 2.0);
+    }
+
+    /// Filters, the count and the picks: what belongs above the table.
+    fn top(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let t = ctx.tokens();
+        self.filter_bar(ui, ctx);
+        for n in self.run_note.iter().chain(&self.notes) {
+            ui.label(RichText::new(sanitize_inline(n, 300)).color(t.warn));
+        }
+        self.count_line(ui);
+        ui.add_space(theme::SPACE / 2.0);
+        self.selection_bar(ui, ctx);
+        ui.add_space(theme::SPACE / 2.0);
+    }
+
+    /// The table (with [`Self::top`] above it when `with_top`). Returns `true` when a click completed a pair.
+    fn list(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, with_top: bool) -> bool {
+        if with_top {
+            self.top(ui, ctx);
+        }
+        if self.table.visible_len() == 0 && (self.table.is_empty() || !self.loaded || self.data.error().is_some()) {
+            self.empty_state(ui, ctx);
+            return false;
+        }
+        // The table is drawn under different parents with fewer and with two picks: an id of its own keeps its
+        // scroll position and column widths across that change.
+        let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("results-table-scope"));
+        let resp = ui.scope_builder(scope, |ui| self.table.show(ui, "results-table", &mut self.tstate)).inner;
+        if self.table.visible_len() == 0 {
+            self.empty_state(ui, ctx);
+        }
+        let clicked = resp.clicked.and_then(|i| self.table.row(i).map(|r| (i, r.key.clone(), r.session.clone())));
+        if clicked.is_some() {
+            self.note_about = None;
+        }
+        if let Some((_, key, session)) = &clicked
+            && session == model::NOT_RECORDED
+        {
+            self.note_about = Some(key.run.clone());
+            self.run_note = Some(
+                "That run is in no recording, so it cannot be compared: there is nothing to read its graphs from."
+                    .to_string(),
+            );
+            self.refilter();
+        } else if let Some((i, key, _)) = clicked {
+            self.run_note = None;
+            self.picks.toggle(key);
+            self.refilter();
+            // the pick lines and the comparison take room from the table: the clicked row stays in view
+            self.table.reveal(i);
+            return self.picks.len() == 2;
+        }
+        false
+    }
+
     // ---- states ---------------------------------------------------------------------------------------------
 
     fn empty_state(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
         card(ui, &t, |ui| {
             if self.data.is_loading() && !self.loaded {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Reading the stored results...");
-                });
+                crate::widgets::loading(ui, "Reading the stored results\u{2026}");
             } else if let Some(m) = self.data.error() {
                 ui.label(RichText::new("The stored results could not be read.").strong().color(t.crit));
                 state_label(ui, &describe_missing(m, &StateHints::thing("the recordings")));
@@ -602,6 +818,14 @@ impl ResultsView {
                     RichText::new("Every test that finishes is saved here, with its verdict and score; with a recording running, the sensor readings around it are kept too. Start one in Stability.")
                         .color(t.text_dim),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open Stability").clicked() {
+                        ctx.state.navigate(ViewId::Stability);
+                    }
+                    if ui.button("Open Hypsi Bench").clicked() {
+                        ctx.state.navigate(ViewId::MooseBench);
+                    }
+                });
             } else {
                 ui.label(RichText::new("No result matches the filter.").strong());
                 if ui.button("Clear the filters").clicked() {
@@ -635,10 +859,11 @@ impl ResultsView {
             return;
         }
         let Some(c) = self.compare.value().cloned() else { return };
+        // the answer first: what was measured, then which runs and under what conditions
+        self.scores_section(ui, &t, &c);
         self.summary_cards(ui, &t, &c);
         ui.add_space(theme::SPACE);
         self.warnings(ui, &t, &c);
-        self.scores_section(ui, &t, &c);
         self.errors_section(ui, &t, &c);
         self.settings_section(ui, &t, &c);
         self.system_section(ui, &t, &c);
@@ -649,40 +874,47 @@ impl ResultsView {
     }
 
     fn summary_cards(&self, ui: &mut Ui, t: &Tokens, c: &Comparison) {
-        ui.columns(2, |cols| {
-            for (col, (title, key, sum, mark)) in cols.iter_mut().zip([
-                ("Baseline", &c.baseline, &c.report.baseline, c.report.baseline_mark.as_ref()),
-                ("Candidate", &c.candidate, &c.report.candidate, None),
-            ]) {
-                card(col, t, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(title).strong().color(t.accent));
-                        ui.label(RichText::new(sanitize_inline(&sum.label, 80)).strong());
-                    });
-                    if let Some(v) = &sum.verdict {
-                        ui.horizontal(|ui| {
-                            verdict_chip(ui, v);
-                        });
-                    }
-                    caption(
-                        ui,
-                        format!(
-                            "{} \u{b7} {}",
-                            format_utc_datetime(sum.span.start_ms),
-                            format_seconds(sum.span.end_ms.saturating_sub(sum.span.start_ms) as f64 / 1000.0)
-                        ),
-                    );
-                    caption(ui, format!("recording {}", key.session));
-                    if let Some(m) = mark {
-                        let stock = if m.stock { " (stock settings restored by the user)" } else { "" };
-                        ui.label(
-                            RichText::new(format!("Baseline tag: {}{stock}", sanitize_inline(&m.label, 60)))
-                                .strong()
-                                .color(t.accent_2),
-                        );
-                    }
+        let sides = [
+            ("Baseline", &c.baseline, &c.report.baseline, c.report.baseline_mark.as_ref()),
+            ("Candidate", &c.candidate, &c.report.candidate, None),
+        ];
+        card_grid(ui, 2, 250.0, 2, |ui, i| {
+            let (title, key, sum, mark) = sides[i];
+            card(ui, t, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(title).strong().color(t.accent));
+                    ui.label(RichText::new(sanitize_inline(&sum.label, 80)).strong());
                 });
-            }
+                if let Some(v) = &sum.verdict {
+                    ui.horizontal(|ui| {
+                        verdict_chip(ui, v);
+                    });
+                }
+                caption(
+                    ui,
+                    format!(
+                        "{} \u{b7} {}",
+                        format_utc_datetime(sum.span.start_ms),
+                        format_seconds(sum.span.end_ms.saturating_sub(sum.span.start_ms) as f64 / 1000.0)
+                    ),
+                );
+                caption(
+                    ui,
+                    match &c.versions[i] {
+                        Some(v) => format!("recorded by Hypsicare {v}"),
+                        None => "Hypsicare version not recorded".to_string(),
+                    },
+                );
+                caption(ui, format!("recording {}", key.session));
+                if let Some(m) = mark {
+                    let stock = if m.stock { " (stock settings restored by the user)" } else { "" };
+                    ui.label(
+                        RichText::new(format!("Baseline tag: {}{stock}", sanitize_inline(&m.label, 60)))
+                            .strong()
+                            .color(t.accent_2),
+                    );
+                }
+            });
         });
         if let Some(s) = &c.stock {
             caption(
@@ -697,11 +929,19 @@ impl ResultsView {
     }
 
     fn warnings(&self, ui: &mut Ui, t: &Tokens, c: &Comparison) {
+        if let [Some(a), Some(b)] = &c.versions
+            && a != b
+        {
+            let text = format!(
+                "Recorded by different Hypsicare versions ({a} and {b}). Tests can change between versions, the Hypsi Bench scene included, so compare scores with care."
+            );
+            ui.label(RichText::new(text).color(t.warn));
+        }
         for w in &c.report.not_like_for_like {
             ui.label(RichText::new(format!("Not like for like: {}", sanitize_inline(w, 240))).color(t.warn));
         }
         for m in &c.report.missing {
-            ui.label(RichText::new(format!("Could not compare: {}", sanitize_inline(m, 240))).color(t.text_dim));
+            ui.label(RichText::new(format!("Left out: {}", sanitize_inline(m, 240))).color(t.text_dim));
         }
         if !c.report.not_like_for_like.is_empty() || !c.report.missing.is_empty() {
             ui.add_space(theme::SPACE);
@@ -718,35 +958,9 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        egui::Grid::new("results-scores").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in ["Score", "Baseline", "Candidate", "Change", "Reading"] {
-                ui.label(RichText::new(h).strong().color(t.text_dim));
-            }
-            ui.end_row();
-            for s in &c.report.scores {
-                self.score_row(ui, t, s);
-            }
-        });
+        let rows: Vec<Vec<RichText>> = c.report.scores.iter().map(|s| score_row(t, s)).collect();
+        facts(ui, t, "results-scores", &["Score", "Baseline", "Candidate", "Change", "Reading"], &rows);
         ui.add_space(theme::SPACE);
-    }
-
-    fn score_row(&self, ui: &mut Ui, t: &Tokens, s: &ScoreDelta) {
-        let unit = sanitize_inline(&s.unit, 20);
-        ui.label(sanitize_inline(&s.name, 40));
-        ui.label(format!("{} {unit}", score_value(s.baseline)));
-        ui.label(format!("{} {unit}", score_value(s.candidate)));
-        ui.label(format!("{} {unit} ({})", signed(s.delta), percent(s.percent)));
-        let (word, color) = match s.improved {
-            Some(true) => ("better", t.ok),
-            Some(false) => ("worse", t.warn),
-            None => ("unchanged", t.text_dim),
-        };
-        ui.label(RichText::new(word).color(color)).on_hover_text(if s.higher_is_better {
-            "Higher is better for this score."
-        } else {
-            "Lower is better for this score."
-        });
-        ui.end_row();
     }
 
     fn errors_section(&self, ui: &mut Ui, t: &Tokens, c: &Comparison) {
@@ -754,20 +968,15 @@ impl ResultsView {
         section_heading(ui, "Errors");
         let count = |v: Option<u64>| v.map_or("not checked".to_string(), |n| n.to_string());
         let first = |v: Option<u64>| v.map_or("none recorded".to_string(), |ms| format_seconds(ms as f64 / 1000.0));
-        egui::Grid::new("results-errors").striped(true).num_columns(3).spacing([18.0, 4.0]).show(ui, |ui| {
-            ui.label("");
-            ui.label(RichText::new("Baseline").strong().color(t.text_dim));
-            ui.label(RichText::new("Candidate").strong().color(t.text_dim));
-            ui.end_row();
-            ui.label("Verified errors");
-            ui.label(count(e.baseline_errors));
-            ui.label(count(e.candidate_errors));
-            ui.end_row();
-            ui.label("Time to first error");
-            ui.label(first(e.baseline_first_error_ms));
-            ui.label(first(e.candidate_first_error_ms));
-            ui.end_row();
-        });
+        let rows = [
+            vec!["Verified errors".into(), count(e.baseline_errors).into(), count(e.candidate_errors).into()],
+            vec![
+                "Time to first error".into(),
+                first(e.baseline_first_error_ms).into(),
+                first(e.candidate_first_error_ms).into(),
+            ],
+        ];
+        facts(ui, t, "results-errors", &["", "Baseline", "Candidate"], &rows);
         ui.add_space(theme::SPACE);
     }
 
@@ -778,18 +987,19 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        egui::Grid::new("results-params").striped(true).num_columns(3).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in ["Setting", "Baseline", "Candidate"] {
-                ui.label(RichText::new(h).strong().color(t.text_dim));
-            }
-            ui.end_row();
-            for p in &c.report.params {
-                ui.label(RichText::new(sanitize_inline(&p.path, 60)).monospace());
-                ui.label(shown(&p.baseline));
-                ui.label(shown(&p.candidate));
-                ui.end_row();
-            }
-        });
+        let rows: Vec<Vec<RichText>> = c
+            .report
+            .params
+            .iter()
+            .map(|p| {
+                vec![
+                    RichText::new(sanitize_inline(&p.path, 60)).monospace(),
+                    shown(&p.baseline).into(),
+                    shown(&p.candidate).into(),
+                ]
+            })
+            .collect();
+        facts(ui, t, "results-params", &["Setting", "Baseline", "Candidate"], &rows);
         ui.add_space(theme::SPACE);
     }
 
@@ -819,19 +1029,24 @@ impl ResultsView {
         if notable.is_empty() {
             caption(ui, "No driver, kernel or firmware version differs.");
         }
-        egui::Grid::new("results-notable").striped(true).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
-            for ch in &notable {
-                ui.label(RichText::new(class_word(ch.class)).strong());
-                ui.label(RichText::new(sanitize_inline(&ch.path, 70)).monospace().small());
-                ui.label(shown(&ch.old));
-                ui.label(if matches!(ch.kind, hypsicare_analyze::inventory::ChangeKind::Changed) {
-                    shown(&ch.new)
-                } else {
-                    format!("{}: {}", kind_word(ch.kind), shown(&ch.new))
-                });
-                ui.end_row();
-            }
-        });
+        let rows: Vec<Vec<RichText>> = notable
+            .iter()
+            .map(|ch| {
+                vec![
+                    RichText::new(class_word(ch.class)).strong(),
+                    RichText::new(sanitize_inline(&ch.path, 70)).monospace().small(),
+                    shown(&ch.old).into(),
+                    if matches!(ch.kind, hypsicare_analyze::inventory::ChangeKind::Changed) {
+                        shown(&ch.new).into()
+                    } else {
+                        format!("{}: {}", kind_word(ch.kind), shown(&ch.new)).into()
+                    },
+                ]
+            })
+            .collect();
+        if !rows.is_empty() {
+            facts(ui, t, "results-notable", &["Kind", "Item", "Baseline", "Candidate"], &rows);
+        }
         if !other.is_empty() {
             let label = format!(
                 "{} other difference{} in the inventories",
@@ -898,12 +1113,13 @@ impl ResultsView {
                     caption(ui, s.label);
                 }
             });
-            ui.columns(2, |cols| {
+            let n = columns_for(ui.available_width(), 300.0, 2);
+            ui.columns(n, |cols| {
                 for (col, title, drawn, missing, len) in [
                     (0usize, "Baseline", &b_drawn, &b_missing, c.baseline_len_ms),
                     (1usize, "Candidate", &c_drawn, &c_missing, c.candidate_len_ms),
                 ] {
-                    let ui = &mut cols[col];
+                    let ui = &mut cols[col.min(n - 1)];
                     ui.label(RichText::new(title).color(t.text_dim));
                     if drawn.is_empty() {
                         for (label, m) in missing {
@@ -941,20 +1157,23 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        egui::Grid::new("results-metrics").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in ["Sensor", "Baseline mean", "Candidate mean", "Change", "Candidate max"] {
-                ui.label(RichText::new(h).strong().color(t.text_dim));
-            }
-            ui.end_row();
-            for m in c.report.metrics.iter().take(10) {
-                ui.label(RichText::new(sanitize_inline(&m.metric.0, 60)).monospace().small());
-                ui.label(format_value(m.unit, m.baseline.avg, prefs));
-                ui.label(format_value(m.unit, m.candidate.avg, prefs));
-                ui.label(percent(m.mean_percent));
-                ui.label(format_value(m.unit, m.candidate.max, prefs));
-                ui.end_row();
-            }
-        });
+        let rows: Vec<Vec<RichText>> = c
+            .report
+            .metrics
+            .iter()
+            .take(10)
+            .map(|m| {
+                vec![
+                    RichText::new(sanitize_inline(&m.metric.0, 60)).monospace().small(),
+                    format_value(m.unit, m.baseline.avg, prefs).into(),
+                    format_value(m.unit, m.candidate.avg, prefs).into(),
+                    percent(m.mean_percent).into(),
+                    format_value(m.unit, m.candidate.max, prefs).into(),
+                ]
+            })
+            .collect();
+        let headers = ["Sensor", "Baseline mean", "Candidate mean", "Change", "Candidate max"];
+        facts(ui, t, "results-metrics", &headers, &rows);
         ui.add_space(theme::SPACE);
     }
 
@@ -992,6 +1211,68 @@ impl ResultsView {
         for s in &c.report.caveats {
             ui.label(RichText::new(format!("\u{2022} {}", sanitize_inline(s, 300))).color(t.text_dim));
         }
+    }
+}
+
+fn score_row(t: &Tokens, s: &ScoreDelta) -> Vec<RichText> {
+    let unit = sanitize_inline(&s.unit, 20);
+    let (word, color) = match s.improved {
+        _ if s.not_comparable => ("not comparable", t.warn),
+        Some(true) => ("better", t.ok),
+        Some(false) => ("worse", t.warn),
+        None => ("unchanged", t.text_dim),
+    };
+    vec![
+        sanitize_inline(&s.name, 40).into(),
+        format!("{} {unit}", score_value(s.baseline)).into(),
+        format!("{} {unit}", score_value(s.candidate)).into(),
+        // no change figure between different workloads
+        if s.not_comparable {
+            "\u{2014}".into()
+        } else {
+            format!("{} {unit} ({})", signed(s.delta), percent(s.percent)).into()
+        },
+        // the direction is part of the reading: an unchanged score still says which way is good
+        RichText::new(format!("{word} ({} is better)", if s.higher_is_better { "higher" } else { "lower" }))
+            .color(color),
+    ]
+}
+
+/// A table of the comparison: a grid where the columns have room, and one block of "column: value" lines per
+/// row where they do not. The first cell of a row names it.
+fn facts(ui: &mut Ui, t: &Tokens, id: &str, headers: &[&str], rows: &[Vec<RichText>]) {
+    let n = headers.len();
+    let gap = 14.0;
+    let width = ui.available_width();
+    if width >= n as f32 * 100.0 {
+        let column = (width - gap * (n as f32 - 1.0)) / n as f32;
+        egui::Grid::new(id).striped(true).num_columns(n).spacing([gap, 4.0]).max_col_width(column).show(ui, |ui| {
+            for h in headers {
+                ui.label(RichText::new(*h).strong().color(t.text_dim));
+            }
+            ui.end_row();
+            for row in rows {
+                for value in row {
+                    ui.add(egui::Label::new(value.clone()).wrap());
+                }
+                ui.end_row();
+            }
+        });
+        return;
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let mut cells = row.iter().zip(headers);
+        if let Some((name, _)) = cells.next() {
+            ui.label(name.clone().strong());
+        }
+        ui.indent((id, index), |ui| {
+            for (value, header) in cells {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{header}:")).color(t.text_dim));
+                    ui.label(value.clone());
+                });
+            }
+        });
     }
 }
 
@@ -1042,6 +1323,7 @@ impl View for ResultsView {
             && let Some(EvidenceTarget::TestRun(run)) = ctx.state.focus.take()
         {
             self.want_run = Some(run);
+            self.run_note = None;
         }
         if self.provider.is_none() {
             self.provider = Some(if ctx.state.synthetic {
@@ -1063,10 +1345,11 @@ impl View for ResultsView {
         if self.provider.is_none() {
             self.on_show(ctx);
         }
+        // first, so that a load that arrives now knows whether another one follows
+        self.sync_unrecorded(ctx, ui.input(|i| i.time));
         if self.data.poll() {
             self.adopt();
         }
-        self.sync_unrecorded(ctx, ui.input(|i| i.time));
         if let Some(t) = self.reload_at
             && ui.input(|i| i.time) >= t
             && !self.data.is_loading()
@@ -1077,11 +1360,16 @@ impl View for ResultsView {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         if self.marking.poll() {
+            let marked = self.marked_key.take();
             match self.marking.error() {
                 Some(e) => {
+                    self.mark_sent = None;
                     ctx.toast_error(format!("The baseline mark was not saved: {}", sanitize_inline(&e.detail, 160)))
                 }
                 None => {
+                    if let Some(k) = marked {
+                        self.picks.note_marked(&k);
+                    }
                     self.reload_at = Some(0.0);
                 }
             }
@@ -1093,6 +1381,7 @@ impl View for ResultsView {
                 (label.is_empty(), self.mark_target.take(), self.provider.clone())
             {
                 let l = label.clone();
+                self.marked_key = Some(key.clone());
                 self.marking.start(&ctx.services.jobs, "results-mark-baseline", move |cancel| {
                     p.mark_baseline(&key, started, &l, cancel)
                 });
@@ -1100,62 +1389,144 @@ impl View for ResultsView {
             }
         }
 
-        let t = ctx.tokens();
-        page_title(ui, "Results");
-        caption(
-            ui,
-            "Every saved test result and every result inside a recording. A verdict says what the test verified, never that the hardware is good.",
-        );
-        if ctx.state.synthetic {
-            ui.label(RichText::new("Demo data: these recordings and results are synthetic, written for this window. None of them come from this machine.").color(t.warn));
-        }
-        ui.add_space(theme::SPACE / 2.0);
-        self.filter_bar(ui, ctx);
-        for n in &self.notes {
-            ui.label(RichText::new(sanitize_inline(n, 300)).color(t.warn));
-        }
-        self.count_line(ui);
-        ui.add_space(theme::SPACE / 2.0);
-        self.selection_bar(ui, ctx);
-        ui.add_space(theme::SPACE / 2.0);
-
-        if self.picks.len() == 2 {
-            let half = (ui.available_height() * 0.55).clamp(200.0, 1800.0);
-            egui::Panel::bottom("results-compare-panel")
-                .resizable(true)
-                .default_size(half)
-                .min_size(120.0)
-                .frame(
-                    Frame::new()
-                        .fill(t.bg_window)
-                        .stroke(Stroke::new(1.0, t.line))
-                        .inner_margin(Margin::symmetric(0, 6)),
-                )
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt("results-compare-scroll").auto_shrink([false, false]).show(
-                        ui,
-                        |ui| {
-                            self.compare_panel(ui, ctx);
-                        },
-                    );
-                });
-        }
-        egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
-            if self.table.visible_len() == 0 && (self.table.is_empty() || !self.loaded || self.data.error().is_some()) {
-                self.empty_state(ui, ctx);
+        // the comparison sits beside the table where both have room, and takes its place where they do not
+        let width = ui.available_width();
+        let panel = (width * 0.5).clamp(PANEL_MIN, PANEL_MAX);
+        let beside = MasterDetail::new("results", None).panel_width(panel).side_by_side(width);
+        let min_height = if beside { 420.0 } else { 560.0 };
+        page_scroll(ui, "results-page", min_height, |ui| {
+            self.header(ui, ctx);
+            if self.picks.len() < 2 {
+                // a click that completes the pair opens the comparison where it takes the page
+                if self.list(ui, ctx, true) {
+                    open_details(ui.ctx(), "results");
+                }
                 return;
             }
-            let resp = self.table.show(ui, "results-table", &mut self.tstate);
-            if self.table.visible_len() == 0 {
-                self.empty_state(ui, ctx);
+            if beside {
+                self.top(ui, ctx);
             }
-            if let Some(i) = resp.clicked
-                && let Some(key) = self.table.row(i).map(|r| r.key.clone())
-            {
-                self.picks.toggle(key);
-                self.refilter();
-            }
+            let name = format!("comparison with {}", self.pick_text(self.picks.candidate()));
+            let t = ctx.tokens();
+            let spec = MasterDetail::new("results", Some(&name)).panel_width(panel);
+            master_detail(ui, &t, spec, |ui, pane, ctl| match pane {
+                Pane::List => {
+                    if self.list(ui, ctx, !beside) {
+                        ctl.open();
+                    }
+                }
+                Pane::Details => {
+                    // Ctrl+F needs the list and its filter field back
+                    if ctl.is_narrow() && ctx.state.focus_search {
+                        ctl.close();
+                        self.focus_pending = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if ctl.is_narrow() && ui.button("Swap baseline and candidate").clicked() {
+                        self.picks.swap();
+                        self.refilter();
+                        self.pair_changed(ctx);
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("results-compare-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.compare_panel(ui, ctx));
+                }
+            });
         });
         self.pair_changed(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hypsicare_core::CancelToken;
+
+    fn demo() -> (DemoProvider, model::ResultsData) {
+        let p = DemoProvider::default();
+        let d = p.load(&CancelToken::new()).expect("loads");
+        (p, d)
+    }
+
+    #[test]
+    fn a_score_between_different_scenes_reads_not_comparable_with_no_change_figure() {
+        let t = crate::theme::Theme::dark().tokens;
+        let mut s = ScoreDelta {
+            name: "Average FPS".into(),
+            unit: "fps".into(),
+            baseline: 100.0,
+            candidate: 130.0,
+            delta: 30.0,
+            percent: None,
+            higher_is_better: true,
+            improved: None,
+            not_comparable: true,
+        };
+        let text = |s: &ScoreDelta| score_row(&t, s).iter().map(|c| c.text().to_string()).collect::<Vec<_>>();
+        let row = text(&s);
+        assert_eq!(row[3], "\u{2014}");
+        assert_eq!(row[4], "not comparable (higher is better)");
+        s.not_comparable = false;
+        assert_eq!(text(&s)[4], "unchanged (higher is better)");
+    }
+
+    #[test]
+    fn coming_from_compare_to_the_newer_run_is_judged_against_the_earlier_one() {
+        let (p, d) = demo();
+        let benches: Vec<RunKey> = d.rows.iter().filter(|r| r.test == "CPU benchmark").map(|r| r.key.clone()).collect();
+        let (newer, older) = (benches[0].clone(), benches[1].clone());
+        let mut v = ResultsView { want_run: Some(newer.run.clone()), ..ResultsView::default() };
+        v.adopt_data(d);
+        assert_eq!(v.picks.role(&newer), Role::Candidate);
+        assert_eq!(v.filters.kind, Some(hypsicare_core::TestKind::CpuBench), "only runs of the same kind");
+        v.picks.toggle(older.clone());
+        v.refilter();
+        let (b, c) = v.picks.pair().expect("a pair");
+        assert_eq!((&b, &c), (&older, &newer));
+        let report = p.compare(&b, &c, &CancelToken::new()).expect("compares").report;
+        let multi = report.scores.iter().find(|s| s.name == "Multi-core").expect("multi-core");
+        assert_eq!(multi.improved, Some(true), "a faster machine reads better");
+    }
+
+    #[test]
+    fn an_unrecorded_run_is_counted_listed_first_and_found() {
+        let (_, d) = demo();
+        let stored = d.rows.len();
+        let mut new = d.rows[0].clone();
+        new.key.run = hypsicare_core::TestRunId("just-finished".into());
+        new.session = model::NOT_RECORDED.to_string();
+        new.started_ms = new.started_ms.map(|t| t + 3_600_000);
+        let mut v = ResultsView { want_run: Some(new.key.run.clone()), ..ResultsView::default() };
+        v.unrecorded = vec![new.clone()];
+        // a save is still on its way: the wait is kept across this load
+        v.reload_at = Some(1.0);
+        v.adopt_data(d.clone());
+        assert!(v.want_run.is_some() && v.run_note.is_some());
+        assert_eq!(v.all_rows().count(), stored + 1);
+        assert_eq!(v.table.row(0).map(|r| &r.key), Some(&new.key), "newest first");
+        assert_eq!(v.row_of(&new.key).map(|r| &r.key), Some(&new.key));
+        // the reload after the save does not have it either: said, and it stays said
+        v.reload_at = None;
+        v.adopt_data(d.clone());
+        assert!(v.want_run.is_none());
+        v.adopt_data(d);
+        assert!(v.run_note.as_deref().is_some_and(|n| n.contains("cannot be compared")));
+    }
+
+    #[test]
+    fn the_note_about_an_unrecorded_run_goes_once_a_recording_holds_it() {
+        let (_, d) = demo();
+        let mut v = ResultsView {
+            note_about: Some(d.rows[0].key.run.clone()),
+            run_note: Some("That run is in no recording".into()),
+            ..ResultsView::default()
+        };
+        let mut without = d.clone();
+        without.rows.remove(0);
+        v.adopt_data(without);
+        assert!(v.run_note.is_some(), "still in no recording");
+        v.adopt_data(d);
+        assert!(v.run_note.is_none());
     }
 }

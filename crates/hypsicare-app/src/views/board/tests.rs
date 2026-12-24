@@ -36,14 +36,18 @@ impl BoardProvider for Fixed {
 }
 
 /// Renders `view` in an isolated harness until `until` appears in the accessibility tree (or 10 s pass).
-fn render(mut view: BoardView, until: &str) -> (Harness<'static, ()>, bool) {
+fn render(view: BoardView, until: &str) -> (Harness<'static, ()>, bool) {
+    render_sized(view, until, 1280.0)
+}
+
+fn render_sized(mut view: BoardView, until: &str, width: f32) -> (Harness<'static, ()>, bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::under(dir.path());
     let mut state = AppState::new(paths.clone(), Settings::load(&paths));
     let clock = ManualClock::new(1_797_735_600_000);
     let mut services = Services::new(ServiceParts::demo(clock.as_clock()), Duration::from_secs(1), None);
     let mut styled = false;
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_ui(move |ui| {
+    let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui(move |ui| {
         Theme::dark().apply(ui.ctx());
         if !styled {
             // The theme takes effect on the next pass; drawing the first pass would miss the text styles.
@@ -138,4 +142,49 @@ fn the_demo_bundle_runs_the_real_correlation_and_finding_logic() {
     let quiet = aer.devices.iter().find(|d| d.address == "0000:00:01.1").expect("device");
     assert!(quiet.last_seen.is_none(), "the boot-time AER line must not become evidence");
     assert!(!b.findings.is_empty());
+}
+
+/// Widgets past the right edge or cut off sideways.
+fn overflow(h: &Harness<'static, ()>, width: f32) -> Vec<egui::Rect> {
+    h.ctx.viewport(|v| {
+        let all = v.prev_pass.widgets.layers().flat_map(|(_, list)| list.iter());
+        all.filter(|w| {
+            let cut = w.interact_rect.width() < w.rect.max.x.min(width) - w.rect.min.x.max(0.0) - 4.0;
+            w.visible && w.rect.width() > 0.0 && (w.rect.max.x > width + 9.0 || cut)
+        })
+        .map(|w| w.rect)
+        .collect()
+    })
+}
+
+#[test]
+fn edac_dimms_and_error_sources_stay_inside_narrow_and_wide_pages() {
+    for width in [320.0, 480.0, 640.0, 900.0, 1280.0, 2400.0] {
+        let (h, ok) = render_sized(BoardView::demo_server(), "7 errors", width);
+        assert!(ok, "{width}");
+        let over = overflow(&h, width);
+        assert!(over.is_empty(), "{width}: {over:?}");
+    }
+}
+
+#[test]
+fn long_sensor_names_limits_and_alarms_stay_inside_the_page() {
+    let p = demo::DemoBoardProvider::new(DemoBoard::Desktop);
+    let mut snap = p.read(&CancelToken::new()).expect("bundle").snapshot;
+    let Reading::Value(hw) = &mut snap.hwmon else { panic!("the demo has sensors") };
+    for chip in &mut hw.chips {
+        chip.name = "a_very_long_driver_chip_name".into();
+        for ch in &mut chip.channels {
+            ch.display_name = "Motherboard VRM MOSFET phase two temperature".into();
+            ch.min = Reading::new(-40.0);
+            ch.max = Reading::new(105.0);
+            ch.crit = Reading::new(125.0);
+            ch.alarm = Reading::new(true);
+        }
+    }
+    for width in [320.0, 640.0, 960.0, 1060.0, 1280.0, 2400.0] {
+        let (h, ok) = render_sized(BoardView::with_provider(Arc::new(Fixed(snap.clone()))), "driver alarm", width);
+        assert!(ok, "{width}");
+        assert_eq!(overflow(&h, width), Vec::<egui::Rect>::new(), "{width}");
+    }
 }

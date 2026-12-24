@@ -14,7 +14,10 @@ use crate::incident::{ALL_KINDS, GroupKind, classify_event};
 use crate::inventory::Change;
 use crate::query::{InventoryDiff, Query, SessionQuery, SnapshotPick, TestEntry, TestState};
 use crate::stats::finite;
-use hypsicare_core::{BootId, EventFilter, MetricId, SessionId, Stats, TestKind, TestRunId, TimeRange, Unit, Verdict};
+use hypsicare_core::{
+    BootId, EventFilter, MetricId, SessionId, Stats, TestKind, TestRunId, TimeRange, Unit, Verdict, scene_revision,
+    view_was_moved,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,8 +98,11 @@ pub struct ScoreDelta {
     pub percent: Option<f64>,
     /// Higher is better for this score.
     pub higher_is_better: bool,
-    /// `Some(true)` better, `Some(false)` worse, `None` unchanged.
+    /// `Some(true)` better, `Some(false)` worse, `None` unchanged or not judged (see `not_comparable`).
     pub improved: Option<bool>,
+    /// The two values come from different workloads: they are listed, with no verdict and no percentage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_comparable: bool,
 }
 
 /// A parameter that differs.
@@ -548,25 +554,61 @@ pub fn compare(q: &Query, req: &CompareRequest) -> Result<CompareReport> {
         );
     }
 
+    // A run whose view was moved drew a different picture than an untouched one.
+    let mut moved = false;
+    for (name, side) in [("baseline", &a), ("candidate", &b)] {
+        if side.test.as_ref().is_some_and(|t| view_was_moved(&t.notes)) {
+            moved = true;
+            not_like.push(format!(
+                "the view was moved during the {name} run; its frame rates describe a different picture"
+            ));
+        }
+    }
+
+    // Two Hypsi Bench runs are only comparable when both drew the same recorded scene, or neither records one.
+    let mut other_scene = false;
+    if let (Some(ta), Some(tb)) = (&a.test, &b.test)
+        && ta.kind == tb.kind
+        && matches!(ta.kind, Some(TestKind::GpuMooseBench | TestKind::GpuStress))
+    {
+        let (ra, rb) = (scene_revision(&ta.notes), scene_revision(&tb.notes));
+        if ra != rb {
+            other_scene = true;
+            let why = match (ra, rb) {
+                (Some(x), Some(y)) => {
+                    format!("the two runs drew different Hypsi Bench scenes (revision {x} and revision {y})")
+                }
+                (None, _) => "the baseline run does not record which Hypsi Bench scene it drew".to_string(),
+                (_, None) => "the candidate run does not record which Hypsi Bench scene it drew".to_string(),
+            };
+            not_like.push(format!("{why}; the scores are listed without saying better or worse"));
+        }
+    }
+
     // Scores.
     let mut scores = Vec::new();
     if let (Some(ta), Some(tb)) = (&a.test, &b.test) {
         if ta.kind == tb.kind {
             for sa in &ta.scores {
+                if moved && matches!(sa.unit.as_str(), "fps" | "ms") {
+                    continue;
+                }
                 match tb.scores.iter().find(|s| s.name == sa.name) {
                     Some(sb) => {
                         let delta = sb.value - sa.value;
                         let Some(delta) = finite(delta) else { continue };
-                        let improved = if delta == 0.0 { None } else { Some((delta > 0.0) == sa.higher_is_better) };
+                        let improved =
+                            if delta == 0.0 || other_scene { None } else { Some((delta > 0.0) == sa.higher_is_better) };
                         scores.push(ScoreDelta {
                             name: sa.name.clone(),
                             unit: sa.unit.clone(),
                             baseline: sa.value,
                             candidate: sb.value,
                             delta,
-                            percent: percent(sa.value, delta),
+                            percent: if other_scene { None } else { percent(sa.value, delta) },
                             higher_is_better: sa.higher_is_better,
                             improved,
+                            not_comparable: other_scene,
                         });
                     }
                     None => missing.push(format!("score {} exists only on the baseline side", sa.name)),
@@ -583,6 +625,9 @@ pub fn compare(q: &Query, req: &CompareRequest) -> Result<CompareReport> {
                 missing.push(format!("test {} has no recorded result; its scores and errors are incomplete", t.run.0));
             }
         }
+    }
+    if moved {
+        missing.push("frame rates and frame times are not compared, because the view was moved during a run".into());
     }
     scores.sort_by(|x, y| x.name.cmp(&y.name));
     let params = match (&a.test, &b.test) {

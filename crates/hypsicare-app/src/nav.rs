@@ -47,13 +47,19 @@ pub enum ViewId {
 }
 
 impl ViewId {
-    /// Whether the view has a search or filter field of its own that takes `Ctrl+F` (Services, Devices, Events,
-    /// Results, AI access). Elsewhere `Ctrl+F` goes to the top-bar box, if the view has one (see
+    /// Whether the view has a search or filter field of its own that takes `Ctrl+F` (Processes, Services, Devices,
+    /// Events, Results, AI access). Elsewhere `Ctrl+F` goes to the top-bar box, if the view has one (see
     /// [`crate::views::View::accepts_global_search`]). The top-bar box and the field of the view hold the
     /// same text.
     #[must_use]
     pub fn has_own_search_field(self) -> bool {
-        matches!(self, Self::Services | Self::Devices | Self::Events | Self::Results | Self::AiAccess)
+        matches!(self, Self::Processes | Self::Services | Self::Devices | Self::Events | Self::Results | Self::AiAccess)
+    }
+
+    /// Whether the view shows the time range of the top bar; elsewhere the range selector is left out.
+    #[must_use]
+    pub fn follows_range(self) -> bool {
+        matches!(self, Self::Overview | Self::Board | Self::Stability)
     }
 
     /// All views in rail order.
@@ -311,6 +317,12 @@ pub enum ShortcutAction {
     FocusSearch,
     /// `Ctrl+.`: stop all tests.
     StopAllTests,
+    /// `Ctrl++` or `Ctrl+=`: larger interface.
+    ZoomIn,
+    /// `Ctrl+-`: smaller interface.
+    ZoomOut,
+    /// `Ctrl+0`: automatic interface size.
+    ZoomReset,
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@
 //! switch off, and demo mode shows every state without writing. Everything lives under temporary directories.
 #![allow(clippy::unwrap_used, missing_docs)]
 
+mod common;
 mod view_investigate_support;
+mod view_sweep_support;
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -107,6 +109,79 @@ fn dest_in(home: &Home, name: &str) -> PathBuf {
 
 fn count(h: &H, text: &str) -> usize {
     texts(h).iter().filter(|t| *t == text).count()
+}
+
+/// The hand-off of an incident picks entries by hand; one click widens it to the recording, and the incident
+/// report is then really written.
+#[test]
+fn a_narrowed_export_can_be_widened_to_include_the_incident_report() {
+    let home = Home::new();
+    let w = recording(&home);
+    let dest = dest_in(&home, "widened");
+    let mut h = rig_with_selection(&home, view_to(&dest), |r| {
+        r.state.export.add(ExportEntry::Session(w.session.clone()));
+        r.state.export.add(ExportEntry::Event(origin(&w.locators[0])));
+        // what the Incident hand-off and the Timeline leave behind, each of which would narrow the export again
+        let range = TimeRange::new(T0 + 30 * SEC, T0 + 150 * SEC);
+        r.state.export.range = Some(range);
+        r.state.export.event_filter = Some(EventFilter { min_severity: Some(Severity::Error), ..EventFilter::any() });
+        r.state.export.filters.push("errors only".into());
+        r.state.time_selection = Some(range);
+    });
+    assert!(pump(&mut h, preview_ready), "{:?}", texts(&h));
+    assert!(has_part(&h, "Hand-picked entries narrow the export"));
+    click_button(&mut h, "Export the whole recording, with these reports");
+    assert!(!has_part(&h, "Hand-picked entries narrow the export"));
+    let s = &h.state().state;
+    assert!(s.export.range.is_none() && s.export.event_filter.is_none() && s.export.filters.is_empty());
+    assert!(s.time_selection.is_none());
+    assert!(pump(&mut h, |h| preview_ready(h) && !has_part(h, "picked by hand")), "{:?}", texts(&h));
+    click_button(&mut h, "Export");
+    assert!(pump(&mut h, |h| has(h, "Exported")), "{:?}", texts(&h));
+    // one file or a folder of files: the report's heading is in what was written
+    let text = all_text(&dest);
+    assert!(
+        text.contains("incident reports: 1"),
+        "no incident report in what was written:\n{}",
+        &text[..text.len().min(3000)]
+    );
+}
+
+/// With no recording in the selection (only an event picked in Events), the button still widens to the one
+/// recording the card names, never to everything retained; and the reports it names are included.
+#[test]
+fn widening_a_selection_that_names_no_recording_stays_on_the_one_the_card_names() {
+    let home = Home::new();
+    let w = recording(&home);
+    let store = home.store();
+    let mut other = Rec::start(&store, 2, T0 - 100 * MIN, 'b');
+    other.event(T0 - 99 * MIN, Severity::Warning, EventSource::Journal, "MARKER-OTHER-005", &[]);
+    other.finish(EndReason::CleanStop);
+    let dest = dest_in(&home, "one");
+    let mut h = rig_with_selection(&home, view_to(&dest), |_| {});
+    assert!(pump(&mut h, preview_ready), "{:?}", texts(&h));
+    // the user had unticked the reports before; the button names them, so it ticks them again
+    for label in ["Include the incident report", "Include the previous-run analysis"] {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        steps(&mut h, 3);
+    }
+    h.state_mut().state.export.add(ExportEntry::Event(origin(&w.locators[0])));
+    h.state_mut().reshow();
+    steps(&mut h, 3);
+    assert!(pump(&mut h, |h| preview_ready(h) && has_part(h, "Hand-picked entries")), "{:?}", texts(&h));
+    let named = texts(&h).into_iter().find(|t| t.starts_with("Session ")).expect("the card names a recording");
+    let id = SessionId(named.trim_start_matches("Session ").to_string());
+
+    click_button(&mut h, "Export the whole recording, with these reports");
+    assert_eq!(h.state().state.export.entries, vec![ExportEntry::Session(id.clone())], "{named}");
+    assert!(!has_part(&h, "Nothing is selected."), "{:?}", texts(&h));
+    assert!(pump(&mut h, |h| preview_ready(h) && has_part(h, "1 session(s)")), "{:?}", texts(&h));
+    click_button(&mut h, "Export");
+    assert!(pump(&mut h, |h| has(h, "Exported")), "{:?}", texts(&h));
+    let text = all_text(&dest);
+    assert_eq!(text.contains("MARKER-OTHER-005"), id != w.session, "one recording only: {named}");
+    assert_eq!(text.contains(BRAVO), id == w.session, "the whole of it: {named}");
+    assert!(text.contains("incident reports: 1"), "no incident report");
 }
 
 #[test]
@@ -345,4 +420,93 @@ fn shots() {
         std::fs::create_dir_all(&out).expect("dir");
         h.render().expect("render").save(out.join(format!("export-result-{name}.png"))).expect("save");
     }
+}
+
+/// The application in demo mode on this view, with something collected so that both choices are offered.
+fn demo_app(render: bool) -> (view_sweep_support::H, common::Home) {
+    let home = common::Home::new(true);
+    let (mut init, _) = common::demo_init(&home);
+    init.view = Some(hypsicare_app::nav::ViewId::Export);
+    init.scale = Some(hypsicare_app::theme::UiScale::Percent(100));
+    let mut h = if render { view_sweep_support::picture_app(init) } else { common::settled(init) };
+    // two of the demo's recordings, so that the choice between them is offered
+    let state = &mut h.state_mut().app.as_mut().expect("app").state;
+    for (start, n) in [(common::NOW_MS - 5_025_000, 0xFACE), (common::NOW_MS - 180 * MIN, 0xD370)] {
+        state.export.add(ExportEntry::Session(SessionId::new(start, n)));
+    }
+    state.export.add(ExportEntry::Event(origin("demo-1")));
+    wait(&mut h);
+    (h, home)
+}
+
+fn wait(h: &mut view_sweep_support::H) {
+    for _ in 0..30 {
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn type_destination(h: &mut view_sweep_support::H, text: &str) {
+    view_sweep_support::resize(h, (1280.0, 3000.0), 100, hypsicare_app::theme::ThemePreference::Dark);
+    h.get_by_role_and_label(Role::TextInput, "Destination folder").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Destination folder").type_text(text);
+    wait(h);
+}
+
+/// The states the shared size sweep does not reach: the folder chooser, a long destination, a finished export.
+fn states(h: &mut view_sweep_support::H, mut look: impl FnMut(&mut view_sweep_support::H, &str)) {
+    let go = |h: &mut view_sweep_support::H, label: &str| {
+        view_sweep_support::resize(h, (1280.0, 3000.0), 100, hypsicare_app::theme::ThemePreference::Dark);
+        // the navigation rail has an "Export" too: the view's button is the one furthest right
+        h.query_all_by_role_and_label(Role::Button, label)
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .expect("the button")
+            .click();
+        wait(h);
+    };
+    look(h, "start");
+    view_sweep_support::resize(h, (1280.0, 3000.0), 100, hypsicare_app::theme::ThemePreference::Dark);
+    h.get_by_role_and_label(Role::RadioButton, "Selected").click();
+    wait(h);
+    h.get_by_role_and_label(Role::ComboBox, "Recording");
+    h.get_by_label_contains("Hand-picked entries narrow the export");
+    look(h, "selected");
+    // the chooser opens beside the destination: point it at planted folders, not at this machine's own
+    let planted = Home::new();
+    for name in ["Alpha", &"a-folder-with-a-very-long-name-and-no-spaces-".repeat(4)] {
+        std::fs::create_dir(planted.dir.path().join(name)).unwrap();
+    }
+    type_destination(h, &planted.dir.path().join("out").to_string_lossy());
+    go(h, "Choose folder\u{2026}");
+    look(h, "chooser");
+    go(h, "Cancel");
+    type_destination(h, &format!("/tmp/{}/export", "a-very-long-folder-name-without-any-space".repeat(4)));
+    go(h, "Export");
+    h.get_by_label("Exported");
+    look(h, "done");
+}
+
+#[test]
+fn every_export_state_fits_every_size() {
+    let (mut h, _home) = demo_app(false);
+    states(&mut h, view_sweep_support::sweep);
+}
+
+/// Pictures of the same states:
+/// `cargo test -p hypsicare-app --test view_export app_shots -- --ignored`.
+#[test]
+#[ignore = "writes screenshots under target/ui-shots; run on purpose"]
+fn app_shots() {
+    let (mut h, _home) = demo_app(true);
+    states(&mut h, |h, name| {
+        view_sweep_support::picture(h, name, (1280.0, 1600.0));
+        view_sweep_support::picture(h, name, (480.0, 1900.0));
+        view_sweep_support::picture(h, name, (2560.0, 1440.0));
+        if name == "chooser" || name == "start" {
+            view_sweep_support::picture(h, name, (480.0, 480.0));
+        }
+    });
 }

@@ -254,7 +254,7 @@ fn show_change(ui: &mut Ui, t: &Tokens, c: &Change) {
                 }
             });
             if !short {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     show_values(ui, t, c);
                 });

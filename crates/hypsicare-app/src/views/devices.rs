@@ -21,10 +21,12 @@ use crate::services::jobs::Async;
 use crate::theme::{self, Tokens};
 use crate::units::format_utc_clock;
 use crate::widgets::{
-    Column, ConfirmRequest, PasswordPrompt, StateHints, TableState, VirtualTable, caption, confidence_chip,
-    describe_missing, page_title, reading_label, sanitize_inline, section_heading, severity_dot, state_label,
+    Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
+    confidence_chip, describe_missing, master_detail, page_header, page_scroll, reading_label, sanitize_inline,
+    section_heading, severity_dot, state_label,
 };
 use egui::{RichText, Ui};
+use hypsicare_core::Unavailable;
 use hypsicare_core::{CancelToken, Event, EventOrigin, Finding, Missing, Reading, RealCommandRunner, SysRoot};
 use hypsicare_sysmgmt::ProposedChange;
 use hypsicare_sysmgmt::devices::{
@@ -222,6 +224,18 @@ fn names_in(subject: &str) -> Vec<&str> {
     subject.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).collect()
 }
 
+/// Why no candidate module is named for a device without a driver.
+fn no_candidates(modalias: &Reading<String>, list_read: bool) -> Missing {
+    match modalias {
+        Reading::Unavailable(m) if m.kind == Unavailable::NotPresent => {
+            Missing::not_present("the device reports no modalias")
+        }
+        Reading::Unavailable(_) => Missing::error("the modalias of the device could not be read"),
+        Reading::Value(_) if list_read => Missing::not_present("no module claims this device"),
+        Reading::Value(_) => Missing::error("the module alias list could not be read"),
+    }
+}
+
 /// Turns a scan into table rows with the findings linked to them. Pure.
 fn build_rows(data: &DevicesData) -> Vec<Row> {
     let snap = &data.snapshot;
@@ -241,8 +255,8 @@ fn build_rows(data: &DevicesData) -> Vec<Row> {
             (_, Some(m), _) => Reading::Value(m.clone()),
             (DriverBinding::Bound { .. }, None, _) => Reading::Value("built in".into()),
             (_, _, Some((c, true))) if !c.is_empty() => Reading::Value(format!("{} (not loaded)", c[0])),
-            (_, _, Some((_, true))) => Reading::Unavailable(Missing::not_present("no module claims this device")),
-            _ => Reading::Unavailable(Missing::error("the module alias list could not be read")),
+            (_, _, Some((_, known))) => Reading::Unavailable(no_candidates(&d.modalias, *known)),
+            _ => Reading::Unavailable(Missing::not_present("no module claims this device")),
         };
         let mrec: Option<&ModuleRecord> = module_name.as_deref().and_then(|m| snap.module(m));
         let version = match (&module_name, mrec) {
@@ -394,26 +408,49 @@ fn state_cell(ui: &mut Ui, r: &Row) {
         ui.label(RichText::new("ok").color(t.accent_2));
         return;
     }
-    for k in r.issues.iter().take(1) {
-        let color = if is_problem(*k) { t.warn } else { t.info };
-        let color = if matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed) {
-            t.crit
-        } else {
-            color
-        };
-        ui.label(RichText::new(issue_word(*k)).color(color))
-            .on_hover_text("See the detail panel for the evidence and the proposed change.");
+    let Some(k) = r.issues.first() else { return };
+    let color = if matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed) {
+        t.crit
+    } else if is_problem(*k) {
+        t.warn
+    } else {
+        t.info
+    };
+    // the count of further issues keeps its room; the word truncates in what is left
+    let more = r.issues.len() - 1;
+    if more == 0 {
+        state_word(ui, *k, color);
+        return;
     }
-    if r.issues.len() > 1 {
-        ui.label(RichText::new(format!("+{}", r.issues.len() - 1)).color(t.text_faint));
-    }
+    let width = (ui.available_width() - 28.0).max(0.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.available_height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| state_word(ui, *k, color),
+    );
+    ui.label(RichText::new(format!("+{more}")).color(t.text_faint));
 }
+
+fn state_word(ui: &mut Ui, k: DeviceIssueKind, color: egui::Color32) {
+    ui.add(egui::Label::new(RichText::new(issue_word(k)).color(color)).truncate())
+        .on_hover_text(format!("{}\nSee the detail panel for the evidence and the proposed change.", issue_word(k)));
+}
+
+/// Which columns go first on a narrow list: Version, Firmware, Class, Module, Address, Driver. Device and
+/// State always stay; everything dropped is in the details panel.
+const COLUMN_PRIORITIES: [u8; 8] = [u8::MAX, 3, 5, 6, 4, 2, 1, u8::MAX];
+
+/// The name is what a device is found by: the other columns go before it gets narrower than this.
+const COLUMN_MIN_WIDTHS: [f32; 8] = [200.0, 72.0, 122.0, 88.0, 90.0, 84.0, 84.0, 100.0];
+
+/// How wide the columns may get on a wide window: the long names first. State takes the rest.
+const COLUMN_MAX_WIDTHS: [f32; 8] = [480.0, 130.0, 240.0, 200.0, 280.0, 150.0, 200.0, 124.0];
 
 fn columns() -> Vec<Column<Row>> {
     vec![
         Column {
             title: "Device",
-            width: 112.0,
+            width: 200.0,
             cmp: Some(|a: &Row, b: &Row| a.device.cmp(&b.device)),
             cell: |ui: &mut Ui, r: &Row| {
                 let t = theme::current(ui.ctx()).tokens;
@@ -465,7 +502,7 @@ fn columns() -> Vec<Column<Row>> {
         },
         Column {
             title: "State",
-            width: 90.0,
+            width: 124.0,
             cmp: Some(|a: &Row, b: &Row| {
                 a.issues
                     .first()
@@ -507,6 +544,8 @@ pub struct DevicesView {
     table: VirtualTable<Row>,
     tstate: TableState,
     rows_dirty: bool,
+    /// The search or a filter changed: the narrow layout goes back to the list, which is what changed.
+    to_list: bool,
     selected: Option<String>,
     apply: Async<(String, String)>,
     pending: Option<PendingApply>,
@@ -535,9 +574,14 @@ impl Default for DevicesView {
             f_load: false,
             f_conflict: false,
             f_update: false,
-            table: VirtualTable::new(columns(), search_text),
+            table: VirtualTable::new(columns(), search_text)
+                .with_row_name(|r: &Row| r.device.clone())
+                .with_priorities(&COLUMN_PRIORITIES)
+                .with_min_widths(&COLUMN_MIN_WIDTHS)
+                .with_max_widths(&COLUMN_MAX_WIDTHS),
             tstate: TableState::default(),
             rows_dirty: false,
+            to_list: false,
             selected: None,
             apply: Async::default(),
             pending: None,
@@ -723,35 +767,27 @@ impl DevicesView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, "Devices");
-            ui.add_space(8.0);
-            if let Some(d) = self.load.value() {
-                let kernel = match &d.snapshot.kernel_release {
-                    Reading::Value(k) => format!("kernel {}", sanitize_inline(k, 40)),
-                    Reading::Unavailable(_) => "kernel version unknown".into(),
-                };
-                let taint = match &d.snapshot.taint {
-                    Reading::Value(ti) if !ti.flags.is_empty() => {
-                        let letters: Vec<String> = ti.flags.iter().map(|f| f.letter.to_string()).collect();
-                        format!(" \u{b7} tainted ({})", letters.join(", "))
-                    }
-                    _ => String::new(),
-                };
-                ui.label(
-                    RichText::new(format!("{} devices \u{b7} {kernel}{taint}", d.snapshot.devices.len()))
-                        .color(t.text_faint)
-                        .size(theme::SIZE_CAPTION),
-                );
+        let summary = self.load.value().map_or_else(String::new, |d| {
+            let kernel = match &d.snapshot.kernel_release {
+                Reading::Value(k) => format!("kernel {}", sanitize_inline(k, 40)),
+                Reading::Unavailable(_) => "kernel version unknown".into(),
+            };
+            let taint = match &d.snapshot.taint {
+                Reading::Value(ti) if !ti.flags.is_empty() => {
+                    let letters: Vec<String> = ti.flags.iter().map(|f| f.letter.to_string()).collect();
+                    format!(" \u{b7} tainted ({})", letters.join(", "))
+                }
+                _ => String::new(),
+            };
+            format!("{} devices \u{b7} {kernel}{taint}", d.snapshot.devices.len())
+        });
+        page_header(ui, &t, "Devices", &summary, |ui| {
+            if self.load.is_loading() {
+                ui.spinner();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Rescan").on_hover_text("Reads devices, drivers and the kernel log again").clicked() {
-                    self.start_load(ctx);
-                }
-                if self.load.is_loading() {
-                    ui.spinner();
-                }
-            });
+            if ui.button("Refresh").on_hover_text("Reads devices, drivers and the kernel log again").clicked() {
+                self.start_load(ctx);
+            }
         });
     }
 
@@ -766,8 +802,9 @@ impl DevicesView {
         ];
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
+            let width = ui.available_width().min(190.0);
             let r =
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search devices").desired_width(190.0));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search devices").desired_width(width));
             if focus_search {
                 r.request_focus();
             }
@@ -785,7 +822,7 @@ impl DevicesView {
                 }
             }
             if (self.f_nodriver || self.f_load || self.f_conflict || self.f_update || !self.search.is_empty())
-                && ui.small_button("Clear filters").clicked()
+                && ui.button("Clear filters").clicked()
             {
                 self.f_nodriver = false;
                 self.f_load = false;
@@ -797,17 +834,16 @@ impl DevicesView {
         });
         if changed {
             self.rows_dirty = true;
+            self.to_list = true;
         }
     }
 
-    fn table_area(&mut self, ui: &mut Ui) {
+    /// Draws the list. Returns `true` when the user clicked a row.
+    fn table_area(&mut self, ui: &mut Ui) -> bool {
         if self.load.is_loading() && !self.loaded_once {
             ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                state_label(ui, &describe_missing(&Missing::not_sampled(), &StateHints::thing("device list")));
-            });
-            return;
+            crate::widgets::loading(ui, "Reading the device list\u{2026}");
+            return false;
         }
         if let Some(m) = &self.load_error {
             ui.add_space(8.0);
@@ -815,17 +851,17 @@ impl DevicesView {
             if !m.detail.is_empty() {
                 caption(ui, sanitize_inline(&m.detail, 240));
             }
-            return;
+            return false;
         }
         if self.rows.is_empty() {
             ui.add_space(8.0);
             caption(ui, "No devices were found under /sys/bus.");
-            return;
+            return false;
         }
         if self.table.is_empty() {
             ui.add_space(8.0);
             caption(ui, "No device matches the filters.");
-            return;
+            return false;
         }
         let r = ui
             .scope(|ui| {
@@ -837,6 +873,7 @@ impl DevicesView {
             self.selected = self.table.row(i).map(|r| r.key.clone());
             self.last_outcome = None;
         }
+        r.clicked.is_some()
     }
 
     fn detail_panel(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
@@ -867,7 +904,7 @@ impl DevicesView {
         let mut to_apply: Option<ProposedChange> = None;
         let busy = self.running.is_some();
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("devices-detail").auto_shrink([false, false]).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(&row.device).text_style(theme::section_style())).wrap());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&row.class).color(t.text_dim));
@@ -910,7 +947,7 @@ impl DevicesView {
                             egui::Label::new(RichText::new(sanitize_inline(&p.description, 300)).color(t.text)).wrap(),
                         );
                         command_block(ui, &t, &p.display_command());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             let resp = ui.add_enabled(blocker.is_none() && !busy, egui::Button::new("Apply\u{2026}"));
                             let resp = match &blocker {
                                 Some(b) => resp.on_disabled_hover_text(b.clone()),
@@ -1028,24 +1065,19 @@ impl DevicesView {
                             Some((c, true)) if !c.is_empty() => {
                                 kv_text(ui, &t, "Candidate modules", &c.join(", "), 120)
                             }
-                            Some((_, true)) => kv(ui, &t, "Candidate modules", |ui| {
-                                state_label(
-                                    ui,
-                                    &describe_missing(
-                                        &Missing::not_present("no module claims this device"),
-                                        &StateHints::thing("matching module"),
-                                    ),
-                                );
-                            }),
-                            _ => kv(ui, &t, "Candidate modules", |ui| {
-                                state_label(
-                                    ui,
-                                    &describe_missing(
-                                        &Missing::error("the module alias list could not be read"),
-                                        &StateHints::thing("module aliases"),
-                                    ),
-                                );
-                            }),
+                            other => {
+                                let known = other.as_ref().is_some_and(|(_, k)| *k);
+                                let thing = if known { "matching module" } else { "module aliases" };
+                                kv(ui, &t, "Candidate modules", |ui| {
+                                    state_label(
+                                        ui,
+                                        &describe_missing(
+                                            &no_candidates(&d.modalias, known),
+                                            &StateHints::thing(thing),
+                                        ),
+                                    );
+                                })
+                            }
                         },
                     }
                 }
@@ -1165,33 +1197,29 @@ impl View for DevicesView {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         }
         let t = ctx.tokens();
-        let cell = std::cell::RefCell::new((self, ctx));
-        ui.vertical(|ui| {
-            {
-                let mut g = cell.borrow_mut();
-                let (this, ctx) = &mut *g;
-                this.header(ui, ctx);
-                ui.add_space(4.0);
-                if this.provider.as_ref().is_some_and(|p| p.is_demo()) {
-                    // the demo banner lives in the status bar; nothing extra here
+        page_scroll(ui, "devices-page", 440.0, |ui| {
+            self.header(ui, ctx);
+            ui.add_space(4.0);
+            self.filter_bar(ui, ctx);
+            ui.add_space(4.0);
+            let name =
+                self.selected.as_ref().and_then(|k| self.rows.iter().find(|r| &r.key == k)).map(|r| r.device.clone());
+            let layout = MasterDetail::new("devices", name.as_deref()).panel_width(272.0).min_list_width(520.0);
+            let to_list = std::mem::take(&mut self.to_list);
+            master_detail(ui, &t, layout, |ui, pane, details| match pane {
+                Pane::List => {
+                    if self.table_area(ui) {
+                        details.open();
+                    }
                 }
-                this.filter_bar(ui, ctx);
-                ui.add_space(4.0);
-            }
-            super::services::ui::split_right(
-                ui,
-                &t,
-                272.0,
-                |ui| {
-                    let mut g = cell.borrow_mut();
-                    g.0.table_area(ui);
-                },
-                |ui| {
-                    let mut g = cell.borrow_mut();
-                    let (this, ctx) = &mut *g;
-                    this.detail_panel(ui, ctx);
-                },
-            );
+                Pane::Details => {
+                    if to_list && details.is_narrow() {
+                        details.close();
+                        ui.ctx().request_repaint();
+                    }
+                    self.detail_panel(ui, ctx);
+                }
+            });
         });
     }
 }

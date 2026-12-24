@@ -41,5 +41,5 @@ under GPL-3.0-or-later.
 ## Artwork
 
 The Hypsicare logo is artwork by the project owner. It is not covered by a contribution and is not to be
-replaced or altered without the owner's agreement. The Moose Bench artwork is procedural and original to the
+replaced or altered without the owner's agreement. The Hypsi Bench artwork is procedural and original to the
 project; do not add third-party artwork or assets with an unclear licence.

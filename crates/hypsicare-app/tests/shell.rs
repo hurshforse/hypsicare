@@ -139,10 +139,13 @@ fn theme_switches_at_run_time_from_the_status_bar() {
     let (mut init, _clock) = demo_init(&home);
     init.theme = Some(ThemeKind::Dark);
     let mut h = settled(init);
-    h.get_by_role_and_label(Role::Button, "Light theme").click();
+    h.get_by_role_and_label(Role::Button, "Theme: light").click();
     h.run_steps(4);
     assert_eq!(h.state().app.as_ref().expect("app").state.theme.kind, ThemeKind::Light);
-    h.get_by_role_and_label(Role::Button, "Dark theme");
+    let chosen = |name: &str| h.get_by_role_and_label(Role::Button, name).accesskit_node().toggled();
+    assert_eq!(chosen("Theme: light"), Some(egui::accesskit::Toggled::True));
+    assert_eq!(chosen("Theme: dark"), Some(egui::accesskit::Toggled::False));
+    assert_eq!(chosen("Theme: system"), Some(egui::accesskit::Toggled::False));
 }
 
 #[test]

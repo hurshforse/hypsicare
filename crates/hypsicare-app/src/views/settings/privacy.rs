@@ -2,12 +2,12 @@
 //! [`hypsicare_core::Redactor`].
 
 use super::form::split_names;
-use super::{SettingsView, card, note_line};
+use super::{SettingsView, card, form_row, note_line};
 use crate::privacy::PrivacyPolicy;
 use crate::theme::Tokens;
 use crate::views::ViewCtx;
 use crate::widgets::reading::describe_state;
-use crate::widgets::{DataState, StateHints, caption, section_heading, state_label};
+use crate::widgets::{DataState, StateHints, caption, primary_button, section_heading, state_label};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Button, Color32, FontId, RichText, TextEdit, Ui};
 use hypsicare_core::{IpPolicy, RedactionContext};
@@ -138,19 +138,24 @@ impl SettingsView {
             for (label, text) in
                 [("Host names", &mut names.hosts), ("User names", &mut names.users), ("Wi-Fi names", &mut names.ssids)]
             {
-                ui.horizontal(|ui| {
-                    let l = ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(label).color(t.text_dim)));
-                    ui.add(TextEdit::singleline(text).desired_width(360.0).id_salt(("settings-names", label)))
-                        .labelled_by(l.id);
+                form_row(ui, t, label, |ui, id| {
+                    let width = ui.available_width().min(360.0);
+                    ui.add(TextEdit::singleline(text).desired_width(width).id_salt(("settings-names", label)))
+                        .labelled_by(id);
                 });
             }
             names.apply(&mut policy);
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let dirty = policy != self.privacy_saved;
-                let writable = Self::privacy_can_write(ctx);
-                if ui
-                    .add_enabled(dirty && writable && !self.privacy_save.is_loading(), Button::new("Save policy"))
+            let dirty = policy != self.privacy_saved;
+            let writable = Self::privacy_can_write(ctx);
+            ui.horizontal_wrapped(|ui| {
+                let can = dirty && writable && !self.privacy_save.is_loading();
+                let save = if can {
+                    primary_button(ui, t, "Save policy")
+                } else {
+                    ui.add_enabled(false, Button::new("Save policy"))
+                };
+                if save
                     .on_disabled_hover_text(if writable {
                         "Nothing has changed."
                     } else {
@@ -169,10 +174,14 @@ impl SettingsView {
                     policy = self.privacy_saved.clone();
                     names = NameFields::from_policy(&policy);
                 }
-                if dirty {
-                    caption(ui, "unsaved changes");
-                }
             });
+            if dirty {
+                let text = "You have unsaved changes; exports still use the saved policy.";
+                ui.add(egui::Label::new(RichText::new(text).color(t.warn)).wrap());
+            }
+            if !writable {
+                caption(ui, "Saving is off: settings are not saved in this mode.");
+            }
             if let Some((ok, text)) = &self.privacy_note {
                 note_line(ui, t, *ok, text);
             }
@@ -197,15 +206,15 @@ impl SettingsView {
             self.sample = default_sample(&identity);
         }
         card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                section_heading(ui, "Preview");
-                caption(ui, "Edit the text on the left; the right side shows what would be sent.");
-            });
+            section_heading(ui, "Preview");
+            caption(ui, "Edit the text under Before; After shows what would be sent.");
             if self.identity.is_loading() {
                 state_label(ui, &describe_state(DataState::Waiting, None, &StateHints::thing("this machine's names")));
             }
             let font = egui::TextStyle::Monospace.resolve(ui.style());
-            ui.columns(2, |cols| {
+            // side by side only where both texts stay readable
+            let columns = if ui.available_width() < 700.0 { 1 } else { 2 };
+            ui.columns(columns, |cols| {
                 let before = cols[0].label(RichText::new("Before").color(t.text_dim));
                 let r = cols[0]
                     .add(
@@ -219,7 +228,11 @@ impl SettingsView {
                 if r.changed() {
                     self.sample_touched = true;
                 }
-                cols[1].label(RichText::new("After").color(t.text_dim));
+                let right = columns - 1;
+                if columns == 1 {
+                    cols[0].add_space(crate::theme::SPACE);
+                }
+                cols[right].label(RichText::new("After").color(t.text_dim));
                 let key =
                     preview_key(&self.privacy, &identity, &self.sample.chars().take(SAMPLE_LIMIT).collect::<String>());
                 if self.preview.as_ref().is_none_or(|p| p.key != key) {
@@ -227,17 +240,21 @@ impl SettingsView {
                 }
                 if let Some(p) = &self.preview {
                     egui::Frame::new().fill(t.bg_window).inner_margin(egui::Margin::same(6)).corner_radius(4).show(
-                        &mut cols[1],
+                        &mut cols[right],
                         |ui| {
+                            // columns justify their text, which would stretch the monospace lines
+                            ui.set_min_width(ui.available_width());
                             egui::ScrollArea::both()
                                 .id_salt("settings-after")
                                 .max_height(150.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(highlighted(&p.after, t.text, t.accent, &font))
-                                            .selectable(true),
-                                    );
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.add(
+                                            egui::Label::new(highlighted(&p.after, t.text, t.accent, &font))
+                                                .selectable(true),
+                                        );
+                                    });
                                 });
                         },
                     );
@@ -260,7 +277,7 @@ impl SettingsView {
                     "Inside one export the same value always becomes the same placeholder, so a story can still be followed.",
                 );
             }
-            if !self.sample.is_empty() && ui.small_button("Reset sample text").clicked() {
+            if !self.sample.is_empty() && ui.button("Reset sample text").clicked() {
                 self.sample_touched = false;
                 self.sample = default_sample(&identity);
             }

@@ -98,6 +98,14 @@ impl RecorderForm {
         }
     }
 
+    /// Does the form differ from `saved` in meaning? `2s` for a saved 2000 ms is not an edit, and neither is
+    /// a probe box left ticked while the network monitor is off. A form that does not parse counts as edited.
+    pub(super) fn is_edited(&self, saved: &DaemonSettings) -> bool {
+        let shown = Self::from_settings(saved);
+        // first: an untouched form is never edited, even where it cannot express `saved` exactly
+        *self != shown && self.parse(saved).map_or(true, |s| Self::from_settings(&s) != shown)
+    }
+
     /// Validates the form and builds the settings, keeping every value the form does not edit from `base`
     /// (event rate limits, poll periods).
     ///
@@ -352,6 +360,31 @@ mod tests {
         assert_eq!(p.checkpoint_interval_secs, None);
         assert_eq!(restart, ["network monitor"]);
         assert!(live_patch(&running, &running).0.is_empty());
+    }
+
+    #[test]
+    fn edited_means_a_different_meaning_not_different_text() {
+        let mut saved = DaemonSettings::default();
+        saved.recorder.metrics_interval_ms = 2000;
+        let mut f = RecorderForm::from_settings(&saved);
+        assert!(!f.is_edited(&saved));
+        f.interval = "2s".into();
+        assert!(!f.is_edited(&saved), "another spelling of the same value");
+        f.net_probes = true;
+        assert!(!f.is_edited(&saved), "probes without the monitor mean nothing");
+        f.interval = "500ms".into();
+        assert!(f.is_edited(&saved));
+        f.interval = "soon".into();
+        assert!(f.is_edited(&saved), "an invalid value is an edit");
+        // values the form cannot show exactly are not edits by themselves
+        saved.recorder.max_total_bytes = None;
+        assert!(!RecorderForm::from_settings(&saved).is_edited(&saved));
+        saved = DaemonSettings::default();
+        saved.recorder.min_free_bytes = MIB + 1;
+        let mut f = RecorderForm::from_settings(&saved);
+        assert!(!f.is_edited(&saved));
+        f.interval = format!("{}ms", saved.recorder.metrics_interval_ms);
+        assert!(!f.is_edited(&saved));
     }
 
     #[test]

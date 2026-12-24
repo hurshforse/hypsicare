@@ -3,7 +3,9 @@
 use hypsicare_gpu::device::GpuHandle;
 use hypsicare_gpu::moose::motion::{co_rotating_camera, measure_step};
 use hypsicare_gpu::moose::render::{MooseRenderer, RendererOptions, RgbaFrame};
+use hypsicare_gpu::moose::scene::FACING_THRESHOLD;
 use hypsicare_gpu::moose::settings::{QualitySettings, ReflectionMode, SimMode};
+use hypsicare_gpu::moose::view::{ViewDriver, ViewHandle, ViewOffset, ViewTarget};
 use hypsicare_gpu::testutil::{shared_assets, software_gpu};
 
 const OPTS: RendererOptions = RendererOptions { gen_threads: 2 };
@@ -275,5 +277,107 @@ fn benchmark_output_supports_direct_egui_sampling() {
     for frame in [0, 1] {
         renderer.render_frame_blocking(frame, None).expect("render");
         assert_eq!(renderer.output_texture(), &output);
+    }
+}
+
+// ---- The user's view ----
+
+/// Settings with every strand simulated, so that any leak of the view into the simulation would show.
+fn view_settings() -> QualitySettings {
+    let mut s = QualitySettings::tiny_test();
+    s.sim = SimMode::Full;
+    s
+}
+
+fn some_view() -> ViewOffset {
+    ViewOffset { yaw: 2.0, pitch: 0.6, zoom: 0.8, pan: [0.4, -0.2] }
+}
+
+/// Renders `frames`, drawing those inside `moved` from another view, and returns the last picture.
+fn render_moving(r: &mut MooseRenderer, frames: std::ops::Range<u32>, moved: std::ops::Range<u32>) -> RgbaFrame {
+    for f in frames {
+        r.set_view(moved.contains(&f).then(some_view));
+        r.render_frame_blocking(f, None).expect("render");
+    }
+    r.read_output(None).expect("readback")
+}
+
+#[test]
+fn a_view_that_was_reset_leaves_no_trace() {
+    let Some(g) = software_gpu() else { return };
+    let gpu = GpuHandle::from_context(g.ctx);
+    let new = || MooseRenderer::new(&gpu, &view_settings(), &shared_assets(), &OPTS, None).expect("renderer");
+    let untouched = render_moving(&mut new(), 0..4, 0..0);
+
+    let mut r = new();
+    let moved = render_moving(&mut r, 0..4, 0..4);
+    assert!(moved.differing_pixels(&untouched) > 500, "the view must change the picture");
+    // The way the interface does it: move, then reset, until the driver reports the fixed view again.
+    let handle = ViewHandle::open();
+    let mut driver = ViewDriver::default();
+    handle.set(ViewTarget { yaw: 1.0, zoom: 1.0, held: true, ..ViewTarget::default() });
+    r.set_view(driver.step(&handle, 0.0, 0.1));
+    r.render_frame_blocking(0, None).expect("render");
+    handle.set(ViewTarget { home: true, ..ViewTarget::default() });
+    let mut view = driver.step(&handle, 0.0, 0.1);
+    for _ in 0..100 {
+        view = driver.step(&handle, 0.0, 0.1);
+    }
+    assert_eq!(view, None);
+    r.set_view(view);
+    r.reset();
+    let again = render_moving(&mut r, 0..4, 0..0);
+    assert_eq!(again.hash(), untouched.hash());
+}
+
+#[test]
+fn moving_the_view_does_not_change_the_simulation() {
+    let Some(g) = software_gpu() else { return };
+    let gpu = GpuHandle::from_context(g.ctx);
+    let new = || MooseRenderer::new(&gpu, &view_settings(), &shared_assets(), &OPTS, None).expect("renderer");
+    let untouched = render_moving(&mut new(), 0..11, 0..0);
+    let moved = render_moving(&mut new(), 0..11, 5..10);
+    assert_eq!(moved.hash(), untouched.hash(), "the frame after five moved frames is the untouched one");
+}
+
+/// Barbs that face away are skipped: the picture must be the one with every barb drawn.
+#[test]
+fn skipping_barbs_that_face_away_leaves_the_picture_alone() {
+    let Some(g) = software_gpu() else { return };
+    let gpu = GpuHandle::from_context(g.ctx);
+    let mut s = QualitySettings::tiny_test();
+    s.width = 480;
+    s.height = 270;
+    // All the strands: with only a few, even skipping nearly every barb barely shows.
+    s.strand_scale = 1.0;
+    let mut r = MooseRenderer::new(&gpu, &s, &shared_assets(), &OPTS, None).expect("renderer");
+    let mut shot = |frame, threshold: f32| {
+        r.set_facing_threshold(threshold);
+        r.reset();
+        r.render_frame_blocking(frame, None).expect("render");
+        r.read_output(None).expect("readback")
+    };
+    for frame in [0, 900, 1800, 2700] {
+        let every = shot(frame, -2.0);
+        let skipped = shot(frame, FACING_THRESHOLD);
+        let (mut sum, mut worst, mut blocks) = (0.0f32, 0.0f32, 0u32);
+        for by in 0..s.height / 8 {
+            for bx in 0..s.width / 8 {
+                let d: f32 = (0..64)
+                    .map(|i| {
+                        let (x, y) = (bx * 8 + i % 8, by * 8 + i / 8);
+                        lum(skipped.pixel(x, y)) - lum(every.pixel(x, y))
+                    })
+                    .sum::<f32>()
+                    .abs()
+                    / 64.0;
+                sum += d;
+                worst = worst.max(d);
+                blocks += 1;
+            }
+        }
+        let mean = sum / blocks as f32;
+        eprintln!("frame {frame}: mean {mean}, worst block {worst}");
+        assert!(mean < 0.002 && worst < 1.0, "frame {frame}: mean {mean}, worst block {worst}");
     }
 }

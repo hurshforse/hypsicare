@@ -3,12 +3,14 @@
 
 mod common;
 
-use common::{Client, Env, Fixture, PLANTS, build_fixture};
+use common::{Client, Env, Fixture, PLANTS, Rec, T0, build_fixture};
 use hypsicare_analyze::incident::{IncidentRequest, build_incident};
 use hypsicare_analyze::previous_run::{PreviousRunRequest, build_previous_run};
 use hypsicare_analyze::query::EventRequest;
 use hypsicare_analyze::{Query, Scope};
-use hypsicare_core::{EventFilter, MetricId};
+use hypsicare_core::{
+    EndReason, EventFilter, MetricId, Record, TestKind, TestResult, TestSpec, VIEW_MOVED_NOTE, Verdict,
+};
 use hypsicare_mcp::Limits;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -484,4 +486,41 @@ fn unknown_session_metric_and_run_give_the_same_refusal_as_unshared() {
     }
     let malformed = c.call("list_metrics", json!({"session": "../../etc/passwd"}));
     assert!(malformed.is_error);
+}
+
+#[test]
+fn a_test_whose_view_was_moved_says_so_in_the_list_and_only_that_one() {
+    let env = Env::new();
+    let mut rec = Rec::start(&env.store, 1, T0, 'a');
+    let mut bench = |start_ms: i64, notes: Vec<String>| {
+        let run = rec.next_run();
+        let spec = TestSpec::new(TestKind::GpuMooseBench, "Hypsi Bench");
+        rec.w.append(&Record::TestStarted { run: run.clone(), spec: spec.clone(), ts: common::ts(start_ms) }).unwrap();
+        let mut result = TestResult::with_verdict(
+            run.clone(),
+            spec,
+            common::ts(start_ms),
+            common::ts(start_ms + common::SEC),
+            Verdict::CompletedNoErrors,
+        );
+        result.notes = notes;
+        rec.w.append(&Record::TestFinished(result)).unwrap();
+        run
+    };
+    let moved = bench(T0 + common::SEC, vec![format!("{VIEW_MOVED_NOTE}: 3 of 60 frames")]);
+    let still = bench(T0 + 3 * common::SEC, vec!["an ordinary note".to_string()]);
+    let recorded = bench(T0 + 5 * common::SEC, vec![format!("{}7", hypsicare_core::SCENE_REVISION_NOTE)]);
+    let session = rec.finish(EndReason::CleanStop);
+    env.grant(Scope::All);
+    let mut c = Client::ready(&env);
+
+    let tests = c.call("list_test_results", json!({"session": session.as_str()}));
+    tests.ok();
+    let of =
+        |run: &str| tests.data["tests"].as_array().unwrap().iter().find(|t| t["run"] == run).expect("listed").clone();
+    assert_eq!(of(&moved.0)["view_moved"], true);
+    assert_eq!(of(&still.0).get("view_moved"), None);
+    // a Hypsi Bench run always says which scene it drew, `null` when its result does not
+    assert_eq!(of(&still.0).get("scene_revision"), Some(&serde_json::Value::Null));
+    assert_eq!(of(&recorded.0)["scene_revision"], 7);
 }

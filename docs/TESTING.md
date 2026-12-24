@@ -211,7 +211,7 @@ HYPSICARE_HW_TESTS=1 HYPSICARE_HW_DISK_DIR=/path/on/a/real/disk \
   cargo test -p hypsicare-engines --test hardware -- --ignored --test-threads=1
 ```
 
-Real GPU load is not in this file. The bounded real-GPU smoke is the `hardware_smoke` example of `hypsicare-gpu` (Moose Bench Calf preset, at most 300 frames offscreen, a 64 MiB VRAM test and a short compute test, clamped so it cannot become a stress run):
+Real GPU load is not in this file. The bounded real-GPU smoke is the `hardware_smoke` example of `hypsicare-gpu` (Hypsi Bench 720p preset, at most 300 frames offscreen, a 64 MiB VRAM test and a short compute test, clamped so it cannot become a stress run):
 
 ```bash
 cargo run --release -p hypsicare-gpu --example hardware_smoke -- --frames 300
@@ -246,8 +246,8 @@ Use a directory you own. Screenshots are rendered on the software adapter and do
 ## What the GUI test coverage does not show
 
 - Only some views have test files. Check `crates/hypsicare-app/tests/` for the current list.
-- No test opens a window. A windowed launch of the GUI was never tested on a real display or compositor.
-- Real-hardware behaviour of the Moose Bench is checked only by the one bounded smoke run above (Calf, 300 frames, offscreen, not comparable). Runs on lavapipe are marked `"comparable": false`. See [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md) for the bench's intent.
+- No automated test opens a window. Windowed runs were made by hand-driven scripts on private KWin (Wayland) virtual desktops on one NVIDIA machine; other compositors, X11 and real monitors were not tested.
+- Real-hardware behaviour of Hypsi Bench was checked by the bounded smoke run above (720p preset, 300 frames, offscreen, not comparable; it drew the earlier moose scene) and later, outside the test suite, on an RTX 3080 Ti: frame timings of all four presets and full-length offscreen runs of 1080p, 1440p and 4K. Runs on lavapipe are marked `"comparable": false`. See [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md) for the bench's intent.
 - The live network view was not run against a real network in the review. See `docs/evidence/reviews/wave2b/views-network.md`.
 - The polkit prompt of the privileged helper was never exercised; the helper's behaviour is tested as root-less refusals and with fake tools.
 - The MCP server is tested with scripted clients over stdio and HTTP. No live AI client was connected (see [MCP_SETUP.md](MCP_SETUP.md)).

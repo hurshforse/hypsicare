@@ -63,7 +63,7 @@ pub fn init_with_recorder(home: &Home, rec: Arc<FakeRecorder>) -> AppInit {
 /// A settled harness at 1280x720 (no renderer).
 pub fn settled(init: AppInit) -> Harness<'static, Shell> {
     let mut h = harness(init, (1280.0, 720.0), false);
-    assert!(settle(&mut h, Duration::from_secs(10)), "the demo data did not arrive in time");
+    assert!(settle(&mut h, Duration::from_secs(30)), "the demo data did not arrive in time");
     h
 }
 

@@ -19,7 +19,8 @@ The suite has these programs:
 ## Status
 
 Version 0.1.0, first release. Every view in the navigation is implemented. Some parts are verified only
-with fixtures, scripted commands or synthetic data, and no windowed launch of the GUI was ever tested. The
+with fixtures, scripted commands or synthetic data, and the GUI has been run in windows only on private KWin
+(Wayland) virtual desktops. The
 [known limitations](#known-limitations) section and
 [docs/evidence/KNOWN_LIMITATIONS.md](docs/evidence/KNOWN_LIMITATIONS.md) list them. The evidence behind
 the release is summarised in [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
@@ -219,14 +220,16 @@ Some other tools are used when present: `journalctl` for journal events, `nvidia
 The complete, grouped list is [docs/evidence/KNOWN_LIMITATIONS.md](docs/evidence/KNOWN_LIMITATIONS.md). The
 ones that matter most when you use the program:
 
-- **No window was ever opened in testing.** The GUI was tested offscreen with a software renderer only.
-  Window decorations, clipboard, drag handling and the Wayland and X11 behaviour are untested.
+- **Windows were tested in one setup.** The GUI ran in windows on private KWin (Wayland) virtual desktops on
+  one machine with one NVIDIA card. Other compositors, X11, a real monitor, the clipboard and other graphics
+  cards are untested. Most other GUI testing was offscreen with a software renderer.
 - **The polkit prompt was never exercised.** The helper's refusal paths are tested; a real authentication
   dialog was not. That covers the Storage "Unlock SMART read" and self-test buttons and the Hardware
   "Unlock" for memory module details. The latter is enabled only when `pkexec` and the packaged helper are
   installed; otherwise the view shows the command to run yourself.
-- **Hypsi Bench.** The feathered scene was tested on a software Vulkan adapter. The previous moose
-  scene used different geometry and shaders. Its scores and hardware results do not transfer.
+- **Hypsi Bench.** The feathered scene was run on a software Vulkan adapter and on one RTX 3080 Ti (frame
+  timings of all four presets; full-length runs of 1080p, 1440p and 4K). The previous moose scene used different
+  geometry and shaders. Its scores and hardware results do not transfer.
 - **Stress tests.** The CPU, RAM, storage, GPU and network engines were run only in bounded form on real
   hardware. Thermal behaviour and failure detection under sustained maximum load are unproven.
 - **GPU coverage.** The live evidence is one NVIDIA machine. AMD and Intel collectors are tested with

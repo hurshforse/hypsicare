@@ -1,6 +1,8 @@
 //! journald reader: `journalctl --output=json` through a [`CommandRunner`], argv only.
 //!
 //! * `--all` is always passed, otherwise fields over 4 KiB come back as `null`.
+//! * A read without a cursor asks for the newest entries first (`--reverse`): the capture cap keeps the
+//!   beginning of the output, which in journal order would drop the most recent events.
 //! * Time ranges use `--since=@<unix seconds>` so locale and time zone never matter.
 //! * Field values may be strings, arrays of byte values (binary / invalid UTF-8) or arrays of those
 //!   (repeated fields); every shape is decoded without panicking.
@@ -97,7 +99,8 @@ impl JournalReader {
         if !out.exit.success() {
             return Reading::Unavailable(missing_from_tool("journalctl", &out.stderr_lossy()));
         }
-        let mut batch = parse_journal_output(&out.stdout, out.stdout_truncated || out.output_incomplete, q.limit);
+        let cut = out.stdout_truncated || out.output_incomplete;
+        let mut batch = parse_journal_output(&out.stdout, cut, q.limit, newest_first(q));
         // journalctl widens `--since/--until` to whole seconds and matches `--unit` against subject fields
         // (`COREDUMP_UNIT`, `OBJECT_SYSTEMD_UNIT`); re-apply the exact window, severity, boot and kernel
         // filters here but leave unit matching to journalctl.
@@ -146,8 +149,9 @@ pub fn journal_args(q: &EventQuery, user: bool) -> Result<Vec<String>, Missing> 
             a.push(format!("--after-cursor={c}"));
         }
         None => {
-            if q.limit > 0 {
+            if newest_first(q) {
                 a.push(format!("--lines={}", q.limit));
+                a.push("--reverse".into());
             }
         }
     }
@@ -156,6 +160,12 @@ pub fn journal_args(q: &EventQuery, user: bool) -> Result<Vec<String>, Missing> 
         a.push("_TRANSPORT=kernel".into());
     }
     Ok(a)
+}
+
+/// Whether journalctl is asked for the newest entries first: a read of "the newest `limit`". A read that
+/// resumes after a cursor keeps journal order, so that a cut answer is continued where it stopped.
+fn newest_first(q: &EventQuery) -> bool {
+    q.after_cursor.is_none() && q.limit > 0
 }
 
 fn valid_unit_arg(u: &str) -> bool {
@@ -172,14 +182,16 @@ fn valid_cursor(c: &str) -> bool {
         && c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b';' | b'_' | b'-' | b'.'))
 }
 
-fn parse_journal_output(stdout: &[u8], truncated_by_cap: bool, limit: usize) -> EventBatch {
+/// The entries of `stdout`, oldest first; `newest_first` says which way round journalctl printed them.
+fn parse_journal_output(stdout: &[u8], truncated_by_cap: bool, limit: usize, newest_first: bool) -> EventBatch {
     let mut batch = EventBatch::default();
     let mut lines: Vec<&[u8]> = stdout.split(|b| *b == b'\n').collect();
     if truncated_by_cap {
         // The last line may be cut in the middle: never parse it.
         lines.pop();
         batch.truncated = true;
-        batch.notes.push("journalctl output exceeded the capture cap; the oldest or newest entries are missing".into());
+        let which = if newest_first { "oldest" } else { "newest" };
+        batch.notes.push(format!("journalctl output exceeded the capture cap; the {which} entries are missing"));
     }
     for raw in lines {
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -195,6 +207,9 @@ fn parse_journal_output(stdout: &[u8], truncated_by_cap: bool, limit: usize) -> 
             Some(e) => batch.events.push(e),
             None => batch.malformed += 1,
         }
+    }
+    if newest_first {
+        batch.events.reverse();
     }
     if limit > 0 && batch.events.len() > limit {
         let drop = batch.events.len() - limit;
@@ -522,9 +537,15 @@ mod tests {
         assert!(journal_args(&q, true).expect("args").contains(&"--boot=189bff635f8a467082e6b9d112526aff".to_string()));
     }
 
+    /// `stdout` is in journal order; asked with `--reverse`, it is printed the other way round, as journalctl does.
     fn reader_with(stdout: &str, args: &[&str]) -> (Arc<ScriptedCommandRunner>, JournalReader) {
         let r = Arc::new(ScriptedCommandRunner::new());
-        r.ok("journalctl", args, stdout);
+        let printed = if args.contains(&"--reverse") {
+            stdout.lines().rev().map(|l| format!("{l}\n")).collect()
+        } else {
+            stdout.to_string()
+        };
+        r.ok("journalctl", args, &printed);
         let runner: Arc<dyn CommandRunner> = r.clone();
         (r, JournalReader::new(runner))
     }
@@ -566,7 +587,7 @@ mod tests {
     fn capture_cap_drops_partial_last_line() {
         let good = entry(json!("one"), json!({})).to_string();
         let partial = &good[..good.len() / 2];
-        let out = parse_journal_output(format!("{good}\n{partial}").as_bytes(), true, 0);
+        let out = parse_journal_output(format!("{good}\n{partial}").as_bytes(), true, 0, false);
         assert_eq!(out.events.len(), 1);
         assert_eq!(out.malformed, 0);
         assert!(out.truncated);
@@ -758,5 +779,58 @@ mod tests {
         });
         let Reading::Value(s) = res else { panic!("follow failed") };
         assert_eq!((s.delivered, s.malformed), (1, 1));
+    }
+
+    /// A busy journal prints more than the capture keeps. The newest entries must be the ones that survive.
+    #[test]
+    fn output_above_the_cap_keeps_the_newest_entries() {
+        use hypsicare_core::{CommandOutput, ExitInfo};
+        const CAP: usize = 4096;
+        const TOTAL: u64 = 100;
+        let q = EventQuery { limit: 50, ..EventQuery::default() };
+        let args = journal_args(&q, false).expect("args");
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let runner = ScriptedCommandRunner::new();
+        runner.callback("journalctl", &argv, |spec| {
+            // what journalctl does with these arguments, and the runner with its cap
+            let reverse = spec.argv().iter().any(|a| a == "--reverse");
+            let mut newest: Vec<u64> = (TOTAL - 50..TOTAL).collect();
+            if reverse {
+                newest.reverse();
+            }
+            let mut stdout: Vec<u8> = newest
+                .iter()
+                .map(|n| {
+                    let v = entry(
+                        json!(format!("event {n}")),
+                        json!({"__CURSOR": format!("s=abc;i={n}"), "__REALTIME_TIMESTAMP": format!("{}", 1_000_000 + n * 1000)}),
+                    );
+                    format!("{v}\n")
+                })
+                .collect::<String>()
+                .into_bytes();
+            let cut = stdout.len() > CAP;
+            stdout.truncate(CAP);
+            Ok(CommandOutput {
+                exit: ExitInfo { code: Some(0), signal: None },
+                stdout,
+                stderr: Vec::new(),
+                stdout_truncated: cut,
+                stderr_truncated: false,
+                output_incomplete: false,
+                timed_out: false,
+                cancelled: false,
+                duration: Duration::ZERO,
+            })
+        });
+        let reader = JournalReader::new(Arc::new(runner)).with_output_cap(CAP);
+        let Reading::Value(batch) = reader.read(&q, &CancelToken::new()) else { panic!("unavailable") };
+        assert!(batch.truncated);
+        let messages: Vec<&str> = batch.events.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages.last(), Some(&"event 99"), "{messages:?}");
+        assert!(messages.len() > 1 && messages.len() < 50);
+        assert!(batch.events.windows(2).all(|w| w[0].ts.wall_ms < w[1].ts.wall_ms), "oldest first");
+        assert_eq!(batch.next_cursor.as_deref(), Some("s=abc;i=99"), "a follow resumes after the newest");
+        assert!(batch.notes.iter().any(|n| n.contains("oldest entries are missing")), "{:?}", batch.notes);
     }
 }

@@ -204,6 +204,65 @@ fn a_virtual_device_names_the_drives_behind_it_and_links_to_them() {
     assert!(wait_for(&mut h, "Drive reports: passed"));
 }
 
+/// Clicks a row that may be scrolled out of the device list or the page.
+fn pick(h: &mut Harness<'static, Shell>, device: &str) {
+    h.get_by_label(device).scroll_to_me();
+    h.run_steps(8);
+    click(h, device);
+}
+
+/// `true` when a node with `label` lies wholly inside a window of `height` points.
+fn in_view(h: &Harness<'static, Shell>, label: &str, height: f32) -> bool {
+    h.query_all_by_label_contains(label).any(|n| {
+        let r = n.rect();
+        r.top() >= 0.0 && r.bottom() <= height
+    })
+}
+
+#[test]
+fn a_drive_with_findings_says_so_on_the_first_screen_and_leads_to_them() {
+    for (w, height) in [(1280.0, 800.0), (800.0, 600.0)] {
+        let (mut h, _home) = open_storage_sized((w, height), false, None);
+        pick(&mut h, "sdb");
+        assert!(wait_for(&mut h, "findings, most serious:"), "{w}x{height}");
+        h.run_steps(6);
+        assert!(in_view(&h, "findings, most serious:", height), "{w}x{height}: the line is off screen");
+        assert!(!in_view(&h, "not a certification of the drive", height), "the Findings card starts further down");
+        // the short-list layout repeats the line above the list: press the one that is on screen
+        let link = h
+            .query_all_by_label_contains("findings, most serious:")
+            .find(|n| n.rect().top() >= 0.0 && n.rect().bottom() <= height)
+            .expect("the line");
+        link.click();
+        h.run_steps(8);
+        assert!(in_view(&h, "Findings", height), "{w}x{height}: the link did not reach the findings");
+    }
+}
+
+#[test]
+fn a_short_list_layout_names_the_selected_drive_above_the_list() {
+    let (mut h, _home) = open_storage_sized((800.0, 600.0), false, None);
+    h.run_steps(4);
+    for label in ["Selected drive", "Drive reports: passed", "Show details"] {
+        assert!(in_view(&h, label, 600.0), "{label} is not on the first screen");
+    }
+    click(&mut h, "Show details");
+    h.run_steps(8);
+    assert!(in_view(&h, "Class from:", 600.0), "Show details did not scroll to the drive's panels");
+}
+
+#[test]
+fn beside_the_panels_the_device_list_keeps_the_height_of_the_page() {
+    for size in [(1920.0, 1080.0), (2560.0, 1440.0)] {
+        let (mut h, _home) = open_storage_sized(size, false, None);
+        h.run_steps(4);
+        // the last rows of the list: they are out of it when the list is cut to a couple of rows
+        for row in ["sde", "zram0", "/tmp"] {
+            assert!(in_view(&h, row, size.1), "{size:?}: {row} is not on screen");
+        }
+    }
+}
+
 /// Writes screenshots of selected drives when `HYPSICARE_SHOT_DIR` names a directory; does nothing otherwise.
 #[test]
 fn screenshots_when_asked() {
@@ -211,16 +270,26 @@ fn screenshots_when_asked() {
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
     for (theme, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
-        for (device, size) in [("sdb", (1280.0, 2400.0)), ("sda", (1280.0, 1500.0)), ("dm-0", (1280.0, 900.0))] {
+        for (device, size) in [
+            ("sdb", (1280.0, 2400.0)),
+            ("sdb", (1280.0, 800.0)),
+            ("sdb", (800.0, 600.0)),
+            ("sda", (800.0, 600.0)),
+            ("sda", (1280.0, 1500.0)),
+            ("dm-0", (1280.0, 900.0)),
+            ("sdb", (480.0, 5000.0)),
+            ("sda", (800.0, 3000.0)),
+            ("dm-0", (640.0, 2200.0)),
+        ] {
             let (mut h, _home) = open_storage_sized(size, true, Some(theme));
-            click(&mut h, device);
+            pick(&mut h, device);
             wait_for(&mut h, if device == "dm-0" { "Backed by" } else { "Health" });
             h.run_steps(3);
             let img = h.render().expect("render");
-            img.save(dir.join(format!("storage-{device}-{name}.png"))).expect("save");
+            img.save(dir.join(format!("storage-{device}-{}x{}-{name}.png", size.0, size.1))).expect("save");
         }
-        // A self-test in progress.
-        let (mut h, _home) = open_storage_sized((1280.0, 2600.0), true, Some(theme));
+        // A self-test in progress, narrow.
+        let (mut h, _home) = open_storage_sized((480.0, 3600.0), true, Some(theme));
         click(&mut h, "Short");
         click(&mut h, "Start short self-test");
         wait_for(&mut h, "self-test running");

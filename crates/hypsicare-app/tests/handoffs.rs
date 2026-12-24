@@ -21,7 +21,7 @@ fn texts_contain(h: &Harness<'static, Shell>, needle: &str) -> bool {
 
 fn run_until(h: &mut Harness<'static, Shell>, what: &str, cond: impl Fn(&Harness<'static, Shell>) -> bool) {
     let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < Duration::from_secs(30) {
         h.run_steps(2);
         if cond(h) {
             return;

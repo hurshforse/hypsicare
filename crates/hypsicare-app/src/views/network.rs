@@ -32,12 +32,27 @@ use crate::nav::ViewId;
 use crate::services::jobs::Async;
 use crate::theme;
 use crate::units::format_utc_clock;
-use crate::widgets::{StateHints, caption, describe_missing, page_title, state_label};
+use crate::widgets::{StateHints, WidthClass, caption, describe_missing, page_header, state_label, text_measure};
 use egui::{RichText, Ui};
 use hypsicare_net::NetworkSnapshot;
 use provider::{Env, NetProvider};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// A faint caption that may be long (the free text of a reason), held to the text measure.
+fn detail_prose(ui: &mut Ui, text: impl Into<String>) {
+    let color = theme::current(ui.ctx()).tokens.text_faint;
+    small_prose(ui, color, text);
+}
+
+/// Caption-sized running text, held to the text measure.
+fn small_prose(ui: &mut Ui, color: egui::Color32, text: impl Into<String>) {
+    let w = (text_measure(ui) * theme::SIZE_CAPTION / theme::SIZE_BODY).min(ui.available_width());
+    ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
+        ui.set_max_width(w);
+        ui.add(egui::Label::new(RichText::new(text).size(theme::SIZE_CAPTION).color(color)).wrap());
+    });
+}
 
 /// How often the interface, route and socket snapshot is re-read while the view is open, in seconds.
 const REFRESH_SECS: f64 = 10.0;
@@ -121,16 +136,28 @@ impl NetworkView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, now: f64) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, self.title());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
-                    self.refresh(ctx, now);
-                }
-                ui.checkbox(&mut self.show_virtual, "Show virtual interfaces");
-                ui.checkbox(&mut self.show_ssid, "Show Wi-Fi network names");
-            });
+        // In a compact window the boxes go on their own row, so that Refresh stays beside the title as on every
+        // other screen.
+        let compact = WidthClass::of_ui(ui).is_compact();
+        let boxes = |ui: &mut Ui, ssid: &mut bool, virt: &mut bool| {
+            ui.checkbox(ssid, "Show Wi-Fi network names")
+                .on_hover_text("Network names and access point addresses are hidden until you ask");
+            ui.checkbox(virt, "Show virtual interfaces")
+                .on_hover_text("Also show loopback, bridge, VLAN and other virtual interfaces");
+        };
+        let (mut ssid, mut virt) = (self.show_ssid, self.show_virtual);
+        page_header(ui, &t, "Network", "Is the connection working, and where does it break?", |ui| {
+            if !compact {
+                boxes(ui, &mut ssid, &mut virt);
+            }
+            if ui.button("Refresh").on_hover_text("Reads the network state again; no packet is sent").clicked() {
+                self.refresh(ctx, now);
+            }
         });
+        if compact {
+            ui.horizontal_wrapped(|ui| boxes(ui, &mut ssid, &mut virt));
+        }
+        (self.show_ssid, self.show_virtual) = (ssid, virt);
         ui.horizontal_wrapped(|ui| {
             let label = self.provider.as_ref().map_or("", |p| p.label());
             if label == "demo" {
@@ -151,7 +178,7 @@ impl NetworkView {
                     );
                 }
                 None => {
-                    caption(ui, "Reading the network state\u{2026}");
+                    crate::widgets::loading(ui, "Reading the network state\u{2026}");
                 }
             }
         });
@@ -184,7 +211,7 @@ impl View for NetworkView {
         self.guided.poll(ctx);
         self.throughput.poll(ctx);
         let t = ctx.tokens();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("network-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE);
             self.header(ui, ctx, now);
             ui.add_space(theme::SPACE);
@@ -192,11 +219,11 @@ impl View for NetworkView {
             let opts = cards::CardOptions { show_ssid: self.show_ssid, show_virtual: self.show_virtual };
             match (self.snapshot.value(), self.snapshot.error()) {
                 (Some(snap), _) => {
-                    cards::show(ui, ctx, snap, opts);
                     let env = Env { provider: &provider, snapshot: Some(snap) };
                     let (g_busy, t_busy) = (self.guided.running(), self.throughput.running());
                     self.guided.show(ui, ctx, &env, t_busy);
                     ui.add_space(2.0 * theme::SPACE);
+                    cards::show(ui, ctx, snap, opts);
                     self.throughput.show(ui, ctx, &env, g_busy);
                     ui.add_space(2.0 * theme::SPACE);
                     self.tables.show_routes(ui, ctx, snap);
@@ -208,6 +235,9 @@ impl View for NetworkView {
                 (None, Some(e)) => {
                     state_label(ui, &describe_missing(e, &StateHints::thing("network state")));
                     ui.label(RichText::new(&e.detail).color(t.text_dim));
+                    if ui.button("Try again").clicked() {
+                        self.refresh(ctx, now);
+                    }
                     // The tests do not depend on the snapshot: they stay available.
                     let env = Env { provider: &provider, snapshot: None };
                     let (g_busy, t_busy) = (self.guided.running(), self.throughput.running());
@@ -218,6 +248,7 @@ impl View for NetworkView {
                 (None, None) => paint::waiting_label(ui),
             }
             ui.add_space(theme::SPACE);
+            crate::widgets::layout::follow_into(ui);
         });
     }
 }

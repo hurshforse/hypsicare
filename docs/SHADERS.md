@@ -9,6 +9,7 @@ Nothing here is copied from another project; the technique references are given 
 |---|---|---|
 | `strand_rest.wgsl` | strand, sim | shared declarations |
 | `common.wgsl` | strand, surface | shared declarations |
+| `blit.wgsl` | live preview | vertex + fragment |
 | `strands.wgsl` | Hypsi Bench | vertex + fragment |
 | `surface.wgsl` | Hypsi Bench | vertex + fragment |
 | `sim.wgsl` | Hypsi Bench | compute |
@@ -17,17 +18,27 @@ Nothing here is copied from another project; the technique references are given 
 | `verify.wgsl` | GPU compute test, VRAM test | compute |
 | `vram_pattern.wgsl` | VRAM test | compute |
 
-Modules as built by `moose/render.rs`: **strands** = `strand_rest + common + strands`, **surfaces** =
-`common + surface`, **sim** = `strand_rest + sim`.
+Modules as built by `moose/render.rs`: **strands** = `strand_rest + constants + common + strands`,
+**surfaces** = `common + constants + floor capsules + surface`, **sim** = `strand_rest + sim`. The generated
+constants carry the values that the Rust side and the shaders share (floor height, facing limits, plume sizes,
+merge shading), so that each is written once, in Rust.
 
 ## Hypsi Bench
+
+The animal is a few closed triangle meshes: a skin, several thousand feathers (5,110 at every mesh quality)
+and solid parts (beak, claws, eyes, lids). Barb strands lie on the feathers and fray their edges. Figures for
+each preset are in [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md).
 
 ### Frame structure
 
 1. `sim_main` (compute, only when the simulation is not Off)
-2. one depth-only pass per shadow layer: body meshes (not eyes/lids) + guard strands
-3. reflection pass at half resolution, 1 sample (when reflection is not Off)
-4. main pass into an `Rgba16Float` HDR target (MSAA, resolved): floor, meshes, guard strands, underfur strands
+2. one depth-only pass per shadow layer (1 layer: key; or 3: key and both rims). All layers draw the body,
+   solid-detail meshes (not eyes or lids); only the key layer also draws the guard strands.
+3. reflection pass at half resolution, 1 sample (when reflection is not Off): all meshes, plus the guard
+   strands with "Body and fur"
+4. main pass into an `Rgba16Float` HDR target (MSAA, resolved), in this order: backdrop, solid meshes, the
+   plumage mesh, guard and underfur strands, floor. The floor comes last so that it is shaded only where the
+   animal does not cover it.
 5. tonemap pass into the `Rgba8UnormSrgb` output texture
 
 ### Bind groups
@@ -36,139 +47,143 @@ Modules as built by `moose/render.rs`: **strands** = `strand_rest + common + str
 |---|---|---|---|
 | 0 | 0 | `Globals` uniform (688 B, one buffer per pass: main, reflection, 3 shadow layers) | V+F |
 | 0 (tonemap only) | 1 | resolved HDR texture | F |
-| 1 | 0 | shadow maps, `texture_depth_2d_array` (1 or 3 layers, `Depth32Float`) | F |
-| 1 | 1 | reflection texture (`Rgba16Float`, half resolution; 1x1 black when unused or while it is being rendered) | F |
+| 1 | 0 | shadow maps, `texture_depth_2d_array` (1 or 3 layers, `Depth32Float`) | V+F (strands are lit per vertex) |
+| 1 | 1 | reflection texture (`Rgba16Float`, half resolution; 1x1 black when reflection is off or while it is being rendered) | F |
 | 1 | 2 | linear clamp sampler | F |
 | 2 | 0 | `roots: array<Root>` storage (read-only), one buffer per chunk of at most 2^20 roots | V |
 | 2 | 1 | `disp: array<vec4>` guide displacements (read-only; written by the simulation) | V |
 | 3 | 0 | `Material` uniform (kind, roughness, F0) | F |
 
-`Globals` (`scene.rs::GlobalsU` mirrors it exactly) holds the view-projection of the pass, camera position and
-`tan(fov/2)`, the three shadow view-projections, the five lights (rectangle half-extents, cone angles,
-axes), shadow-map parameters, the frame time and turntable angle, screen size, flags (shadow layer mask,
-reflection-available bit 31, simulation mask, alpha-to-coverage, guide segments), strand parameters and
-exposure/fade distances. Using one `Globals` per pass is how the same vertex code serves the camera, the
-mirrored reflection camera and the light cameras.
+`Globals` (`scene.rs::GlobalsU` mirrors it exactly) holds the view-projection of the pass, the eye position and
+`tan(fov/2)`, the three shadow view-projections, the five lights (rectangle half sizes, cone angles, axes),
+shadow-map parameters, the frame time, turntable angle, facing limit and lighting quality, screen size, flags
+(shadow layer mask, reflection-available bit 31, simulation mask, alpha-to-coverage, guide segments), strand
+segment counts, pixel footprint and alpha floor, and exposure and reflection fade height. One `Globals` per pass
+lets the same vertex code serve the camera, the mirrored camera and the lights.
+
+### Vertex format
+
+40 bytes a vertex: position (3 floats), colour (RGBA8: sqrt-encoded pigment; on feathers alpha is the position
+across the vane), normal (3 floats), `attr` (float: 0 on skin and solid parts, 1 + position along the shaft on
+feathers), `shaft` (Snorm8x4: shaft direction; the fourth byte packs a free-quill bit, a blunt-tip bit and a
+five-bit merge value) and `plume` (Unorm8x4: seed, barb count, hidden fraction, half width).
+
+The merge value says how far a feather melts into its neighbours (body contour feathers high, flight and tail
+feathers low). It sets how strong the root-to-tip brightness, pale edge, overlap shade and midrib crease are.
 
 ### `strand_rest.wgsl`
 
-Purpose: the 64-byte `Root` record (matches `coat.rs::Root`) and the analytic rest curve
-`rest_point(root, t)`. A strand is *not* stored as vertices: it is a root position, a direction, a length, a
-gravity droop `bend`, a clump offset and two guide-hair indices. Its polyline is evaluated on the fly in the
-vertex shader and, with identical code, in the simulation shader. That is what keeps 16 M strands within
-about 1 GiB of roots instead of ~13 GiB of explicit vertices.
+The 64-byte `Root` record (matches `coat.rs::Root`) and the rest curve `rest_point(root, t)`. A strand is not stored
+as vertices: it is a root position, a direction, a length, a gravity droop, a clump offset, two guide indices with a
+weight, two packed words, a seed and flags (underfur, down, free quill, merge value, vane normal). `col_root` is the
+colour and the exposure at the root; `col_tip` holds no colour but the feather coordinates (`u` at the root and at
+the end, `|x|` at the root) and the exposure at the end. The curve is evaluated in the vertex shader and, with the
+same code, in the simulation shader.
 
-Technique: `p(t) = pos + dir*len*t + down*bend*len*t^2 + clump*0.04*t^2`; underfur adds a two-octave helix
-(crimp). Colours are sqrt-encoded RGBA8 (`dec_color` squares them back to linear).
+`p(t) = pos + dir*len*t + down*bend*len*t^2 + clump*0.04*t^2`. Down (every fifth underfur strand) adds a
+two-octave helical crimp. The colour is sqrt-encoded RGBA8 (`dec_color` squares it back to linear).
 
 ### `common.wgsl`
 
-Purpose: `Globals`, light model, shadow lookup, BRDF helpers, filmic curve.
+`Globals`, the lights, the shadow lookup, the film curve and the feather lighting.
 
-* `shadow_transmittance`: depth-difference transmittance (a deep-shadow approximation): the occluder depth
-  is read from the shadow map, `T = exp(-(z_receiver - z_occluder - bias) / lambda)`. Fur uses
-  `lambda = 2.2 cm` so it darkens toward the root and rim light glows through the outer centimetres; hard
-  surfaces use millimetres. Filter by lighting quality: 1 tap / bilinear / 4x4 tent.
-* `light_radiance`, `rect_point`, `rect_specular`: fixed rectangular area lights approximated as spot lights
-  with a rectangular specular highlight (closest point of the rectangle to the reflection ray, widened GGX lobe
-  with energy normalisation), the basis of the window-shaped catchlights.
-* `aces`: Narkowicz's fit of the ACES filmic curve.
+* `shadow_transmittance`: depth-difference transmittance, `T = exp(-max(z_receiver - z_occluder - bias, 0) /
+  lambda)`. Plumage uses `lambda` = 6 mm, solid parts 8 mm and the floor 3 mm. Taps: 1, a bilinear 2x2, or a
+  4x4 tent, by lighting quality; the rim lights on feather surfaces use at most the 2x2. Strands always take one
+  tap.
+* `light_radiance`, `rect_point`, `rect_specular`: five fixed rectangular lights, treated as spot lights with a
+  rectangular highlight (closest point of the rectangle to the reflection ray, widened GGX lobe).
+* `plume_exposure`, `plume_pigment`, `plume_merge`: the shade under the row in front, and the colour along and
+  across a vane. Feathers and strands use the same functions, so a barb matches the vane under it.
+* `plume_light`, shared by feathers and strands: a sky-coloured room light (warmer on pale feathers), and for
+  each light a wrapped diffuse term, a sheen along the barb direction, light coming through from behind, and a
+  teal tint of green feathers towards grazing angles. A cast shadow leaves at least half of a direct light.
+* `studio` (backdrop colour) and `film`: a filmic curve applied to the brightest channel, so hue is kept below
+  the shoulder and highlights go to white above it.
 * References: Karis, "Real Shading in Unreal Engine 4" (2013) for the representative-point method and GGX;
-  Lokovic and Veach, "Deep Shadow Maps" (2000) for the transmittance idea; Narkowicz, "ACES Filmic Tone
-  Mapping Curve" (2016).
+  Lokovic and Veach, "Deep Shadow Maps" (2000) for the transmittance idea; Kajiya and Kay, "Rendering Fur with
+  Three Dimensional Textures" (1989) for the sheen along a fibre.
 
 ### `strands.wgsl`
 
-Purpose: strand ribbons and hair shading.
+Barb strands as camera-facing ribbons.
 
-* **Vertex** (`vs_strand`): no vertex buffer. Instance = strand (`instance_index` indexes the chunk's `roots`),
-  vertex `vi` -> segment `vi/2`, side `vi&1`; drawn as a triangle strip of `2*(segments+1)` vertices.
-  The point is `rest_point` plus the displacement interpolated from the strand's two guide hairs (weights
-  `guide_w`), scaled by `len / guide_len`. The ribbon is expanded perpendicular to both tangent and view
-  vector (camera-facing; no geometry shader). Width: 90 um guard / 50 um underfur, tapering by 65 % to the tip,
-  never narrower than the pixel footprint; a strand thinner than a pixel is faded by a coverage value
-  (`uv.z`, floored at `alpha floor`) instead of being aliased.
-* **Fragment** (`fs_strand`): dual-lobe hair shading in the Marschner tradition using shifted-tangent
-  lobes: primary reflection **R** (white, tangent shifted toward the root) and secondary **TRT** (tinted by the
-  strand colour, shifted toward the tip), each shifted by a per-strand random amount so highlights sparkle
-  instead of banding; Kajiya-Kay diffuse with wrap; a forward-scattering term that lets a light behind the
-  strand glow through it (the rim effect); root ambient occlusion from the normalised strand parameter plus a soft ground occlusion over the lowest
-  55 cm; the rim lights' transmission term uses a tint capped at the luminance of the feather tips to preserve highlights; shadow
-  transmittance per lit light. The cylinder normal comes from the ribbon's across-coordinate.
-* **Order independence**: no sorted blending. With MSAA the coverage value goes to the alpha output and the
-  pipeline enables alpha-to-coverage; with 1 sample (and in the reflection pass) a deterministic per-pixel hash
-  dither discards instead. This is what makes frame N bit-identical on repeat.
-* The shadow pipelines use only the vertex stage (depth only); their `Globals` carry the light's matrices
-  and its position as `cam_pos` so the ribbons face the light.
-* References: Marschner et al., "Light Scattering from Human Hair Fibers" (2003); Kajiya and Kay,
-  "Rendering Fur with Three Dimensional Textures" (1989); AMD TressFX for the strand-as-ribbon expansion
-  idea (nothing copied).
+* **Vertex** (`vs_strand`): no vertex buffer. One instance is a batch of strands; the index buffer lists two
+  triangles for each segment of each strand. The point is the rest curve plus the displacement of the two guide
+  strands, limited to a share of the barb's length and never into the vane it lies on.
+* **Width**: 1 mm for a guard barb (a barb with its barbules), 50 um for underfur, tapering by 65 % to the tip,
+  never narrower than the pixel footprint; a thinner strand keeps a coverage value (at least 0.35), which also
+  fades by 60 % towards its tip.
+* **Segments drawn**: 2 at least, up to the simulated count of the density, by the pixel size (more when zoomed
+  in). Shadow and reflection passes draw 2.
+* **Shortened barbs**: a guard barb much narrower than a pixel ends on its vane instead of past the edge: it is
+  drawn to 60 % of its length where 1 mm covers 0.3 of a pixel or less, and whole from 0.7.
+* **Skipped barbs** (decided at the root, the whole ribbon): a barb whose vane faces well away from the eye of
+  the pass (cosine below -0.6, about 127 degrees; -0.9 for barbs rooted near a vane's edge; -0.45 for the other
+  barbs of merged contour feathers). Guard barbs of free quills are never skipped for this; their underfur is.
+  The main pass of a view zoomed in draws every facing. The reflection pass also skips barbs above its fade height.
+* **Lighting**: per vertex, with `plume_light`; the colour is interpolated.
+* **No sorted blending**: with MSAA the coverage goes to alpha and the pipeline uses alpha-to-coverage; with 1
+  sample (and in the reflection pass) a fixed per-pixel hash dither discards instead.
+* The shadow pass uses only the vertex stage, with the light's matrices, and moves guard barbs 2 cm away from
+  the light so that the fringe does not comb the feather below.
 
 ### `surface.wgsl`
 
-Purpose: opaque surfaces and the final pass.
+Meshes, floor, backdrop and tonemap.
 
-* `vs_mesh` and `fs_mesh` use vertex RGB for pigment. On feather surfaces, alpha encodes the
-  transverse coordinate and the fourth attribute stores one plus the longitudinal coordinate.
-  Screen derivatives filter the barb pattern and reconstruct the shaft tangent for directional highlights.
-  Other surfaces use a zero attribute and skip feather highlights.
+* `vs_mesh` / `fs_mesh`: feathers (`attr` > 0) get barbs and clumps from their coordinates, faded by screen
+  derivatives where they cannot be resolved, a shaft, a few slits, the merge shading and `plume_light`. In the
+  main pass, where alpha-to-coverage works, the vane's edge frays over its last millimetres (plumage mesh only;
+  where the fray would be about a pixel the geometry's edge is kept). Undersides are 25 % darker. Skin and solid
+  parts use a plain diffuse and rectangular-light highlight with a teal rim.
 * `vs_mesh_shadow`: position only.
-* `vs_floor` / `fs_floor`: a large dark glossy plane (albedo 0.015, roughness 0.22). Lit by the same lights
-  and shadow maps (contact shadows under the toes), plus the planar reflection: the reflection texture is
-  sampled at the pixel's screen position with a 5 (horizontal) x 9 (vertical) Gaussian blur, stretched vertically
-  like a glossy floor's lobe, Fresnel weighted with no constant floor term (about 0.18 at the camera's grazing
-  angle), and soft-limited (`r / (1 + 2 r)`) so a bright reflected highlight can never form a patch. The lit
-  term is faded to black with distance from the turntable centre and clamped so a softbox reflection can
-  never form a bright pool.
-* The reflection texture itself is rendered by the mesh/strand pipelines with `Globals.view_proj` multiplied by
-  the floor mirror, the camera position mirrored (so view-dependent shading matches), flipped winding, and
-  `misc.y` = 1.6 m, the height at which the reflection fades to nothing (the fade starts 6 cm above the floor, so the
-  mirror image dims steadily with height).
-* `vs_fullscreen` / `fs_tonemap`: the exposure-scaled ACES curve, output as sRGB through the `Rgba8UnormSrgb`
-  render target.
+* `vs_floor` / `fs_floor`: a shadow catcher that starts from the backdrop colour, so that no horizon shows. It
+  adds a teal pool, a soft key-light shadow near the turntable, contact shading from capsules that stand for the
+  body and feet, and the reflection: 5 by 3 taps of the half-resolution image, stretched vertically, weighted by
+  Fresnel (F0 0.04), soft-limited (`r / (1 + 2 r)`) and scaled by 0.55. Everything fades out between 2.4 and
+  3.4 m from the centre.
+* The reflection image is drawn with the camera mirrored in the floor and squashed to 40 % of its height (a
+  stylisation: a true mirror would hide the belly), flipped winding, and fades with height, gone at 1.6 m.
+* `vs_fullscreen` / `fs_backdrop` / `fs_tonemap`: the backdrop; then exposure 0.88, the film curve and a
+  fixed per-pixel dither against banding, into the `Rgba8UnormSrgb` target.
 
 ### `sim.wgsl`
 
-Purpose: fur motion, TressFX-style, in the turntable's body frame, one thread per *guide* hair (not per
-strand: strands interpolate between their two nearest guide hairs, so the simulated count is at most 262 144
-whatever the density).
+Strand motion in the turntable's body frame, one thread per *guide* strand (a sample of the guard strands, one
+in eight, at most 262,144). The other strands follow their two nearest guides.
 
 | Binding | Resource |
 |---|---|
-| 0 | `SimParams` uniform (time, fixed `dt = 1/60`, turntable angle and angular speed, guide count, segments, reset flag, constraint iterations, stiffness/damping/drag, 32 capsule colliders) |
+| 0 | `SimParams` uniform (time, fixed `dt = 1/60`, turntable angle and speed, guide count, segments, reset flag, constraint iterations, stiffness, damping, drag, air, capsule colliders) |
 | 1 | guide roots (read-only) |
 | 2 | current positions (`vec4`, read-write) |
 | 3 | previous positions |
 | 4 | displacement from rest (+ rest length in `w`), read by `vs_strand` |
 
-Per step and vertex: Verlet integration with damping -> forces (small gravity, since the rest curve already
-droops; drag toward the relative air velocity: "studio air" minus the velocity the turntable gives the point,
-which is what makes long hair lag the rotation) -> **global shape** constraint (pull toward the rest pose,
-stiff at the root and soft at the tip, quadratic falloff) -> **local shape** constraint (keep each segment's
-rest vector relative to its parent) -> 2-4 **length constraint** iterations (by density) interleaved with
-**capsule collision** against the torso, tail and neck capsules. The studio air is a divergence-free
-field, the curl of a sinusoidal vector potential with two octaves (0.15 m/s typical, 0.40 m/s gusts every 11 s);
-the reset pass writes the rest pose. The root is pinned. Dispatch is 2-D (`stride` = threads per row) so any
-guide count fits the 65 535 workgroup limit. Benchmark mode steps exactly once per rendered frame at
-`dt = 1/60 s`, so frame N is the same picture and workload everywhere.
+Per step and vertex: Verlet integration with damping and forces (a little gravity; drag toward the "studio air"
+minus the velocity the turntable gives the point), a pull toward the rest pose (stiff at the root, soft at the
+tip), a pull that keeps each segment's rest direction, then 2 to 4 iterations (by density) of segment length and
+collision with three capsules through the torso, neck and tail. The air is a sum of cosines with no divergence
+(0.15 m/s, gusts to 0.40 m/s every 11 s). The reset pass writes the rest pose. The root is pinned. Simulation
+"Guard" moves guard strands only; "Full" also moves underfur. The benchmark steps once per rendered frame, so
+frame N is the same picture and work everywhere.
 
-Memory: guide state is 3 x 16 B x (segments+1) per guide (about 54 MB at the 262 144 cap).
-
-### Memory budget (16 M strands)
+### Memory
 
 | Item | Size |
 |---|---|
-| roots, 16 M x 64 B, in chunks of 2^20 (64 MiB each) | 1.02 GB |
-| guide hairs, 262 144 x 13 vertices x 16 B x 3 + roots | 0.18 GB |
-| shadow maps, 3 x 4096^2 x 4 B (Monarch) | 0.20 GB |
-| 3840x2160 targets: MSAA x8 colour + depth, HDR, output | 0.9 GB |
-| reflection (half resolution) | 0.05 GB |
-| meshes (estimate reserves 64 MB; real meshes are a few MB) | < 0.07 GB |
-| **total at Monarch settings with Extreme density** | **about 2.4 GB (< 3 GB)** |
+| strand roots, 64 B each, in chunks of at most 2^20 | 1.02 GB at 16 M strands |
+| guide state, 3 x 16 B x (segments + 1) per guide, plus 64 B roots | 0.18 GB at 262,144 guides and 12 segments |
+| shadow maps, 3 x 4096^2 x 4 B | 0.20 GB |
+| 3840x2160 targets: MSAA x8 colour and depth, HDR, output | 0.9 GB |
+| reflection (half resolution) | 0.025 GB |
+| meshes, indices and uniforms (measured; the estimate reserves 64 MiB) | 10 to 22 MiB |
 
-`settings.rs::memory_budget` computes the estimate; a unit test asserts it stays under 3 GiB, and an
-integration test compares the estimate with what a renderer really allocates. Strand generation and upload are
-chunked, so host memory stays at one chunk (64 MiB) per generation thread regardless of density.
+Measured on a renderer: 57 MiB (720p), 201 MiB (1080p), 442 MiB (1440p), 1,547 MiB (4K).
+`settings.rs::memory_budget` computes the estimate; a unit test asserts that 4K settings with 16 M strands stay
+under 3 GiB, and an integration test compares the estimate with what a renderer allocates. Strands are generated
+and uploaded in chunks, so host memory holds one chunk at a time.
 
 ## GPU compute test
 

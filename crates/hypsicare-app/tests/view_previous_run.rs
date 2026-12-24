@@ -341,3 +341,23 @@ fn a_broken_store_is_an_error_with_a_retry_not_a_blank_page() {
     assert!(pump(&mut h, |h| h.query_by_label("The recording could not be analysed.").is_some()), "{:?}", texts(&h));
     assert!(h.query_by_label("Try again").is_some());
 }
+
+#[test]
+fn a_narrow_window_holds_the_whole_report() {
+    let home = Home::new();
+    let mut h = rig(PreviousRunView::default(), &home, true, (460.0, 3600.0));
+    assert!(pump(&mut h, |h| h.query_by_label("How the recording ended").is_some()), "{:?}", texts(&h));
+    steps(&mut h, 4);
+    assert_fits(&h, 460.0);
+}
+
+#[test]
+fn a_notice_that_names_a_missing_recording_is_not_a_dead_end() {
+    let home = Home::new();
+    let mut h = rig(PreviousRunView::default(), &home, true, SIZE);
+    h.state_mut().state.previous_run.notice =
+        Some(PreviousRunNotice { session: SessionId::new(1_000, 0x1234), last_sample_ms: None });
+    assert!(pump(&mut h, |h| h.query_by_label("The recording could not be analysed.").is_some()), "{:?}", texts(&h));
+    h.get_by_label("Show the newest one without a stop record").click();
+    assert!(pump(&mut h, |h| h.query_by_label("How the recording ended").is_some()), "{:?}", texts(&h));
+}

@@ -3,7 +3,7 @@
 //! a bridge or a missing `iw` is drawn as its data state.
 
 use super::super::ViewCtx;
-use super::paint::{card, key, value_or_state};
+use super::paint::{card, value_or_state};
 use crate::services::history::Histories;
 use crate::theme::{self, Tokens};
 use crate::units::{UnitPrefs, format_value};
@@ -88,7 +88,20 @@ fn pair(
 }
 
 fn row(ui: &mut Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut Ui)) {
-    key(ui, t, label);
+    let name = ui.label(RichText::new(label).size(theme::SIZE_CAPTION).color(t.text_dim));
+    let help = match label {
+        "Link" => "Whether a cable or radio link is up",
+        "Errors" => "Frames received (rx) or sent (tx) with errors since the interface came up",
+        "Drops" => "Packets thrown away before delivery, received (rx) or sent (tx)",
+        "Reconnects" => "How often the link changed between up and down",
+        "Driver" => "The kernel driver; MTU is the largest packet the interface sends",
+        "Access point" => "The radio this machine is connected to (its BSSID)",
+        "Signal" => "Closer to 0 dBm is stronger; below about -75 dBm is weak",
+        _ => "",
+    };
+    if !help.is_empty() {
+        name.on_hover_text(help);
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         add(ui);
@@ -280,6 +293,7 @@ pub(super) fn show(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &NetworkSnapshot, opts:
             let shown: Vec<&InterfaceInfo> = list.iter().filter(|i| wanted(i, opts.show_virtual)).collect();
             if shown.is_empty() {
                 ui.label(RichText::new("No physical network interface was found.").color(t.text_faint));
+                ui.label(RichText::new("Tick Show virtual interfaces to see the others.").color(t.text_faint));
                 return;
             }
             let n = columns_for(ui.available_width());
@@ -295,7 +309,7 @@ pub(super) fn show(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &NetworkSnapshot, opts:
         }
     }
     if let Reading::Unavailable(m) = &snap.wifi {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Wi-Fi details:").color(t.text_dim));
             state_label(ui, &describe_missing(m, &StateHints::thing("Wi-Fi details")));
         });

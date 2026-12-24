@@ -1,6 +1,7 @@
 //! The Paths and storage section: where files live, and how much disk the retained recordings use.
 
-use super::{SettingsView, card};
+use super::provider::SessionDisk;
+use super::{SettingsView, card, form_row};
 use crate::theme::Tokens;
 use crate::units::{format_bytes, format_utc_datetime};
 use crate::views::ViewCtx;
@@ -35,28 +36,49 @@ impl SettingsView {
         ];
         card(ui, t, |ui| {
             section_heading(ui, "Where things are");
-            egui::Grid::new("settings-paths").num_columns(3).spacing([16.0, 5.0]).show(ui, |ui| {
-                for (label, path, folder) in &rows {
-                    ui.label(RichText::new(*label).color(t.text_dim));
-                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).monospace()).selectable(true));
-                    if *folder {
-                        let b = ui.add_enabled(can_open, Button::new("Open folder"));
-                        let b = if can_open {
-                            b.on_hover_text(format!("Opens {} in your file manager (xdg-open).", path.display()))
-                        } else {
-                            b.on_disabled_hover_text("Opening folders is disabled in demo mode.")
-                        };
-                        if b.clicked() {
-                            self.open_folder(ctx, path);
+            for (label, path, folder) in &rows {
+                form_row(ui, t, label, |ui, _| {
+                    let shown = path.display().to_string();
+                    // the buttons stand beside the path where both fit on one line
+                    let buttons = if *folder { 190.0 } else { 90.0 };
+                    let beside = crate::widgets::text_width(ui, &shown, &egui::TextStyle::Monospace) + buttons
+                        <= ui.available_width();
+                    let mut actions = |ui: &mut Ui| {
+                        let copy = ui.button("Copy path");
+                        copy.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Copy path: {label}"))
+                        });
+                        if copy.clicked() {
+                            ui.ctx().copy_text(shown.clone());
+                            ctx.toast_ok("Path copied");
                         }
+                        if *folder {
+                            let b = ui.add_enabled(can_open, Button::new("Open folder"));
+                            let b = if can_open {
+                                b.on_hover_text(format!("Opens {shown} in your file manager (xdg-open)."))
+                            } else {
+                                b.on_disabled_hover_text("Opening folders is disabled in demo mode.")
+                            };
+                            if b.clicked() {
+                                self.open_folder(ctx, path);
+                            }
+                        }
+                    };
+                    let text = egui::Label::new(RichText::new(&shown).monospace()).selectable(true);
+                    if beside {
+                        ui.horizontal(|ui| {
+                            ui.add(text.extend());
+                            actions(ui);
+                        });
                     } else {
-                        ui.label("");
+                        ui.add(text.wrap());
+                        ui.horizontal_wrapped(actions);
                     }
-                    ui.end_row();
-                }
-            });
+                });
+                ui.add_space(crate::theme::SPACE);
+            }
             if let Some(n) = &self.open_note {
-                ui.label(RichText::new(n).color(t.crit));
+                ui.add(egui::Label::new(RichText::new(n).color(t.crit)).wrap());
             }
             caption(ui, "Set HYPSICARE_HOME (or start with --home) to keep everything under one folder.");
         });
@@ -75,13 +97,12 @@ impl SettingsView {
         let cap = self.saved.recorder.max_total_bytes;
         let mut refresh = false;
         card(ui, t, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Disk used by retained recordings");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.disk.is_loading(), Button::new("Refresh")).clicked() {
-                        refresh = true;
-                    }
-                });
+                ui.add_space(crate::theme::SPACE);
+                if ui.add_enabled(!self.disk.is_loading(), Button::new("Refresh")).clicked() {
+                    refresh = true;
+                }
             });
             match (self.disk.value(), self.disk.error()) {
                 (Some(d), _) => {
@@ -94,7 +115,12 @@ impl SettingsView {
                     });
                     if let Some(cap) = cap {
                         let f = (d.sessions_bytes as f64 / cap as f64).clamp(0.0, 1.0) as f32;
-                        ui.add(ProgressBar::new(f).desired_width(360.0).desired_height(8.0));
+                        ui.add(
+                            ProgressBar::new(f)
+                                .fill(t.progress_fill(t.accent))
+                                .desired_width(ui.available_width().min(360.0))
+                                .desired_height(8.0),
+                        );
                         caption(
                             ui,
                             format!(
@@ -104,7 +130,7 @@ impl SettingsView {
                             ),
                         );
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Snapshots").color(t.text_dim));
                         ui.label(RichText::new(format_bytes(d.snapshots_bytes as f64)).monospace());
                         ui.label(RichText::new("Test results").color(t.text_dim));
@@ -121,24 +147,36 @@ impl SettingsView {
                     if d.sessions.is_empty() {
                         caption(ui, "No recordings are retained yet. Start recording to create one.");
                     } else {
-                        egui::Grid::new("settings-sessions").num_columns(3).spacing([24.0, 3.0]).striped(true).show(
-                            ui,
-                            |ui| {
-                                for h in ["Recording", "Last written (UTC)", "Size"] {
-                                    ui.label(RichText::new(h).color(t.text_faint).size(crate::theme::SIZE_CAPTION));
-                                }
-                                ui.end_row();
-                                for s in d.sessions.iter().take(SESSION_ROWS) {
-                                    ui.label(RichText::new(crate::widgets::sanitize_inline(&s.name, 48)).monospace());
-                                    match s.modified_ms {
-                                        Some(ms) => ui.label(RichText::new(format_utc_datetime(ms)).monospace()),
-                                        None => ui.label("unknown"),
-                                    };
-                                    ui.label(RichText::new(format_bytes(s.bytes as f64)).monospace());
+                        let name = |s: &SessionDisk| crate::widgets::sanitize_inline(&s.name, 48);
+                        let written =
+                            |s: &SessionDisk| s.modified_ms.map_or_else(|| "unknown".to_string(), format_utc_datetime);
+                        let head =
+                            |text: &str| RichText::new(text).color(t.text_faint).size(crate::theme::SIZE_CAPTION);
+                        if ui.available_width() < 680.0 {
+                            ui.label(head("Recording, last written (UTC), size"));
+                            for s in d.sessions.iter().take(SESSION_ROWS) {
+                                ui.add(egui::Label::new(RichText::new(name(s)).monospace()).wrap());
+                                caption(ui, format!("{} \u{b7} {}", written(s), format_bytes(s.bytes as f64)));
+                                ui.add_space(2.0);
+                            }
+                        } else {
+                            egui::Grid::new("settings-sessions")
+                                .num_columns(3)
+                                .spacing([16.0, 3.0])
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in ["Recording", "Last written (UTC)", "Size"] {
+                                        ui.label(head(h));
+                                    }
                                     ui.end_row();
-                                }
-                            },
-                        );
+                                    for s in d.sessions.iter().take(SESSION_ROWS) {
+                                        ui.label(RichText::new(name(s)).monospace());
+                                        ui.label(RichText::new(written(s)).monospace());
+                                        ui.label(RichText::new(format_bytes(s.bytes as f64)).monospace());
+                                        ui.end_row();
+                                    }
+                                });
+                        }
                         if d.sessions.len() > SESSION_ROWS {
                             caption(ui, format!("and {} more", d.sessions.len() - SESSION_ROWS));
                         }

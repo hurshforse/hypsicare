@@ -103,6 +103,19 @@ fn the_first_problem_is_selected_and_the_filter_chips_narrow_the_table() {
 }
 
 #[test]
+fn changing_a_filter_over_the_narrow_details_shows_the_list_again() {
+    let mut h = harness(DevicesView::demo(), (600.0, 1000.0));
+    wait(&mut h, "the device list", |v, _| v.loaded_once && !v.load.is_loading());
+    h.get_by_label_contains("Show details").click();
+    h.run_steps(4);
+    h.get_by_label("Back to the list");
+    h.get_by_label_contains("Load failures").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Back to the list").is_none(), "the filtered list is what changed");
+    assert_eq!(h.state().0.table.len(), 3);
+}
+
+#[test]
 fn searching_matches_name_class_address_and_module() {
     let mut h = loaded(DevicesView::demo());
     h.get_by_role(Role::TextInput).click();

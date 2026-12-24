@@ -3,13 +3,10 @@
 use super::chips::{caption, stat_line};
 use super::graph::{GraphPoint, GraphSeries, TimeGraph, YAxis};
 use super::reading::{StateHints, describe_missing, reading_label, reading_value, state_label};
-use crate::theme::{self, CARD_PADDING, CARD_RADIUS, Theme};
+use crate::theme::{self, CARD_PADDING, CARD_RADIUS};
 use crate::units::{UnitPrefs, format_value};
 use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Role, Sense, Stroke, Ui, WidgetInfo};
 use hypsicare_core::{Reading, Stats, Unit};
-
-/// Width kept for the label column of the secondary readings, in points.
-const SECONDARY_LABEL_COLUMN: f32 = 120.0;
 
 /// The value of a secondary line.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,7 +168,8 @@ impl<'a> MetricCard<'a> {
             .corner_radius(CornerRadius::same(CARD_RADIUS))
             .inner_margin(Margin::same(CARD_PADDING as i8))
             .show(ui, |ui| {
-                ui.set_width(width - 2.0 * CARD_PADDING - 2.0);
+                // the selected card's outline is thicker: the card must still be as wide as its column
+                ui.set_width(width - 2.0 * CARD_PADDING - 2.0 * stroke.width);
                 ui.set_min_height(self.min_height);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
@@ -199,40 +197,50 @@ impl<'a> MetricCard<'a> {
                     .show(ui);
                 stat_line(ui, self.stats.as_ref(), self.unit, self.prefs);
                 ui.add_space(theme::SPACE);
-                // what a text value may take: the card's inner width less the label column
-                let text_room = (ui.available_width() - SECONDARY_LABEL_COLUMN).max(60.0);
-                egui::Grid::new(("secondaries", self.title)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
-                    for s in &self.secondaries {
-                        ui.label(RichText::new(&s.label).size(theme::SIZE_CAPTION).color(t.text_dim));
-                        let hints = StateHints::thing(&s.thing);
-                        match &s.value {
-                            SecondaryValue::Number(r, u) => {
-                                reading_value(ui, r, *u, self.prefs, &hints);
-                            }
-                            SecondaryValue::Text(r) => {
-                                // a long value (a package name, a dated event line) is cut with an ellipsis
-                                // and kept whole in the tooltip: the card never grows past its column
-                                ui.scope(|ui| {
-                                    ui.set_max_width(text_room);
-                                    match r {
-                                        Reading::Value(v) => {
-                                            let full = super::chips::sanitize_inline(v, 200);
-                                            ui.add(
-                                                egui::Label::new(RichText::new(&full).monospace().color(t.text))
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(s.hover.clone().unwrap_or(full));
-                                        }
-                                        Reading::Unavailable(_) => {
-                                            reading_label(ui, r, &hints, Clone::clone);
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                        ui.end_row();
-                    }
+                // what a text value may take: the card's inner width less the widest label and the column gap
+                let font = egui::FontId::proportional(theme::SIZE_CAPTION);
+                let label_column = self.secondaries.iter().fold(0.0_f32, |w, s| {
+                    ui.fonts_mut(|f| w.max(f.layout_no_wrap(s.label.clone(), font.clone(), t.text_dim).size().x))
                 });
+                let text_room = (ui.available_width() - label_column - 13.0).max(60.0);
+                egui::Grid::new(("secondaries", self.title))
+                    .num_columns(2)
+                    .min_row_height(22.0)
+                    .spacing([12.0, 2.0])
+                    .show(ui, |ui| {
+                        for s in &self.secondaries {
+                            ui.label(RichText::new(&s.label).size(theme::SIZE_CAPTION).color(t.text_dim));
+                            let hints = StateHints::thing(&s.thing);
+                            match &s.value {
+                                SecondaryValue::Number(r, u) => {
+                                    reading_value(ui, r, *u, self.prefs, &hints);
+                                }
+                                SecondaryValue::Text(r) => {
+                                    // a long value (a package name, a dated event line) is cut with an ellipsis
+                                    // and kept whole in the tooltip: the card never grows past its column
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(text_room);
+                                        match r {
+                                            Reading::Value(v) => {
+                                                let full = super::chips::sanitize_inline(v, 200);
+                                                ui.add(
+                                                    egui::Label::new(RichText::new(&full).monospace().color(t.text))
+                                                        .truncate()
+                                                        // one tooltip, not the label's own as well
+                                                        .show_tooltip_when_elided(false),
+                                                )
+                                                .on_hover_text(s.hover.clone().unwrap_or(full));
+                                            }
+                                            Reading::Unavailable(_) => {
+                                                reading_label(ui, r, &hints, Clone::clone);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
                 if let Some(f) = &self.footer {
                     ui.horizontal_wrapped(|ui| {
                         caption(ui, format!("{}:", f.label));
@@ -253,11 +261,11 @@ impl<'a> MetricCard<'a> {
         let title = self.title.to_string();
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title} card")));
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.hovered() {
+        if resp.hovered() || resp.has_focus() {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(CARD_RADIUS),
-                Stroke::new(1.0, Theme::alpha(t.accent, 120)),
+                Stroke::new(2.0, t.accent),
                 egui::StrokeKind::Inside,
             );
         }

@@ -659,7 +659,10 @@ impl<'a> TimeGraph<'a> {
         let t = th.tokens;
         let font = FontId::proportional(theme::SIZE_CAPTION);
         let unit = self.series.first().map_or(Unit::None, |s| s.unit);
-        for v in nice_ticks(m.y.0, m.y.1, 4) {
+        // from the top down: the top label sits on the edge of the graph and is moved inwards rather than cut
+        // off, and in a low graph the label it then covers is left out (its line stays)
+        let mut above = f32::NEG_INFINITY;
+        for v in nice_ticks(m.y.0, m.y.1, 4).into_iter().rev() {
             let y = m.sy(v);
             if y < m.rect.top() || y > m.rect.bottom() {
                 continue;
@@ -668,18 +671,18 @@ impl<'a> TimeGraph<'a> {
                 [pos2(m.rect.left(), y), pos2(m.rect.right(), y)],
                 Stroke::new(1.0, Theme::alpha(t.line, 160)),
             );
-            painter.text(
-                pos2(m.rect.left() - 4.0, y),
-                Align2::RIGHT_CENTER,
-                short_value(unit, v, self.prefs),
-                font.clone(),
-                t.text_faint,
-            );
+            let label = painter.layout_no_wrap(short_value(unit, v, self.prefs), font.clone(), t.text_faint);
+            let centre = y.max(m.rect.top() - 2.0 + label.size().y / 2.0);
+            if centre - above < label.size().y * 0.75 {
+                continue;
+            }
+            above = centre;
+            let at = Align2::RIGHT_CENTER.anchor_size(pos2(m.rect.left() - 4.0, centre), label.size());
+            painter.galley(at.min, label, t.text_faint);
         }
         let step = time_tick_step_ms(m.x.1 - m.x.0, (m.rect.width() / 110.0).max(2.0) as usize);
-        let mut tick = (m.x.0 / step).ceil() * step;
-        let mut n = 0;
-        while tick <= m.x.1 && n < 64 {
+        let mut labels = Vec::new();
+        for tick in time_ticks(m.x.0, m.x.1, step, self.x_labels) {
             let x = m.sx(tick);
             painter.line_segment(
                 [pos2(x, m.rect.top()), pos2(x, m.rect.bottom())],
@@ -689,9 +692,19 @@ impl<'a> TimeGraph<'a> {
                 XLabels::Utc => format_utc_clock(tick as i64),
                 XLabels::RelativeToNow(now) => relative_label(tick - now),
             };
-            painter.text(pos2(x, m.rect.bottom() + 2.0), Align2::CENTER_TOP, text, font.clone(), t.text_faint);
-            tick += step;
-            n += 1;
+            labels.push((x, painter.layout_no_wrap(text, font.clone(), t.text_faint)));
+        }
+        // from the newest end: a label at an edge is moved inwards rather than cut off, and one it then
+        // covers is left out
+        let mut next = f32::INFINITY;
+        for (x, label) in labels.into_iter().rev() {
+            let w = label.size().x;
+            let left = (x - w / 2.0).min(m.rect.right() - w).max(m.rect.left());
+            if left + w + 4.0 > next {
+                continue;
+            }
+            next = left;
+            painter.galley(pos2(left, m.rect.bottom() + 2.0), label, t.text_faint);
         }
         painter.rect_stroke(m.rect, 3.0, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
     }
@@ -737,6 +750,20 @@ impl<'a> TimeGraph<'a> {
             painter.add(Shape::line(pts, Stroke::new(1.6, s.color)));
         }
     }
+}
+
+/// The times of the vertical grid lines from `lo` to `hi`, oldest first. Clock labels sit on round clock times;
+/// labels relative to now sit whole steps back from now, so that they read the same whenever they are drawn.
+fn time_ticks(lo: f64, hi: f64, step: f64, labels: XLabels) -> Vec<f64> {
+    if !(step > 0.0 && lo.is_finite() && hi.is_finite()) {
+        return Vec::new();
+    }
+    let anchor = match labels {
+        XLabels::Utc => 0.0,
+        XLabels::RelativeToNow(now) => now,
+    };
+    let first = anchor + ((lo - anchor) / step).ceil() * step;
+    (0..64).map(|i| first + f64::from(i) * step).take_while(|t| *t <= hi).collect()
 }
 
 fn relative_label(delta_ms: f64) -> String {
@@ -1002,5 +1029,36 @@ mod tests {
         let (text, st) = readout_text_until(&s, 30_000.0, 3000.0, Some(61_000.0), UnitPrefs::default());
         assert_eq!((text.as_str(), st), ("gap", Some(DataState::Gap)));
         assert!(segment_until(&[], 3000.0, Some(9.0)).gaps.is_empty());
+    }
+
+    #[test]
+    fn relative_ticks_are_whole_steps_back_from_now() {
+        let now = 1_700_000_037_413.0;
+        let ticks = time_ticks(now - 300_000.0, now, 60_000.0, XLabels::RelativeToNow(now));
+        let text: Vec<String> = ticks.iter().map(|t| relative_label(t - now)).collect();
+        assert_eq!(text, ["-5 min", "-4 min", "-3 min", "-2 min", "-60 s", "now"]);
+        // clock labels stay on round clock times
+        let utc = time_ticks(now - 300_000.0, now, 60_000.0, XLabels::Utc);
+        assert!(utc.iter().all(|t| t % 60_000.0 == 0.0), "{utc:?}");
+    }
+
+    #[test]
+    fn the_newest_time_label_is_drawn_whole_inside_the_graph() {
+        let series =
+            [GraphSeries::new("m", Color32::WHITE, Unit::Percent, pts(&[(0.0, Some(1.0)), (60_000.0, Some(2.0))]))];
+        let ctx = egui::Context::default();
+        let mut area = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(400.0);
+            let graph = TimeGraph::new("g", "g", &series, (0.0, 60_000.0)).x_labels(XLabels::RelativeToNow(60_000.0));
+            area = graph.show(ui).response.rect;
+        });
+        out.textures_delta.clear();
+        let now = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "now" => Some(t.visual_bounding_rect()),
+            _ => None,
+        });
+        let now = now.expect("a label for now");
+        assert!(now.max.x <= area.max.x + 0.5 && now.min.x >= area.min.x, "{now:?} in {area:?}");
     }
 }

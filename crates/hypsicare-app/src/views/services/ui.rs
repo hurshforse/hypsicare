@@ -8,7 +8,7 @@ use crate::widgets::{chip, sanitize_inline};
 use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Stroke, Ui};
 use hypsicare_core::Severity;
 
-pub(in crate::views) use crate::widgets::{card, split_right};
+pub(in crate::views) use crate::widgets::card;
 
 /// A card with an outline colour and a faint tint of it (notices and warnings).
 pub(in crate::views) fn notice<R>(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -32,7 +32,7 @@ pub(in crate::views) fn toggle_chip(ui: &mut Ui, t: &Tokens, label: &str, on: bo
     };
     let color = if on { t.accent } else { t.text_dim };
     let fill = if on { Theme::alpha(t.accent, 36) } else { Color32::TRANSPARENT };
-    let stroke = Stroke::new(1.0, if on { t.accent } else { t.line });
+    let stroke = Stroke::new(1.0, if on { t.accent } else { t.line_control });
     ui.add(
         egui::Button::new(RichText::new(text).color(color).size(theme::SIZE_CAPTION + 0.5))
             .fill(fill)
@@ -52,7 +52,7 @@ pub(in crate::views) fn command_block(ui: &mut Ui, t: &Tokens, command: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(command).monospace().color(t.text)).wrap().selectable(true));
-            if ui.small_button("Copy").on_hover_text("Copies the command; nothing is run").clicked() {
+            if ui.button("Copy").on_hover_text("Copies the command; nothing is run").clicked() {
                 ui.ctx().copy_text(command.to_string());
             }
         });

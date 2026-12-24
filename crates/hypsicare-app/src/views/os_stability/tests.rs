@@ -227,3 +227,19 @@ fn hostile_finding_text_is_sanitised() {
     let h = loaded(OsStabilityView::with_provider(Arc::new(Fixed(d))));
     assert!(!texts(&h).iter().any(|t| t.chars().any(|c| c == '\u{202e}' || c == '\u{1b}')));
 }
+
+#[test]
+fn the_plain_answer_counts_every_group() {
+    let all = data(NOW_MS).report.findings;
+    let only = |n: Novelty| {
+        let mut f = all[0].clone();
+        f.novelty = n;
+        answer_text(&[f])
+    };
+    let (text, urgent) = only(Novelty::Unknown);
+    assert!(text.contains("1 with no earlier data"), "{text}");
+    assert!(!urgent && !text.contains("nothing to report"), "{text}");
+    let (text, urgent) = only(Novelty::New);
+    assert!(urgent && text.contains("new or close to"), "{text}");
+    assert!(answer_text(&[]).0.contains("nothing to report"));
+}

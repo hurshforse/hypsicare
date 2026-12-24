@@ -3,6 +3,7 @@
 //! hand-off of the run to the recorder.
 
 mod common;
+mod view_sweep_support;
 
 use common::{Home, NOW_MS, all_texts, demo_init};
 use egui::accesskit::Role;
@@ -89,7 +90,17 @@ fn run_confirmed(h: &mut H, confirm_label: &str) {
     click_button(h, confirm_label);
 }
 
+/// Opens the collapsed "Customise" part, which holds the individual quality controls.
+fn customise(h: &mut H) {
+    h.get_by_label("Customise").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Customise").click();
+    h.run_steps(8);
+}
+
 fn pick(h: &mut H, combo_label: &str, option: &str) {
+    h.get_by_role_and_label(Role::ComboBox, combo_label).scroll_to_me();
+    h.run_steps(8);
     h.get_by_role_and_label(Role::ComboBox, combo_label).click();
     h.run_steps(3);
     h.get_by_label(option).click();
@@ -100,7 +111,8 @@ fn pick(h: &mut H, combo_label: &str, option: &str) {
 fn the_idle_screen_shows_every_control_and_never_a_made_up_number() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
-    let h = open(init);
+    let mut h = open(init);
+    customise(&mut h);
     let texts = all_texts(&h);
     let joined = texts.join("\n");
     for needle in [
@@ -144,6 +156,7 @@ fn a_preset_selects_its_settings_and_a_changed_setting_makes_it_custom() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
     let mut h = open(init);
+    customise(&mut h);
     click_button(&mut h, "720p");
     assert!(has(&h, "Strand density: Low"), "{:#?}", all_texts(&h));
     click_button(&mut h, "4K");
@@ -151,6 +164,17 @@ fn a_preset_selects_its_settings_and_a_changed_setting_makes_it_custom() {
     pick(&mut h, "MSAA: \u{d7}8", "\u{d7}2");
     assert!(has(&h, "MSAA: \u{d7}2"), "{:#?}", all_texts(&h));
     assert!(has(&h, "Custom"));
+}
+
+#[test]
+fn the_quality_controls_start_collapsed_and_picking_custom_opens_them() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    assert!(!has(&h, "Strand density"), "{:#?}", all_texts(&h));
+    click_button(&mut h, "Custom");
+    h.run_steps(8);
+    assert!(has(&h, "Strand density"), "{:#?}", all_texts(&h));
 }
 
 #[test]
@@ -260,6 +284,171 @@ fn without_a_graphics_window_the_run_button_is_off_and_says_why() {
 }
 
 #[test]
+fn every_state_of_the_page_fits_every_size() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    customise(&mut h);
+    view_sweep_support::sweep(&mut h, "customise open");
+    click_button(&mut h, "Stress");
+    view_sweep_support::sweep(&mut h, "stress selected");
+    run_confirmed(&mut h, "Start stress test");
+    until(&mut h, "the stress run shows as running", |h| !moose_running(h).is_empty());
+    view_sweep_support::sweep(&mut h, "running");
+    click_button(&mut h, "Stop");
+    until(&mut h, "the run finished", |h| finished_count(h) == 1);
+    view_sweep_support::sweep(&mut h, "finished");
+}
+
+/// Turns the mouse wheel over the middle of the page until nothing more can scroll.
+fn scroll_to_the_end(h: &mut H) {
+    let at = h.ctx.content_rect().center();
+    h.hover_at(at);
+    for _ in 0..12 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(4);
+    }
+}
+
+fn button_is_on_screen(h: &H, label: &str) {
+    let r = h.get_by_role_and_label(Role::Button, label).rect();
+    let window = h.ctx.content_rect();
+    assert!(window.contains_rect(r), "{label}: {r:?} outside {window:?}");
+}
+
+/// Stop (or Run) stays on screen in the smallest window, wherever the page is scrolled to.
+#[test]
+fn run_is_in_reach_in_a_small_window() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    hypsicare_app::headless::set_window_size(&mut h, (480.0, 480.0));
+    h.run_steps(8);
+    button_is_on_screen(&h, "Run");
+    scroll_to_the_end(&mut h);
+    button_is_on_screen(&h, "Run");
+
+    hypsicare_app::headless::set_window_size(&mut h, (1280.0, 800.0));
+    click_button(&mut h, "Stress");
+    run_confirmed(&mut h, "Start stress test");
+    until(&mut h, "the stress run shows as running", |h| !moose_running(h).is_empty());
+    hypsicare_app::headless::set_window_size(&mut h, (480.0, 480.0));
+    h.run_steps(8);
+    scroll_to_the_end(&mut h);
+    button_is_on_screen(&h, "Stop");
+    click_button(&mut h, "Stop");
+    until(&mut h, "the run finished", |h| finished_count(h) == 1);
+}
+
+/// In a wide window the end of a run scrolls to its result; Run stays where it is and the "Test finished"
+/// message leaves the result's buttons free.
+#[test]
+fn a_finished_run_keeps_run_in_reach_and_its_message_off_the_result_buttons() {
+    for size in [(1920.0, 1040.0), (1280.0, 720.0)] {
+        let home = Home::new(true);
+        let (init, _clock) = demo_init(&home);
+        let mut h = open(init);
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(8);
+        run_confirmed(&mut h, "Start benchmark");
+        until(&mut h, "the run finished", |h| finished_count(h) == 1);
+        until(&mut h, "the card shows the run", |h| has(h, "Average FPS"));
+        h.run_steps(6);
+        if size.0 > 1600.0 {
+            let message =
+                h.query_all_by_label_contains("Test finished:").map(|n| n.rect()).next().expect("the message");
+            for label in ["Compare to\u{2026}", "Save as baseline"] {
+                let button = h.get_by_role_and_label(Role::Button, label).rect();
+                assert!(!button.intersects(message), "{size:?}: {label} {button:?} under {message:?}");
+            }
+        }
+        h.run_steps(30);
+        button_is_on_screen(&h, "Run");
+    }
+}
+
+#[test]
+fn a_stress_run_warns_about_a_moved_view_before_it_starts() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    for (mode, confirm) in [("Benchmark", "Start benchmark"), ("Stress", "Start stress test")] {
+        click_button(&mut h, mode);
+        assert!(has(&h, "Leave the picture still during the run"), "{mode}: {:#?}", all_texts(&h));
+        click_button(&mut h, "Run");
+        h.get_by_role_and_label(Role::Button, confirm);
+        assert!(has(&h, "makes this run's frame rates not comparable"), "{mode}: {:#?}", all_texts(&h));
+        click_button(&mut h, "Cancel");
+    }
+}
+
+/// The read-out and the whole sensor strip are on screen under the picture while a test heats the GPU.
+#[test]
+fn the_sensors_are_on_screen_during_a_run() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    click_button(&mut h, "Stress");
+    run_confirmed(&mut h, "Start stress test");
+    until(&mut h, "the stress run shows as running", |h| !moose_running(h).is_empty());
+    for size in [(1280.0, 800.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(12);
+        // above the status bar
+        let bottom = h.ctx.content_rect().max.y - 30.0;
+        for label in ["GPU temperature", "Temperature", "memory", "fan"] {
+            let r = h.get_by_label(label).rect();
+            assert!(r.max.y <= bottom, "{size:?}: {label} at {r:?}, below {bottom}");
+        }
+        assert!(h.query_by_label("FPS").is_none(), "{size:?}: the frame rate is shown once, in the read-out");
+    }
+    click_button(&mut h, "Stop");
+    until(&mut h, "the run finished", |h| finished_count(h) == 1);
+}
+
+#[test]
+fn a_wide_short_window_keeps_a_picture_worth_looking_at() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    // the wide layout and, for the middle one, the one-column layout, which has its header above the picture
+    for (size, percent, least) in
+        [((2560.0, 700.0), 200, 160.0), ((1920.0, 700.0), 200, 120.0), ((1280.0, 480.0), 100, 160.0)]
+    {
+        view_sweep_support::resize(&mut h, size, percent, hypsicare_app::theme::ThemePreference::Dark);
+        let r = h.get_by_label_contains("Preview (").rect();
+        assert!(r.height() >= least, "{size:?} at {percent} %: {r:?}");
+    }
+}
+
+/// The longest verdicts: a run that could not start and a lost device.
+#[test]
+fn failed_runs_fit_every_size() {
+    for lose_device in [false, true] {
+        let home = Home::new(true);
+        let (init, _clock) = demo_init(&home);
+        let mut h = open(init);
+        if lose_device {
+            click_button(&mut h, "Stress");
+            h.get_by_label_contains("Load transitions").click();
+            h.run_steps(3);
+            run_confirmed(&mut h, "Start stress test");
+        } else {
+            click_button(&mut h, "4K");
+            run_confirmed(&mut h, "Start benchmark");
+        }
+        until(&mut h, "the run finished", |h| finished_count(h) == 1);
+        view_sweep_support::sweep(&mut h, if lose_device { "device lost" } else { "failed" });
+    }
+}
+
+#[test]
 fn compare_opens_results() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
@@ -345,6 +534,16 @@ fn screenshots_of_run_states_when_asked() {
         }
         h.run_steps(6);
         h.render().expect("render").save(dir.join(format!("moose-bench-result-{name}.png"))).expect("save");
+        click_button(&mut h, "Stress");
+        run_confirmed(&mut h, "Start stress test");
+        until(&mut h, "running", |h| !moose_running(h).is_empty());
+        for (w, ht) in [(480.0, 480.0), (800.0, 600.0), (1280.0, 800.0), (2560.0, 1440.0)] {
+            hypsicare_app::headless::set_window_size(&mut h, (w, ht));
+            h.run_steps(8);
+            let file = format!("moose-bench-running-{w}x{ht}-{name}.png");
+            h.render().expect("render").save(dir.join(file)).expect("save");
+        }
+        click_button(&mut h, "Stop");
         if let Some(a) = h.state_mut().app.as_mut() {
             a.shutdown();
         }

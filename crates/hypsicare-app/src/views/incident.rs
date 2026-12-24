@@ -21,7 +21,7 @@ use crate::state::{ExportEntry, StabilityHandoff};
 use crate::theme;
 use crate::units::{format_utc_clock, format_utc_datetime, format_value};
 use crate::widgets::{
-    StateHints, caption, chip, confidence_chip, describe_missing, page_title, sanitize_inline, section_heading,
+    StateHints, caption, chip, confidence_chip, describe_missing, page_header, prose, sanitize_inline, section_heading,
     severity_dot, state_label,
 };
 use egui::{RichText, Ui};
@@ -34,6 +34,11 @@ use hypsicare_analyze::{AnalyzeError, Query, Scope};
 use hypsicare_core::{CancelToken, Finding, Missing, Novelty, Paths, SessionId};
 use hypsicare_store::{SessionState, Store};
 use std::sync::Arc;
+
+/// The widest the report is laid out.
+const REPORT_WIDTH: f32 = 1000.0;
+/// From this width the report stands in two columns.
+const TWO_COLUMNS_FROM: f32 = 1600.0;
 
 /// Where the Incident view gets its data. Every call runs on a job thread.
 pub(crate) trait IncidentData: Send + Sync {
@@ -192,6 +197,8 @@ impl IncidentView {
         if self.asked.as_ref() != Some(&req) {
             let data = self.provider(ctx);
             let r = req.clone();
+            // never show the report of one request under the words of another, also not when the new one fails
+            self.report.take_value();
             self.report.start(&ctx.services.jobs, "incident-report", move |c| data.report(&r, c));
             self.asked = Some(req);
         }
@@ -203,7 +210,7 @@ impl IncidentView {
             let text = list.iter().find(|s| Some(&s.id) == shown).map_or_else(|| "none".to_string(), session_label);
             labelled_combo(ui, "Recording", 320.0, text, |ui| {
                 for s in &list {
-                    if ui.selectable_label(Some(&s.id) == shown, session_label(s)).clicked() {
+                    if crate::widgets::selectable_label(ui, Some(&s.id) == shown, session_label(s)).clicked() {
                         self.chosen = Some(s.id.clone());
                     }
                 }
@@ -219,11 +226,46 @@ impl IncidentView {
         });
     }
 
+    /// Says which recording and window are analysed and why, since the view picks them on its own.
+    fn why_this(&self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, list: &[SessionSummary]) {
+        let Some(req) = self.asked.clone() else { return };
+        let point = self.report.value().and_then(|r| r.windows.incident_point_ms);
+        let unterminated = list.iter().any(|s| s.id == req.session && s.state == Some(SessionState::Unterminated));
+        let why = if req.incident_ms.is_some() {
+            if point.is_some() && point != req.incident_ms {
+                "The range selected in the Timeline is outside this recording's newest boot, so its last saved data is analysed."
+            } else {
+                "Analysing around the range selected in the Timeline."
+            }
+        } else if self.chosen.is_some() {
+            "Analysing the end of the recording you chose."
+        } else if unterminated {
+            "Nothing is selected, so this is the newest recording that ended without a stop record."
+        } else {
+            "Nothing is selected and no recording ended without a stop record, so this is the newest recording."
+        };
+        ui.horizontal_wrapped(|ui| {
+            caption(ui, why);
+            if req.incident_ms.is_none()
+                && ui
+                    .button("Choose a time in the Timeline")
+                    .on_hover_text("Drag across the lanes there, then press Create incident report")
+                    .clicked()
+            {
+                ctx.state.selected_session = Some(req.session.clone());
+                ctx.navigate(ViewId::Timeline);
+            }
+        });
+    }
+
     fn summary(&self, ui: &mut Ui, ctx: &ViewCtx<'_>, r: &IncidentReport) {
         let t = ctx.tokens();
         section_heading(ui, "Confidence summary");
         card(ui, &t, |ui| {
             let a = &r.assessment;
+            // the answer first: the headline, then how sure it is
+            prose(ui, RichText::new(sanitize_inline(&a.headline, 500)).strong().color(t.text));
+            ui.add_space(theme::SPACE / 2.0);
             ui.horizontal_wrapped(|ui| {
                 let color = match a.state {
                     AssessmentState::VerifiedFaultReport => t.accent_2,
@@ -233,8 +275,6 @@ impl IncidentView {
                 chip(ui, assessment_title(a.state), color, matches!(a.state, AssessmentState::Inconclusive));
                 caption(ui, format!("{} verified · {} suspected · {} uncertain", a.verified, a.suspected, a.uncertain));
             });
-            ui.add_space(theme::SPACE / 2.0);
-            ui.label(sanitize_inline(&a.headline, 500));
             let w = &r.windows;
             caption(
                 ui,
@@ -295,30 +335,32 @@ impl IncidentView {
                             sanitize_inline(ch.new.as_deref().unwrap_or("?"), 80)
                         ),
                     };
-                    ui.label(format!("• {}: {what}", sanitize_inline(&ch.path, 80)));
+                    prose(ui, format!("• {}: {what}", sanitize_inline(&ch.path, 80)));
                 }
             }
             if !c.services.is_empty() {
                 ui.label(RichText::new("Services").strong());
                 for s in &c.services {
-                    ui.label(format!(
-                        "• {} UTC: {} went from {} to {}",
-                        format_utc_clock(s.at.wall_ms),
-                        sanitize_inline(&s.unit, 80),
-                        sanitize_inline(&s.from, 40),
-                        sanitize_inline(&s.to, 40)
-                    ));
+                    prose(
+                        ui,
+                        format!(
+                            "• {} UTC: {} went from {} to {}",
+                            format_utc_clock(s.at.wall_ms),
+                            sanitize_inline(&s.unit, 80),
+                            sanitize_inline(&s.from, 40),
+                            sanitize_inline(&s.to, 40)
+                        ),
+                    );
                 }
             }
             if !c.metric_shifts.is_empty() {
                 ui.label(RichText::new("Measurements").strong());
                 let prefs = ctx.prefs();
                 for s in &c.metric_shifts {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("• {}", shift_text(s, prefs)));
-                        let target = EvidenceTarget::Metric { metric: s.metric.clone(), range: r.windows.incident };
-                        ctx.evidence_link(ui, "Open graph", &target);
-                    });
+                    // the link has its own line, so that it is never squeezed beside a long sentence
+                    prose(ui, format!("• {}", shift_text(s, prefs)));
+                    let target = EvidenceTarget::Metric { metric: s.metric.clone(), range: r.windows.incident };
+                    ctx.evidence_link(ui, "Open graph", &target);
                     if let Some(n) = &s.note {
                         caption(ui, format!("Not used as evidence: {}", sanitize_inline(n, 200)));
                     }
@@ -327,14 +369,15 @@ impl IncidentView {
             if !c.annotations.is_empty() {
                 ui.label(RichText::new("Your notes").strong());
                 for a in &c.annotations {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!(
+                    prose(
+                        ui,
+                        format!(
                             "• {} UTC: {}",
                             format_utc_clock(a.event.ts.wall_ms),
                             sanitize_inline(&a.event.message, 200)
-                        ));
-                        ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(a.event.origin.clone()));
-                    });
+                        ),
+                    );
+                    ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(a.event.origin.clone()));
                 }
             }
         });
@@ -344,12 +387,15 @@ impl IncidentView {
         let t = ctx.tokens();
         let mut copy = false;
         card(ui, &t, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            // the title has its own line: chips do not wrap inside a row that a long title has filled
+            ui.horizontal(|ui| {
                 severity_dot(ui, f.severity);
-                ui.label(RichText::new(sanitize_inline(&f.title, 200)).strong());
+                ui.add(egui::Label::new(RichText::new(sanitize_inline(&f.title, 200)).strong()).wrap());
+            });
+            ui.horizontal_wrapped(|ui| {
                 confidence_chip(ui, f.confidence);
                 chip(ui, novelty_text(f.novelty), t.text_dim, true);
-                let b = ui.small_button("Copy as Markdown");
+                let b = ui.button("Copy as Markdown");
                 b.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -359,10 +405,13 @@ impl IncidentView {
                 });
                 copy = b.on_hover_text("Copies this finding with its evidence, identifiers replaced").clicked();
             });
-            ui.label(sanitize_inline(&f.summary, 600));
+            prose(ui, sanitize_inline(&f.summary, 600));
             for e in &f.evidence {
+                caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 200)));
+                if e.events.is_empty() && e.metrics.is_empty() && e.test.is_none() {
+                    continue;
+                }
                 ui.horizontal_wrapped(|ui| {
-                    caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 200)));
                     for (i, o) in e.events.iter().enumerate() {
                         ctx.evidence_link(ui, &format!("Event {}", i + 1), &EvidenceTarget::Event(o.clone()));
                     }
@@ -405,12 +454,12 @@ impl IncidentView {
             let mut any = false;
             for m in &r.missing {
                 any = true;
-                ui.label(format!("• {}", sanitize_inline(m, 300)));
+                prose(ui, format!("• {}", sanitize_inline(m, 300)));
             }
             for f in &r.findings {
                 for m in &f.missing {
                     any = true;
-                    ui.label(format!("• {}: {}", sanitize_inline(&f.title, 80), sanitize_inline(m, 300)));
+                    prose(ui, format!("• {}: {}", sanitize_inline(&f.title, 80), sanitize_inline(m, 300)));
                 }
             }
             for x in &r.excluded {
@@ -439,12 +488,13 @@ impl IncidentView {
                         caption(ui, "Starts only after you press Start in Stability.");
                     }
                 });
-                ui.label(sanitize_inline(&s.rationale, 500));
+                prose(ui, sanitize_inline(&s.rationale, 500));
                 let titles = finding_titles(r, s);
                 if !titles.is_empty() {
                     caption(ui, format!("Would narrow down: {}", titles.join("; ")));
                 }
-                if ui.button(format!("Set up \"{}\" in Stability", sanitize_inline(&s.spec.name, 60))).clicked() {
+                let setup = format!("Set up \"{}\" in Stability", sanitize_inline(&s.spec.name, 60));
+                if ui.horizontal(|ui| ui.add(egui::Button::new(setup).wrap()).clicked()).inner {
                     let handoff = StabilityHandoff {
                         suggestion_id: s.id.clone(),
                         spec: s.spec.clone(),
@@ -461,7 +511,7 @@ impl IncidentView {
             card(ui, &t, |ui| {
                 ui.label(RichText::new(sanitize_inline(&g.title, 120)).strong());
                 for (i, step) in g.steps.iter().enumerate() {
-                    ui.label(format!("{}. {}", i + 1, sanitize_inline(step, 300)));
+                    prose(ui, format!("{}. {}", i + 1, sanitize_inline(step, 300)));
                 }
                 caption(ui, sanitize_inline(&g.rationale, 400));
             });
@@ -502,6 +552,7 @@ impl IncidentView {
     fn actions(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &IncidentReport) {
         let mut copy = false;
         ui.horizontal_wrapped(|ui| {
+            ui.label("Share this report:");
             if ui.button("Export Markdown").on_hover_text("Collect this report for a Markdown export").clicked() {
                 self.hand_off(ctx, r, ViewId::Export);
             }
@@ -521,22 +572,53 @@ impl IncidentView {
         }
     }
 
-    fn report_ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &IncidentReport) {
-        self.actions(ui, ctx, r);
-        ui.add_space(theme::SPACE);
+    fn first_half(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &IncidentReport) {
         self.summary(ui, ctx, r);
+        ui.add_space(theme::SPACE / 2.0);
+        self.actions(ui, ctx, r);
         ui.add_space(theme::SPACE);
         self.what_changed(ui, ctx, r);
         ui.add_space(theme::SPACE);
         self.supporting(ui, ctx, r);
-        ui.add_space(theme::SPACE);
+    }
+
+    fn second_half(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &IncidentReport) {
         self.missing(ui, ctx, r);
         ui.add_space(theme::SPACE);
         self.tests(ui, ctx, r);
+    }
+
+    fn report_ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, r: &IncidentReport) {
+        if ui.available_width() >= TWO_COLUMNS_FROM {
+            // read down the left column (the summary, steps 1 and 2), then down the right one (3 and 4)
+            ui.columns(2, |c| {
+                // a column is a justified layout, which would stretch words and buttons apart
+                let plain = egui::Layout::top_down(egui::Align::Min);
+                c[0].with_layout(plain, |ui| self.first_half(ui, ctx, r));
+                c[1].with_layout(plain, |ui| self.second_half(ui, ctx, r));
+            });
+        } else {
+            self.first_half(ui, ctx, r);
+            ui.add_space(theme::SPACE);
+            self.second_half(ui, ctx, r);
+        }
         ui.add_space(theme::SPACE);
         for c in &r.caveats {
             caption(ui, sanitize_inline(c, 300));
         }
+    }
+}
+
+/// The order the report answers in, shown while there is no report to read it from.
+fn steps_outline(ui: &mut Ui) {
+    caption(ui, "The report starts with a confidence summary, then answers in this order:");
+    for step in [
+        "1. What changed before the failure?",
+        "2. Which measurements and events support it?",
+        "3. What is missing or inconclusive?",
+        "4. Which test narrows it down?",
+    ] {
+        caption(ui, step);
     }
 }
 
@@ -583,21 +665,35 @@ impl View for IncidentView {
         let sessions_error = self.sessions.error().cloned();
         let no_sessions = self.sessions.value().is_some_and(Vec::is_empty);
         egui::ScrollArea::vertical()
+            .id_salt("incident-page")
             .auto_shrink([false, false])
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL | egui::scroll_area::ScrollSource::SCROLL_BAR)
             .show(ui, |ui| {
+                // a report is read top to bottom: a wide window does not stretch it
+                let room = ui.available_width();
+                let widest = if room >= TWO_COLUMNS_FROM { 2.0 * REPORT_WIDTH } else { REPORT_WIDTH };
+                // a sliver beside the report looks like a fault, not like a margin
+                ui.set_max_width(if room - widest < 80.0 { room } else { widest });
                 ui.add_space(theme::SPACE);
-                page_title(ui, "Incident");
-                caption(ui, "What changed, what supports it, what is missing, and which test narrows it down.");
+                let t = ctx.tokens();
+                let about = "What changed, what supports it, what is missing, and which test narrows it down.";
+                page_header(ui, &t, "Incident", about, |_| {});
                 ui.add_space(theme::SPACE);
                 let shown = report.as_ref().map(|r| r.session.clone()).or_else(|| self.asked.as_ref().map(|a| a.session.clone()));
                 self.toolbar(ui, ctx, shown.as_ref());
+                if let Some(list) = self.sessions.value() {
+                    self.why_this(ui, ctx, list);
+                }
                 ui.add_space(theme::SPACE);
                 if no_sessions {
                     let t = ctx.tokens();
                     card(ui, &t, |ui| {
                         ui.label(RichText::new("No recordings are stored yet").strong());
                         caption(ui, "An incident report is built from a stored recording. Record while you work or test, then come back.");
+                        steps_outline(ui);
+                        if ui.button("Open recorder settings").clicked() {
+                            ctx.navigate(ViewId::Settings);
+                        }
                     });
                     return;
                 }
@@ -623,6 +719,7 @@ impl View for IncidentView {
                             ui.spinner();
                             caption(ui, "Analysing the recording…");
                         });
+                        steps_outline(ui);
                     }
                 }
                 ui.add_space(theme::SPACE);

@@ -4,7 +4,9 @@
 //! do, and demo mode (which never writes a sharing file). Everything lives under a temporary home.
 #![allow(clippy::unwrap_used, missing_docs)]
 
+mod common;
 mod view_investigate_support;
+mod view_sweep_support;
 
 use egui_kittest::kittest::Queryable;
 
@@ -221,7 +223,8 @@ fn the_expiry_options_set_the_expiry_in_the_sharing_file() {
     let got: Vec<Option<i64>> =
         GrantStore::new(&home.paths).load().unwrap().grants.iter().map(|g| g.expires_ms).collect();
     assert_eq!(got, expected);
-    assert!(has_part(&h, "until revoked"));
+    // the list is read again in the background: wait for it rather than for the notice of an earlier grant
+    assert!(pump(&mut h, |h| has_part(h, "until revoked")), "{:?}", texts(&h));
     // a grant that has ended no longer works, whatever the file still says
     let late = GrantStore::new(&home.paths).load().unwrap();
     assert_eq!(late.active(NOW_MS + 16 * MIN).len(), 3, "the 15 minute grant has ended");
@@ -393,4 +396,65 @@ fn shots() {
         std::fs::create_dir_all(&dir).expect("dir");
         h.render().expect("render").save(dir.join(format!("ai-access-wizard-{name}.png"))).expect("save");
     }
+}
+
+/// Pictures of each wizard step and the narrow audit trail:
+/// `cargo test -p hypsicare-app --test view_ai_access app_shots -- --ignored`.
+#[test]
+#[ignore = "writes screenshots under target/ui-shots; run on purpose"]
+fn app_shots() {
+    let (mut h, _home) = demo_app(true);
+    view_sweep_support::picture(&mut h, "ai", (2560.0, 1440.0));
+    view_sweep_support::picture(&mut h, "ai", (1280.0, 1500.0));
+    view_sweep_support::picture(&mut h, "ai", (480.0, 2600.0));
+    states(&mut h, |h, name| {
+        view_sweep_support::picture(h, name, (800.0, 1200.0));
+        view_sweep_support::picture(h, name, (480.0, 1500.0));
+    });
+}
+
+/// The application in demo mode on this view.
+fn demo_app(render: bool) -> (view_sweep_support::H, common::Home) {
+    let home = common::Home::new(true);
+    let (mut init, _) = common::demo_init(&home);
+    init.view = Some(hypsicare_app::nav::ViewId::AiAccess);
+    init.scale = Some(hypsicare_app::theme::UiScale::Percent(100));
+    let mut h = if render { view_sweep_support::picture_app(init) } else { common::settled(init) };
+    for _ in 0..25 {
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    (h, home)
+}
+
+/// Walks through every state the shared size sweep does not reach and calls `look` in each.
+fn states(h: &mut view_sweep_support::H, mut look: impl FnMut(&mut view_sweep_support::H, &str)) {
+    let go = |h: &mut view_sweep_support::H, label: &str| {
+        view_sweep_support::resize(h, (1280.0, 3000.0), 100, hypsicare_app::theme::ThemePreference::Dark);
+        h.get_by_label(label).click();
+        for _ in 0..12 {
+            h.run_steps(2);
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    };
+    go(h, "Start sharing\u{2026}");
+    look(h, "step1");
+    go(h, "Next: expiry");
+    look(h, "step2");
+    go(h, "Next: redaction preview");
+    look(h, "step3");
+    go(h, "Next: confirm");
+    look(h, "step4");
+    go(h, "Cancel");
+    for (tab, name) in [("Claude Code", "code"), ("Remote (HTTP)", "remote"), ("ChatGPT", "chatgpt")] {
+        go(h, tab);
+        look(h, name);
+    }
+}
+
+#[test]
+fn every_wizard_step_and_connect_tab_fits_every_size() {
+    let (mut h, _home) = demo_app(false);
+    view_sweep_support::sweep(&mut h, "start");
+    states(&mut h, view_sweep_support::sweep);
 }

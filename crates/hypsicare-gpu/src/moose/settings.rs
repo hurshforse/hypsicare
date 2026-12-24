@@ -22,7 +22,7 @@ pub enum ReflectionMode {
     Off,
     /// Body, antlers, hooves and eyes only.
     Body,
-    /// Everything including fur.
+    /// Everything including the guard barbs (the underfur lies on its vanes and would not show in the blur).
     BodyAndFur,
 }
 

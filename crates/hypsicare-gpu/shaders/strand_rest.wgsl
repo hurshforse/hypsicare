@@ -17,6 +17,8 @@ struct Root {
 };
 
 const FLAG_UNDERFUR: u32 = 1u;
+const FLAG_DOWN: u32 = 2u;
+const FLAG_FREE: u32 = 4u;
 const TAU: f32 = 6.28318530718;
 
 fn root_perp(dir: vec3<f32>, seed: u32) -> array<vec3<f32>, 2> {
@@ -32,7 +34,7 @@ fn rest_point(r: Root, t: f32) -> vec3<f32> {
     let l = r.len;
     var p = r.pos + r.dir * (l * t) + vec3<f32>(0.0, -1.0, 0.0) * (r.bend * l * t * t);
     p += unpack4x8snorm(r.clump).xyz * (0.04 * t * t);
-    if ((r.flags & FLAG_UNDERFUR) != 0u) {
+    if ((r.flags & FLAG_DOWN) != 0u) {
         // Two-octave crimp: a helix around the strand axis.
         let ph = f32(r.seed & 0xffffu) * (TAU / 65535.0);
         let b = root_perp(r.dir, r.seed);

@@ -30,7 +30,7 @@ use crate::privacy::PrivacyPolicy;
 use crate::services::jobs::Async;
 use crate::services::recorder::{ConfigReport, DaemonSettings};
 use crate::theme::{self, Tokens};
-use crate::widgets::{caption, page_title, section_heading};
+use crate::widgets::{page_header, section_heading};
 use egui::{Color32, RichText, Ui};
 use egui_extras::{Size, StripBuilder};
 use form::RecorderForm;
@@ -80,14 +80,49 @@ impl Section {
     pub(super) fn blurb(self) -> &'static str {
         match self {
             Self::Recorder => {
-                "What is recorded, how often, how long it is kept, and whether it starts with your login."
+                "What is recorded, how often, how long it is kept, and start on login (which changes once you confirm). Save keeps options for the next recording; Save and apply now also changes a running one."
             }
             Self::Interface => "Appearance and display units. Changes apply at once and are saved automatically.",
-            Self::Tests => "Defaults for stress tests and benchmarks. Each test can still override them.",
-            Self::Privacy => "What is removed before anything leaves this machine, with a live preview.",
+            Self::Tests => {
+                "Defaults for stress tests and benchmarks; each test can override them. Saved automatically."
+            }
+            Self::Privacy => {
+                "What is removed before anything leaves this machine, with a live preview. Press Save policy to apply."
+            }
             Self::Paths => "Where Hypsicare keeps its files and how much disk the retained recordings use.",
             Self::About => "Version, licence and credits.",
         }
+    }
+}
+
+/// Under this width of its area a form puts each label above its field.
+const STACK_BELOW: f32 = 560.0;
+/// Width of the label column of a form.
+const LABEL_W: f32 = 190.0;
+/// From this width the section list stands beside the content; below it the sections are a row above.
+const SIDE_LIST_FROM: f32 = 760.0;
+/// Widest the content of a section gets.
+const CONTENT_MAX: f32 = 900.0;
+
+/// One line of a form: the label and, beside it (or below it on a narrow area), whatever `add` draws.
+/// `add` gets the label's id, to name a field with it, and draws into a vertical area.
+pub(super) fn form_row(ui: &mut Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut Ui, egui::Id)) {
+    let text = RichText::new(label).color(t.text_dim);
+    if ui.available_width() < STACK_BELOW {
+        let id = ui.add(egui::Label::new(text).wrap()).id;
+        ui.vertical(|ui| add(ui, id));
+        ui.add_space(theme::SPACE);
+    } else {
+        ui.horizontal_top(|ui| {
+            let size = egui::vec2(LABEL_W, ui.spacing().interact_size.y);
+            let id = ui
+                .allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(LABEL_W);
+                    ui.add(egui::Label::new(text).wrap()).id
+                })
+                .inner;
+            ui.vertical(|ui| add(ui, id));
+        });
     }
 }
 
@@ -100,6 +135,8 @@ pub(crate) struct SaveOutcome {
     pub apply_error: Option<String>,
     /// Settings that only take effect when the recorder process starts again.
     pub restart: Vec<&'static str>,
+    /// Some changed setting can reach a recording without restarting the recorder process.
+    pub live_changes: bool,
     /// "Save and apply" was asked but the recorder is not running, so nothing could be applied.
     pub not_running: bool,
     /// The live change had nothing to change (the running recorder already has these values).
@@ -111,6 +148,8 @@ pub(crate) struct SaveOutcome {
 pub struct SettingsView {
     provider: Option<Arc<dyn SettingsProvider>>,
     section: Section,
+    /// The section the content was last drawn for: another one starts at its top.
+    shown_section: Option<Section>,
     // --- recorder ---
     config: Async<LoadedConfig>,
     form: Option<RecorderForm>,
@@ -273,15 +312,37 @@ impl SettingsView {
     }
 
     /// A freshly read `config.toml`: fill the forms from it.
+    /// Edits that were not saved yet are kept: coming back to Settings must not throw them away.
     fn adopt_config(&mut self, c: &LoadedConfig) {
+        let form_edited = self.recorder_edited();
+        let policy_edited = self.privacy != self.privacy_saved;
         self.saved = c.recorder.clone();
-        self.form = Some(RecorderForm::from_settings(&c.recorder));
-        self.privacy = c.privacy.clone();
+        if !form_edited {
+            self.form = Some(RecorderForm::from_settings(&c.recorder));
+        }
+        if !policy_edited {
+            self.privacy = c.privacy.clone();
+            self.names = privacy::NameFields::from_policy(&c.privacy);
+        }
         self.privacy_saved = c.privacy.clone();
-        self.names = privacy::NameFields::from_policy(&c.privacy);
         self.preview = None;
         self.config_notes =
             [&c.recorder_problem, &c.privacy_problem, &c.file_error].into_iter().flatten().cloned().collect();
+    }
+
+    /// Has the recorder form edits that were not saved?
+    fn recorder_edited(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.is_edited(&self.saved))
+    }
+
+    /// The label of a section in the list; it says in words when that section holds unsaved edits.
+    fn list_label(&self, s: Section) -> String {
+        let edited = match s {
+            Section::Recorder => self.recorder_edited(),
+            Section::Privacy => self.privacy != self.privacy_saved,
+            _ => false,
+        };
+        if edited { format!("{} (unsaved)", s.title()) } else { s.title().to_string() }
     }
 
     fn finish_save(&mut self, ctx: &mut ViewCtx<'_>) {
@@ -290,6 +351,10 @@ impl SettingsView {
             (Some(out), _) => {
                 if let Some(s) = pending {
                     self.saved = s;
+                    // show what was saved ("2000" for "2s"); edits typed while saving are kept
+                    if !self.recorder_edited() {
+                        self.form = Some(RecorderForm::from_settings(&self.saved));
+                    }
                 }
                 let msg = recorder_section::describe_outcome(&out);
                 ctx.toast_ok("Recorder settings saved");
@@ -311,12 +376,37 @@ impl SettingsView {
         self.drafts_synced = true;
     }
 
+    fn content(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
+        let mut scroll = egui::ScrollArea::vertical().id_salt("settings-page").auto_shrink([false, false]);
+        if self.shown_section.replace(self.section) != Some(self.section) {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(CONTENT_MAX));
+            section_heading(ui, self.section.title());
+            ui.add(
+                egui::Label::new(RichText::new(self.section.blurb()).size(theme::SIZE_CAPTION).color(t.text_faint))
+                    .wrap(),
+            );
+            ui.add_space(theme::SPACE);
+            match self.section {
+                Section::Recorder => self.recorder_ui(ui, ctx, t),
+                Section::Interface => self.interface_ui(ui, ctx, t),
+                Section::Tests => self.tests_ui(ui, ctx, t),
+                Section::Privacy => self.privacy_ui(ui, ctx, t),
+                Section::Paths => self.paths_ui(ui, ctx, t),
+                Section::About => self.about_ui(ui, ctx, t),
+            }
+            ui.add_space(2.0 * theme::SPACE);
+        });
+    }
+
     fn left_list(&mut self, ui: &mut Ui, t: &Tokens) {
         ui.add_space(2.0);
         for s in Section::ALL {
             let on = self.section == s;
-            let text = RichText::new(s.title()).color(if on { t.accent } else { t.text });
-            if ui.selectable_label(on, text).clicked() {
+            let text = RichText::new(self.list_label(s)).color(if on { t.accent } else { t.text });
+            if crate::widgets::selectable_label(ui, on, text).clicked() {
                 self.section = s;
             }
         }
@@ -361,8 +451,8 @@ impl View for SettingsView {
         }
         let t = ctx.tokens();
         ui.add_space(theme::SPACE);
-        page_title(ui, self.title());
-        caption(ui, self.section.blurb());
+        // The section's blurb is in the content: here its length would move the section list under the pointer.
+        page_header(ui, &t, ViewId::Settings.title(), "", |_| {});
         ui.add_space(2.0 * theme::SPACE);
         if ctx.state.settings.file_protected {
             card(ui, &t, |ui| {
@@ -375,27 +465,26 @@ impl View for SettingsView {
             });
             ui.add_space(2.0 * theme::SPACE);
         }
-        StripBuilder::new(ui).size(Size::exact(168.0)).size(Size::exact(12.0)).size(Size::remainder()).horizontal(
-            |mut strip| {
-                strip.cell(|ui| self.left_list(ui, &t));
-                strip.empty();
-                strip.cell(|ui| {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(900.0));
-                        section_heading(ui, self.section.title());
-                        ui.add_space(theme::SPACE);
-                        match self.section {
-                            Section::Recorder => self.recorder_ui(ui, ctx, &t),
-                            Section::Interface => self.interface_ui(ui, ctx, &t),
-                            Section::Tests => self.tests_ui(ui, ctx, &t),
-                            Section::Privacy => self.privacy_ui(ui, ctx, &t),
-                            Section::Paths => self.paths_ui(ui, ctx, &t),
-                            Section::About => self.about_ui(ui, ctx, &t),
-                        }
-                        ui.add_space(2.0 * theme::SPACE);
-                    });
-                });
-            },
-        );
+        if ui.available_width() < SIDE_LIST_FROM {
+            // no room for a side list: the sections are a wrapping row above the content
+            ui.horizontal_wrapped(|ui| {
+                for s in Section::ALL {
+                    let label = self.list_label(s);
+                    if crate::widgets::selectable_label(ui, self.section == s, label).clicked() {
+                        self.section = s;
+                    }
+                }
+            });
+            ui.separator();
+            self.content(ui, ctx, &t);
+        } else {
+            StripBuilder::new(ui).size(Size::exact(168.0)).size(Size::exact(12.0)).size(Size::remainder()).horizontal(
+                |mut strip| {
+                    strip.cell(|ui| self.left_list(ui, &t));
+                    strip.empty();
+                    strip.cell(|ui| self.content(ui, ctx, &t));
+                },
+            );
+        }
     }
 }

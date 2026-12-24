@@ -321,6 +321,8 @@ fn read_kernel_events(
             events.push(e);
         }
     }
+    // journalctl was asked for the newest first (see `journal_args`)
+    events.reverse();
     events.sort_by_key(|e| e.ts.wall_ms);
     Ok(events)
 }

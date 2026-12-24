@@ -261,3 +261,38 @@ fn hostile_log_text_never_breaks_the_report() {
         assert!(!t.chars().any(|c| c.is_control() && c != '\n'), "control characters reached the screen: {t:?}");
     }
 }
+
+#[test]
+fn the_report_says_why_it_chose_the_recording_and_fits_a_narrow_window() {
+    let home = Home::new();
+    let mut h = rig(IncidentView::default(), &home, true, (460.0, 3600.0));
+    assert!(pump(&mut h, |h| h.query_by_label("Confidence summary").is_some()), "{:?}", texts(&h));
+    steps(&mut h, 4);
+    assert!(has_part(&h, "Nothing is selected"), "{:?}", texts(&h));
+    assert!(h.query_by_label("Choose a time in the Timeline").is_some());
+    assert_fits(&h, 460.0);
+}
+
+#[test]
+fn the_old_report_is_not_shown_under_the_words_of_a_new_request() {
+    for unreadable in [false, true] {
+        let home = Home::new();
+        let id = seven_warnings(&home.store());
+        let mut h = rig(IncidentView::default(), &home, false, (1000.0, 1600.0));
+        assert!(pump(&mut h, |h| h.query_by_label("Confidence summary").is_some()));
+        if unreadable {
+            wipe(home.dir.path());
+        }
+        h.state_mut().state.selected_session = Some(id);
+        h.state_mut().state.time_selection = Some(TimeRange::new(T0 + 2 * MIN, T0 + 4 * MIN));
+        h.step();
+        assert!(!has_part(&h, "outside this recording's newest boot"), "{:?}", texts(&h));
+        if unreadable {
+            assert!(pump(&mut h, |h| h.query_by_label("Try again").is_some()), "{:?}", texts(&h));
+            assert!(!has(&h, "Confidence summary"), "the old report is gone");
+        } else {
+            assert!(pump(&mut h, |h| h.query_by_label("Confidence summary").is_some()));
+        }
+        assert!(!has_part(&h, "outside this recording's newest boot"), "{:?}", texts(&h));
+    }
+}

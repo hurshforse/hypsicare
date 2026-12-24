@@ -6,10 +6,11 @@
 
 use crate::error::GpuError;
 use hypsicare_core::{Missing, Reading, Unavailable};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 /// Everything wgpu tells us about one adapter (plus decoded vendor name).
 ///
@@ -115,12 +116,18 @@ fn vendor_name(id: u32) -> &'static str {
     }
 }
 
-/// Builds the Vulkan-only instance used by every headless helper.
+/// The Vulkan-only instance used by every headless helper.
+///
+/// It is built once and kept for the process: the driver can crash the process when one thread loads it while
+/// another unloads it, which creating and dropping instances on several threads does.
 #[must_use]
 pub fn headless_instance() -> wgpu::Instance {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::VULKAN;
-    wgpu::Instance::new(desc)
+    static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        wgpu::Instance::new(desc)
+    });
+    INSTANCE.clone()
 }
 
 /// Lists every Vulkan adapter on the machine with full info. Never opens a window or surface.
@@ -144,11 +151,97 @@ pub enum AdapterSelect {
     ByName(String),
 }
 
+/// Holds back a renderer's submissions while the owner of a shared queue configures its surface.
+///
+/// wgpu configures a surface only if the queue is still empty after it has waited for it, so a thread that keeps
+/// submitting makes that fail. Once [`SubmitGate::hold`] has returned, no submission through [`SubmitGate::pass`]
+/// is under way, and none starts before [`SubmitGate::release`] or the hold's time limit. A caller that is told to
+/// stop (see [`SubmitGate::pass_unless`]) is the exception: it goes on, and the configure it spoils is retried.
+#[derive(Debug, Default)]
+pub struct SubmitGate {
+    held_until: Mutex<Option<Instant>>,
+    /// Whether `held_until` is set, so that releasing an open gate takes no lock. Written under that lock.
+    held: AtomicBool,
+    released: Condvar,
+    waits: AtomicU64,
+    waited_ns: AtomicU64,
+}
+
+/// How often a held submitter looks whether it was told to stop.
+const GATE_SLICE: Duration = Duration::from_millis(50);
+
+impl SubmitGate {
+    /// Holds submissions back for at most `limit` from now.
+    pub fn hold(&self, limit: Duration) {
+        let mut until = self.held_until.lock();
+        *until = Some(Instant::now() + limit);
+        self.held.store(true, Ordering::Release);
+    }
+
+    /// Lets submissions go on. Cheap when nothing holds them: the window calls this in every frame.
+    pub fn release(&self) {
+        if !self.held.load(Ordering::Acquire) {
+            return;
+        }
+        let mut until = self.held_until.lock();
+        *until = None;
+        self.held.store(false, Ordering::Release);
+        self.released.notify_all();
+    }
+
+    /// Runs `submit` as soon as nothing holds the gate. `submit` must not use the gate itself.
+    pub fn pass<T>(&self, submit: impl FnOnce() -> T) -> T {
+        self.pass_unless(|| false, submit)
+    }
+
+    /// [`SubmitGate::pass`] for a caller that can be told to stop: once `stop` answers `true`, `submit` runs
+    /// although the gate is still held. `stop` is asked at least every 50 ms while it waits.
+    pub fn pass_unless<T>(&self, stop: impl Fn() -> bool, submit: impl FnOnce() -> T) -> T {
+        let mut until = self.held_until.lock();
+        self.wait_locked(&mut until, stop);
+        submit()
+    }
+
+    /// Waits while the gate is held, or until `stop` answers `true`, without submitting anything.
+    pub fn wait_unless(&self, stop: impl Fn() -> bool) {
+        let mut until = self.held_until.lock();
+        self.wait_locked(&mut until, stop);
+    }
+
+    fn wait_locked(&self, until: &mut MutexGuard<'_, Option<Instant>>, stop: impl Fn() -> bool) {
+        let start = Instant::now();
+        let mut waited = false;
+        while let Some(deadline) = **until {
+            let now = Instant::now();
+            if now >= deadline {
+                **until = None;
+                self.held.store(false, Ordering::Release);
+                break;
+            }
+            if stop() {
+                break;
+            }
+            waited = true;
+            self.released.wait_until(until, deadline.min(now + GATE_SLICE));
+        }
+        if waited {
+            self.waits.fetch_add(1, Ordering::Relaxed);
+            self.waited_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// How often a submission had to wait so far, and for how long in total.
+    #[must_use]
+    pub fn waited(&self) -> (u64, Duration) {
+        (self.waits.load(Ordering::Relaxed), Duration::from_nanos(self.waited_ns.load(Ordering::Relaxed)))
+    }
+}
+
 /// Fault indicators raised by device callbacks: device loss, uncaptured errors, validation
 /// errors, out-of-memory. Share one `Arc` between the device callbacks and the UI/recorder.
 #[derive(Debug, Default)]
 pub struct FaultIndicators {
-    surface_retry: AtomicBool,
+    gate: Arc<SubmitGate>,
     device_lost: AtomicBool,
     uncaptured: AtomicU64,
     validation: AtomicU64,
@@ -167,7 +260,7 @@ pub struct FaultSnapshot {
     pub validation_errors: u64,
     /// Out-of-memory errors among them.
     pub out_of_memory_errors: u64,
-    /// The first (up to 16) messages, oldest first.
+    /// The first (up to 16) messages since the start or the last [`FaultIndicators::start_run`], oldest first.
     pub messages: Vec<String>,
 }
 
@@ -201,14 +294,33 @@ impl FaultIndicators {
         });
     }
 
-    /// Ask the worker sharing the window device to yield before its next submission.
-    /// Surface reconfiguration races are transient and do not imply a hardware fault.
-    pub fn request_surface_retry(&self) {
-        self.surface_retry.store(true, Ordering::Release);
+    /// A fresh set whose renderers submit through `gate` (held by whoever configures the window's surface).
+    #[must_use]
+    pub fn sharing(gate: Arc<SubmitGate>) -> Arc<Self> {
+        Arc::new(Self { gate, ..Self::default() })
     }
 
-    pub(crate) fn take_surface_retry(&self) -> bool {
-        self.surface_retry.swap(false, Ordering::AcqRel)
+    /// What a renderer submits through.
+    #[must_use]
+    pub fn gate(&self) -> &SubmitGate {
+        &self.gate
+    }
+
+    /// The counts before a run, for [`FaultIndicators::since`]. Drops the earlier messages, so that the run
+    /// collects its own; a device loss and its message stay.
+    pub fn start_run(&self) -> FaultSnapshot {
+        self.messages.lock().retain(|m| m.starts_with("device lost"));
+        self.snapshot()
+    }
+
+    /// [`FaultIndicators::snapshot`] with the error counts from `start` taken off. A lost device stays lost.
+    #[must_use]
+    pub fn since(&self, start: &FaultSnapshot) -> FaultSnapshot {
+        let mut s = self.snapshot();
+        s.uncaptured_errors = s.uncaptured_errors.saturating_sub(start.uncaptured_errors);
+        s.validation_errors = s.validation_errors.saturating_sub(start.validation_errors);
+        s.out_of_memory_errors = s.out_of_memory_errors.saturating_sub(start.out_of_memory_errors);
+        s
     }
 
     /// Records a wgpu error (also usable for errors popped from an error scope).
@@ -288,7 +400,8 @@ pub struct GpuContext {
 /// Creates a device without any surface or window.
 ///
 /// The device requests the adapter's own limits (so large buffers work) and, when available,
-/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (needed to query MSAA sample counts).
+/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (needed to query MSAA sample counts) and the timestamp and
+/// pipeline-statistics query features (used only by the measurement tools).
 ///
 /// # Errors
 /// [`GpuError::NoAdapter`] when nothing matches, [`GpuError::DeviceRequest`] when the driver
@@ -298,7 +411,12 @@ pub fn create_headless_device(select: &AdapterSelect) -> Result<GpuContext, GpuE
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     let adapter = pick_adapter(adapters, select)?;
     let info = GpuAdapterInfo::from_adapter(&adapter);
-    let wanted = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    // The query features serve the measurement tools (`moose::profile`); masked by what the adapter has.
+    let wanted = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+        | wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+        | wgpu::Features::PIPELINE_STATISTICS_QUERY;
     let desc = wgpu::DeviceDescriptor {
         label: Some("hypsicare-gpu headless device"),
         required_features: adapter.features() & wanted,
@@ -449,5 +567,64 @@ impl GpuHandle {
     #[must_use]
     pub fn render_caps(&self) -> RenderCaps {
         RenderCaps::query(&self.device, self.adapter.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::SubmitGate;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_held_gate_lets_nothing_pass_until_it_is_released() {
+        let gate = SubmitGate::default();
+        gate.hold(Duration::from_secs(30));
+        let passed = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| gate.pass(|| passed.store(true, Ordering::SeqCst)));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!passed.load(Ordering::SeqCst));
+            gate.release();
+        });
+        assert!(passed.load(Ordering::SeqCst));
+        assert_eq!(gate.waited().0, 1);
+    }
+
+    #[test]
+    fn a_hold_nobody_releases_ends_at_its_time_limit() {
+        let gate = SubmitGate::default();
+        gate.hold(Duration::from_millis(30));
+        let start = Instant::now();
+        gate.pass(|| ());
+        assert!(start.elapsed() >= Duration::from_millis(25));
+        gate.pass(|| ());
+        assert_eq!(gate.waited().0, 1, "the old hold is gone");
+    }
+
+    #[test]
+    fn a_caller_told_to_stop_leaves_a_held_gate_that_nobody_releases() {
+        let gate = SubmitGate::default();
+        gate.hold(Duration::from_secs(30));
+        let stop = AtomicBool::new(false);
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(120));
+                stop.store(true, Ordering::SeqCst);
+            });
+            gate.wait_unless(|| stop.load(Ordering::SeqCst));
+            assert_eq!(gate.pass_unless(|| stop.load(Ordering::SeqCst), || 7), 7);
+        });
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        assert_eq!(gate.waited().0, 1, "one wait, however many times it looked");
+        // the hold itself stands: only the caller that stops goes past it
+        let other = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| gate.pass(|| other.store(true, Ordering::SeqCst)));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!other.load(Ordering::SeqCst));
+            gate.release();
+        });
     }
 }

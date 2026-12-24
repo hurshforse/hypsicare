@@ -473,6 +473,32 @@ fn finished_runs_become_verdict_rows() {
     assert!(has(&r.h, "no memory was covered"));
 }
 
+/// On a small window the result of the test that just ended is on screen, not below four idle graphs.
+#[test]
+fn a_finished_result_is_on_screen_in_a_small_window() {
+    for size in [(480.0, 480.0), (800.0, 600.0), (1100.0, 700.0)] {
+        let mut r = rig_with(RecorderStatus::NotRecording, false);
+        hypsicare_app::headless::set_window_size(&mut r.h, size);
+        r.h.run_steps(6);
+        let ram = spec(TestKind::Ram, "RAM test \u{b7} Quick check", 300);
+        r.tests.push(RunnerEvent::Started { run: TestRunId("lane-ram".into()), spec: Box::new(ram.clone()) });
+        r.h.run_steps(8);
+        let res = TestResult::with_verdict(
+            TestRunId("lane-ram".into()),
+            ram,
+            Timestamp::new(NOW - 138_000, 0),
+            Timestamp::new(NOW - 10_000, 0),
+            Verdict::VerifiedErrors { count: 7 },
+        );
+        r.tests.push(RunnerEvent::Finished(Box::new(res)));
+        wait_for(&mut r.h, "the verdict row", |h| h.query_all_by_label("Errors verified \u{2014} 7").next().is_some());
+        r.h.run_steps(20);
+        let window = r.h.ctx.content_rect();
+        let at = r.h.get_all_by_label("Errors verified \u{2014} 7").next().expect("the chip").rect();
+        assert!(window.contains_rect(at), "{size:?}: the verdict is at {at:?}");
+    }
+}
+
 #[test]
 fn details_of_a_finished_run_list_the_evidence() {
     let mut r = rig();
@@ -495,4 +521,250 @@ fn the_real_provider_path_shows_an_empty_run_panel_honestly() {
     // the realistic shell's fake runner has two lanes; the real view must not invent finished demo rows
     assert!(!has(&h, "Errors verified"), "the real view never shows demo results");
     assert!(!has(&h, "Finished"));
+}
+
+// ---- sizes -------------------------------------------------------------------------------------------
+
+/// Widgets that leave the window sideways or are cut off sideways by the area they are in.
+fn sideways(h: &Harness<'static, Shell>) -> Vec<String> {
+    let width = h.ctx.content_rect().width();
+    h.ctx.viewport(|v| {
+        let mut out = Vec::new();
+        for (layer, list) in v.prev_pass.widgets.layers() {
+            if !matches!(layer.order, egui::Order::Background | egui::Order::Middle) {
+                continue;
+            }
+            for w in list.iter().filter(|w| w.visible && w.rect.width() > 0.0) {
+                // egui's root reaches 8 points past the window
+                let outside = w.rect.max.x > width + 9.0 || w.rect.min.x < -9.0;
+                let cut = w.interact_rect.width() < w.rect.max.x.min(width) - w.rect.min.x.max(0.0) - 4.0;
+                if outside || cut {
+                    out.push(format!("{:?} shows {:.0}", w.rect, w.interact_rect.width()));
+                }
+            }
+        }
+        out
+    })
+}
+
+fn size(h: &mut Harness<'static, Shell>, native: (f32, f32)) {
+    hypsicare_app::headless::set_window_size(h, native);
+    h.run_steps(8);
+}
+
+fn on_screen(h: &Harness<'static, Shell>, label: &str) -> bool {
+    h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, label).rect())
+}
+
+const NARROW: [(f32, f32); 4] = [(320.0, 420.0), (480.0, 480.0), (640.0, 800.0), (800.0, 600.0)];
+
+#[test]
+fn every_option_and_the_live_run_fit_every_width() {
+    let mut r = rig_with(RecorderStatus::NotRecording, true);
+    for c in ["Storage", "GPU compute", "VRAM"] {
+        r.h.get_by_role_and_label(Role::CheckBox, c).click();
+        r.h.run_steps(4);
+    }
+    wait_for(&mut r.h, "the adapter list", |h| has(h, "Demo GPU 12 GB (synthetic)"));
+    for storage_mode in ["Read verify", "Write test (bounded temporary file)"] {
+        size(&mut r.h, (1280.0, 2600.0));
+        click_button(&mut r.h, storage_mode);
+        for s in NARROW {
+            size(&mut r.h, s);
+            for tab in ["Set up", "Live run (2 running)"] {
+                click_button(&mut r.h, tab);
+                assert_eq!(sideways(&r.h), Vec::<String>::new(), "{tab} at {s:?}, {storage_mode}");
+                assert!(on_screen(&r.h, "Start 5 tests"), "{tab} at {s:?}");
+            }
+        }
+        for s in [(1100.0, 700.0), (1280.0, 800.0), (2560.0, 1440.0)] {
+            size(&mut r.h, s);
+            assert_eq!(sideways(&r.h), Vec::<String>::new(), "{s:?}, {storage_mode}");
+            assert!(on_screen(&r.h, "Start 5 tests"), "{s:?}");
+            assert!(r.h.query_by_label("Set up").is_none(), "side by side at {s:?}");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_page_opens_on_the_live_run_and_the_setup_is_one_click_away() {
+    let mut r = rig_with(RecorderStatus::NotRecording, true);
+    size(&mut r.h, (640.0, 800.0));
+    assert!(has(&r.h, "Errors 2"), "running tests are shown first");
+    assert!(!has(&r.h, "Stop on first error"));
+    click_button(&mut r.h, "Set up");
+    assert!(has(&r.h, "Stop on first error") && !has(&r.h, "Errors 2"));
+    // the offline guidance opens in place, not in the half that is out of sight
+    size(&mut r.h, (640.0, 2600.0));
+    r.h.get_by_role_and_label(Role::Link, "When to use an offline memory test").click();
+    r.h.run_steps(4);
+    assert!(has(&r.h, "MemTest86+"));
+}
+
+#[test]
+fn starting_from_a_narrow_setup_shows_the_live_run() {
+    let mut r = rig();
+    size(&mut r.h, (640.0, 800.0));
+    assert!(has(&r.h, "Stop on first error"), "nothing runs: the setup comes first");
+    click_button(&mut r.h, "Start 2 tests");
+    click_button(&mut r.h, "Start tests");
+    wait_for(&mut r.h, "the live run", |h| has(h, "2 running") && !has(h, "Stop on first error"));
+}
+
+#[test]
+fn a_finished_row_with_its_details_fits_a_narrow_page() {
+    let mut r = rig();
+    r.h.get_all_by_role_and_label(Role::Button, "Details").nth(2).expect("a row").click();
+    r.h.run_steps(4);
+    for s in NARROW {
+        size(&mut r.h, s);
+        click_button(&mut r.h, "Live run and results");
+        assert_eq!(sideways(&r.h), Vec::<String>::new(), "{s:?}");
+    }
+}
+
+#[test]
+fn a_suggestion_turns_a_narrow_page_to_the_setup_and_fits() {
+    for s in [(480.0, 480.0), (640.0, 800.0)] {
+        let mut r = rig_with(RecorderStatus::NotRecording, true);
+        size(&mut r.h, s);
+        assert!(has(&r.h, "Errors 2"), "the live run is shown first at {s:?}");
+        let handoff = hypsicare_app::state::StabilityHandoff {
+            suggestion_id: "ram.pattern".into(),
+            spec: spec(TestKind::Ram, "RAM test around the incident", 600),
+            rationale: "Memory errors can look like random crashes.".into(),
+            for_findings: vec!["Machine check".into()],
+            session: hypsicare_core::SessionId::new(NOW - 1, 1),
+        };
+        // suggestions come from another view
+        r.h.state_mut().app.as_mut().expect("app").state.navigate(ViewId::Overview);
+        r.h.run_steps(3);
+        r.h.state_mut().app.as_mut().expect("app").state.suggest_test(handoff);
+        wait_for(&mut r.h, "the suggestion card", |h| has(h, "Nothing has started"));
+        r.h.run_steps(4);
+        assert!(has(&r.h, "Suggested: RAM test around the incident") && !has(&r.h, "Errors 2"), "{s:?}");
+        assert_eq!(sideways(&r.h), Vec::<String>::new(), "{s:?}");
+    }
+}
+
+#[test]
+fn the_confirmation_says_whether_the_tests_are_recorded() {
+    let mut r = rig();
+    click_button(&mut r.h, "Start 2 tests");
+    assert!(has(&r.h, "A recording starts too."));
+    click_button(&mut r.h, "Cancel");
+    r.h.get_by_role_and_label(Role::CheckBox, "Start recording too").click();
+    r.h.run_steps(3);
+    click_button(&mut r.h, "Start 2 tests");
+    assert!(has(&r.h, "These tests will not be recorded."));
+}
+
+fn top_of(h: &Harness<'static, Shell>, label: &str) -> f32 {
+    h.get_by_label(label).rect().center().y
+}
+
+#[test]
+fn no_width_leaves_one_graph_card_alone() {
+    let mut r = rig_with(RecorderStatus::NotRecording, true);
+    for width in [1100.0, 1280.0, 1440.0, 1600.0, 1760.0, 1920.0, 2200.0, 2560.0] {
+        size(&mut r.h, (width, 2600.0));
+        let heading = |g| r.h.get_by_role_and_label(Role::Label, g).rect().center().y;
+        let tops = ["Temperature", "Power", "Clocks", "Throttling"].map(heading);
+        let same = |a: usize, b: usize| (tops[a] - tops[b]).abs() < 1.0;
+        // one, two or four to a row, never three
+        let stacked = !same(0, 1) && !same(1, 2) && !same(2, 3);
+        assert!(stacked || (same(0, 1) && same(2, 3)), "a card is alone at {width}: {tops:?}");
+        // (wider windows are drawn at a larger automatic scale, so they hold fewer points)
+        if width == 1920.0 {
+            assert!(same(0, 3), "one row of four at {width}: {tops:?}");
+        }
+    }
+}
+
+#[test]
+fn the_presets_and_the_cpu_choices_share_their_rows_at_1280() {
+    let mut r = rig();
+    size(&mut r.h, (1280.0, 800.0));
+    let presets = ["Quick check (5 min)", "Sustained (1 h)", "Alternating load / idle", "Custom"];
+    let tops = presets.map(|p| r.h.get_by_role_and_label(Role::Button, p).rect().center().y);
+    assert!(tops.iter().all(|y| (y - tops[0]).abs() < 1.0), "{tops:?}");
+    assert!((top_of(&r.h, "Working set") - top_of(&r.h, "Mode")).abs() < 1.0);
+}
+
+#[test]
+fn a_start_that_fails_on_a_narrow_page_leaves_the_setup_in_view() {
+    let mut r = rig();
+    *r.tests.fail_start.lock() = true;
+    size(&mut r.h, (640.0, 800.0));
+    click_button(&mut r.h, "Start 2 tests");
+    click_button(&mut r.h, "Start tests");
+    wait_for(&mut r.h, "the error toast", |h| has(h, "A test could not start"));
+    assert!(has(&r.h, "Stop on first error"));
+}
+
+#[test]
+fn the_offline_guidance_keeps_a_readable_line_length_on_a_wide_window() {
+    let mut r = rig_with(RecorderStatus::NotRecording, true);
+    size(&mut r.h, (1920.0, 2600.0));
+    r.h.get_all_by_role_and_label(Role::Link, "When to use an offline memory test").next().expect("a link").click();
+    r.h.run_steps(4);
+    let width = r.h.get_by_label_contains("MemTest86+").rect().width();
+    assert!(width > 100.0 && width < 700.0, "{width}");
+}
+
+#[test]
+fn every_cpu_mode_fits_beside_the_working_set() {
+    let mut r = rig_with(RecorderStatus::NotRecording, true);
+    let mut shown = "Sustained";
+    for mode in ["Load / idle bursts", "One core at a time"] {
+        size(&mut r.h, (1280.0, 2600.0));
+        r.h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        r.h.run_steps(3);
+        click_button(&mut r.h, mode);
+        for s in [(1100.0, 700.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+            size(&mut r.h, s);
+            assert_eq!(sideways(&r.h), Vec::<String>::new(), "{mode} at {s:?} (was {shown})");
+        }
+        shown = mode;
+    }
+}
+
+#[test]
+fn a_narrow_page_shows_the_live_run_for_tests_that_started_while_it_was_not_shown() {
+    let mut r = rig();
+    size(&mut r.h, (640.0, 800.0));
+    r.h.state_mut().app.as_mut().expect("app").state.navigate(ViewId::Overview);
+    r.h.run_steps(3);
+    r.tests.push(RunnerEvent::Started {
+        run: TestRunId("elsewhere".into()),
+        spec: Box::new(spec(TestKind::Ram, "RAM test", 300)),
+    });
+    r.h.run_steps(5);
+    r.h.state_mut().app.as_mut().expect("app").state.navigate(ViewId::Stability);
+    r.h.run_steps(4);
+    assert!(has(&r.h, "1 running") && !has(&r.h, "Stop on first error"));
+}
+
+#[test]
+fn an_unenforced_temperature_limit_is_never_one_of_the_notes_left_out() {
+    let mut r = rig_with(RecorderStatus::NotRecording, false);
+    r.h.run_steps(6);
+    let mut res = TestResult::with_verdict(
+        TestRunId("bench".into()),
+        spec(TestKind::GpuStress, "Hypsi Bench stress: 1080p", 60),
+        Timestamp::new(NOW - 70_000, 0),
+        Timestamp::new(NOW - 10_000, 0),
+        Verdict::CompletedNoErrors,
+    );
+    let gpu = "The 90 \u{b0}C GPU temperature limit was NOT enforced: no GPU temperature sensor was readable during this run.";
+    let cpu = "could not start the temperature monitor (x); the limit is not enforced";
+    res.notes = (1..=5).map(|i| format!("ordinary note {i}")).chain([gpu.to_string(), cpu.to_string()]).collect();
+    r.tests.push(RunnerEvent::Finished(Box::new(res)));
+    wait_for(&mut r.h, "the finished row", |h| has(h, "Hypsi Bench stress: 1080p"));
+    r.h.run_steps(4);
+    r.h.get_all_by_role_and_label(Role::Button, "Details").next().expect("the new row").click_accesskit();
+    r.h.run_steps(4);
+    assert!(has(&r.h, gpu) && has(&r.h, cpu), "{:?}", all_texts(&r.h));
+    // the other notes keep their four places
+    assert!(has(&r.h, "ordinary note 4") && !has(&r.h, "ordinary note 5"));
 }

@@ -25,7 +25,7 @@ struct World {
 fn world(view: ProcessesView, theme: ThemeKind) -> World {
     let home = Home::new(true);
     let mut settings = Settings::load(&home.paths).settings;
-    settings.theme = theme;
+    settings.theme = theme.into();
     let loaded = hypsicare_app::state::LoadedSettings { settings, first_run: false, warning: None };
     let mut state = AppState::new(home.paths.clone(), loaded);
     state.synthetic = true;
@@ -505,6 +505,84 @@ fn it_renders_in_the_light_theme_and_at_a_small_size() {
     assert!(h2.query_all_by_label("Cgroup").next().is_none(), "narrow tables drop the right-most columns");
 }
 
+#[test]
+fn a_narrow_view_shows_details_on_their_own_and_esc_goes_back() {
+    let mut h = harness_sized(ProcessesView::demo(), (480.0, 700.0), ThemeKind::Dark);
+    // the columns that do not fit are named, and nothing is open before the user chooses
+    h.get_by_label_contains("Hidden at this width:");
+    assert!(h.query_by_label("Back to the list").is_none());
+    h.get_by_label("demo-database").click();
+    h.run_steps(5);
+    h.get_by_label("Back to the list");
+    h.get_by_label("Command line");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Back to the list").is_none());
+    h.get_by_label_contains("Show details").click();
+    h.run_steps(5);
+    h.get_by_label("Close").click();
+    h.run_steps(5);
+    assert_eq!(h.state().view.selected_pid(), None);
+    assert!(h.query_by_label_contains("Show details").is_none());
+    h.get_by_label("demo-database");
+}
+
+#[test]
+fn a_row_chosen_far_down_the_list_stays_in_view_when_the_details_open_beside_it() {
+    let mut h = harness(ProcessesView::demo());
+    flat(&mut h);
+    // by name, the last process of the demo machine is far below the first screen
+    h.get_by_label("Name").click();
+    h.run_steps(3);
+    for _ in 0..80 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.run_steps(5);
+    let pid = h.state().view.selected_pid().expect("selected");
+    h.get_by_label("Close").click();
+    h.run_steps(5);
+    // the list is where it was; choose a row that is on screen now, low in the window
+    let low = h
+        .query_all_by_label_contains("demo-")
+        .map(|n| {
+            let a = n.accesskit_node();
+            (n.rect(), a.label().or_else(|| a.value()).unwrap_or_default().to_string())
+        })
+        .filter(|(r, n)| r.min.x < 200.0 && r.max.y < 700.0 && r.min.y > 450.0 && n.starts_with("demo-"))
+        .max_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+    let (rect, name) = low.expect("a row low in the window");
+    let pos = rect.center();
+    h.hover_at(pos);
+    h.drag_at(pos);
+    h.drop_at(pos);
+    h.run_steps(6);
+    assert!(h.state().view.selected_pid().is_some(), "{name} (last by keys: {pid})");
+    // still on screen, beside the panel (its name is also the panel's heading)
+    assert!(
+        h.query_all_by_label(&name).any(|n| n.rect().min.x < 600.0 && (100.0..720.0).contains(&n.rect().min.y)),
+        "{name} left the screen"
+    );
+}
+
+#[test]
+fn the_arrow_keys_move_the_selection_and_enter_opens_the_details() {
+    let mut h = harness_sized(ProcessesView::demo(), (480.0, 700.0), ThemeKind::Dark);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let first = h.state().view.selected_pid().expect("the first row");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(h.state().view.selected_pid(), Some(first));
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().view.selected_pid(), Some(first));
+    assert!(h.query_by_label("Back to the list").is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    h.get_by_label("Back to the list");
+}
+
 /// Renders screenshots of the view (offscreen, software adapter) when `HYPSICARE_SHOT_DIR` is set; used to
 /// look at the layout of states the `--screenshot` command cannot reach (no selection, narrow, failing).
 #[test]
@@ -549,5 +627,26 @@ fn screenshots_of_view_states_when_asked() {
             let kind_name = if kind == ThemeKind::Dark { "dark" } else { "light" };
             img.save(dir.join(format!("{name}-{kind_name}.png"))).expect("save png");
         }
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(480.0, 700.0))
+            .wgpu_setup(hypsicare_app::headless::software_setup())
+            .build_ui_state(
+                |ui, w: &mut World| {
+                    w.state.theme.apply(ui.ctx());
+                    let bg = w.state.theme.tokens.bg_window;
+                    egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        let mut ctx = ViewCtx::new(&mut w.state, &mut w.services);
+                        w.view.ui(ui, &mut ctx);
+                    });
+                },
+                world(ProcessesView::demo(), kind),
+            );
+        pump(&mut h, |w| w.view.refreshes() > 0);
+        h.get_by_label("demo-database").click();
+        h.run_steps(6);
+        let img = h.render().expect("render");
+        let kind_name = if kind == ThemeKind::Dark { "dark" } else { "light" };
+        img.save(dir.join(format!("processes-narrow-details-{kind_name}.png"))).expect("save png");
     }
 }

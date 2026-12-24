@@ -15,7 +15,7 @@
 use crate::bench::GpuTelemetry;
 use crate::device::GpuAdapterInfo;
 use hypsicare_core::{CommandRunner, CommandSpec, Reading, SysRoot};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -220,8 +220,104 @@ impl GpuTelemetry for NvidiaSmiTelemetry {
     }
 }
 
+/// How often [`BackgroundTelemetry`] samples its source.
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+/// Age above which stored readings are no longer handed out.
+const MAX_READING_AGE: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Latest {
+    /// When the sample that produced `readings` was started.
+    taken: Option<Instant>,
+    readings: Readings,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    latest: Mutex<Latest>,
+    wake: Condvar,
+}
+
+/// Samples a slow sensor source on its own thread, so that [`GpuTelemetry::sample`] never blocks the caller.
+///
+/// Readings older than five seconds are withheld: a stale temperature is never shown as current. Dropping the
+/// value asks the thread to stop without waiting for a sample in progress.
+pub struct BackgroundTelemetry {
+    shared: Arc<Shared>,
+    max_age: Duration,
+}
+
+impl std::fmt::Debug for BackgroundTelemetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundTelemetry").finish_non_exhaustive()
+    }
+}
+
+impl BackgroundTelemetry {
+    /// Takes one sample of `source` now, then keeps sampling it every second on a new thread.
+    #[must_use]
+    pub fn new(source: Arc<dyn GpuTelemetry>) -> Self {
+        Self::with_timing(source, SAMPLE_INTERVAL, MAX_READING_AGE)
+    }
+
+    fn with_timing(source: Arc<dyn GpuTelemetry>, interval: Duration, max_age: Duration) -> Self {
+        let shared = Arc::new(Shared::default());
+        store_sample(&shared, source.as_ref());
+        let worker = Arc::clone(&shared);
+        // Should the thread not start, the first reading ages out and the sensors read as unavailable.
+        let spawned = std::thread::Builder::new().name("gpu-sensors".into()).spawn(move || {
+            loop {
+                {
+                    // The wait is counted from the end of the last sample, so a source that throttles itself
+                    // to the same interval is never asked early and answered from its cache.
+                    let mut latest = worker.latest.lock();
+                    let deadline = Instant::now() + interval;
+                    while !latest.stop && !worker.wake.wait_until(&mut latest, deadline).timed_out() {}
+                    if latest.stop {
+                        return;
+                    }
+                }
+                store_sample(&worker, source.as_ref());
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cannot start the GPU sensor thread: {e}");
+        }
+        Self { shared, max_age }
+    }
+}
+
+/// Samples without holding the lock, then stores the result (also an empty one, so that a sensor that
+/// stopped answering does not keep showing its last value).
+fn store_sample(shared: &Shared, source: &dyn GpuTelemetry) {
+    let started = Instant::now();
+    let readings = source.sample();
+    let mut latest = shared.latest.lock();
+    latest.taken = Some(started);
+    latest.readings = readings;
+}
+
+impl GpuTelemetry for BackgroundTelemetry {
+    fn sample(&self) -> Vec<(String, f64)> {
+        let latest = self.shared.latest.lock();
+        match latest.taken {
+            Some(at) if at.elapsed() < self.max_age => latest.readings.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Drop for BackgroundTelemetry {
+    fn drop(&mut self) {
+        self.shared.latest.lock().stop = true;
+        self.shared.wake.notify_all();
+    }
+}
+
 /// Chooses a sensor source for `info`: `nvidia-smi` for the proprietary NVIDIA driver, sysfs for everything
-/// else. `None` for software rasterisers and when no source matches.
+/// else. `None` for software rasterisers and when no source matches. `nvidia-smi` takes tens of milliseconds,
+/// so it is sampled on a background thread ([`BackgroundTelemetry`]).
 #[must_use]
 pub fn autodetect(
     info: &GpuAdapterInfo,
@@ -232,7 +328,8 @@ pub fn autodetect(
         return None;
     }
     if info.vendor_id == 0x10DE && info.driver.to_ascii_lowercase().contains("nvidia") {
-        return Some(Arc::new(NvidiaSmiTelemetry::new(runner, &info.pci_bus_id)));
+        let smi = Arc::new(NvidiaSmiTelemetry::new(runner, &info.pci_bus_id));
+        return Some(Arc::new(BackgroundTelemetry::new(smi)));
     }
     SysfsGpuTelemetry::for_adapter(root, info).map(|t| Arc::new(t) as Arc<dyn GpuTelemetry>)
 }
@@ -363,6 +460,64 @@ mod tests {
         let runner = Arc::new(ScriptedCommandRunner::new());
         runner.absent("nvidia-smi");
         assert!(NvidiaSmiTelemetry::new(runner, "").sample().is_empty());
+    }
+
+    /// Takes 200 ms per sample, as a slow `nvidia-smi` would.
+    struct SlowSensor {
+        samples: std::sync::atomic::AtomicU64,
+    }
+
+    impl GpuTelemetry for SlowSensor {
+        fn sample(&self) -> Vec<(String, f64)> {
+            std::thread::sleep(Duration::from_millis(200));
+            let n = self.samples.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![("gpu.temp_c".to_string(), 50.0 + n as f64)]
+        }
+    }
+
+    fn slow_sensor() -> Arc<SlowSensor> {
+        Arc::new(SlowSensor { samples: Default::default() })
+    }
+
+    #[test]
+    fn background_sampling_never_blocks_the_caller() {
+        let sensor = slow_sensor();
+        let src = BackgroundTelemetry::with_timing(sensor.clone(), Duration::from_millis(10), MAX_READING_AGE);
+        // The first sample was taken before `with_timing` returned.
+        assert!(!src.sample().is_empty());
+        let until = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < until {
+            let t = Instant::now();
+            let readings = src.sample();
+            assert!(t.elapsed() < Duration::from_millis(5), "{:?}", t.elapsed());
+            assert!(!readings.is_empty());
+            std::thread::sleep(Duration::from_millis(7));
+        }
+        assert!(src.sample()[0].1 > 50.0, "the thread must have stored newer readings");
+    }
+
+    #[test]
+    fn readings_older_than_the_limit_come_back_empty() {
+        let src = BackgroundTelemetry::with_timing(slow_sensor(), Duration::from_secs(60), Duration::from_millis(400));
+        assert!(!src.sample().is_empty());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(src.sample().is_empty(), "age counts from the start of the sample");
+    }
+
+    #[test]
+    fn dropping_background_telemetry_stops_its_thread_without_waiting() {
+        let sensor = slow_sensor();
+        let src = BackgroundTelemetry::with_timing(sensor.clone(), Duration::from_millis(10), MAX_READING_AGE);
+        std::thread::sleep(Duration::from_millis(60));
+        let t = Instant::now();
+        drop(src);
+        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        // The thread's handle on the source is released once it has seen the stop flag.
+        let until = Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&sensor) > 1 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&sensor), 1);
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! The Interface and Tests sections. Both change [`crate::state::Settings`] at once; the shell saves them.
 
 use super::{SettingsView, card, note_line};
+use crate::services::system_theme::DesktopTheme;
 use crate::state::AppAction;
-use crate::theme::{ThemeKind, Tokens};
+use crate::theme::{SCALE_STEPS, ThemePreference, Tokens, UiScale};
 use crate::units::{UnitPrefs, format_bytes, format_value};
 use crate::views::ViewCtx;
 use crate::widgets::reading::describe_state;
-use crate::widgets::{DataState, StateHints, caption, reading_label, section_heading, state_label};
+use crate::widgets::{DataState, StateHints, WidthClass, caption, reading_label, section_heading, state_label};
 use egui::{RichText, TextEdit, Ui};
 use hypsicare_core::Unit;
 
@@ -42,18 +43,54 @@ impl SettingsView {
     pub(super) fn interface_ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
         card(ui, t, |ui| {
             section_heading(ui, "Theme");
-            ui.horizontal(|ui| {
-                for k in ThemeKind::ALL {
-                    let label = match k {
-                        ThemeKind::Dark => "Dark \u{2014} Night plumage",
-                        ThemeKind::Light => "Light \u{2014} Eggshell",
+            let chosen = ctx.state.theme_preference();
+            ui.horizontal_wrapped(|ui| {
+                for p in ThemePreference::ALL {
+                    let label = match p {
+                        ThemePreference::System => "System \u{2014} follow the desktop",
+                        ThemePreference::Light => "Light \u{2014} Eggshell",
+                        ThemePreference::Dark => "Dark \u{2014} Night plumage",
                     };
-                    if ui.selectable_label(ctx.state.theme.kind == k, label).clicked() {
-                        ctx.request(AppAction::SetTheme(k));
+                    if crate::widgets::selectable_label(ui, chosen == p, label).clicked() {
+                        ctx.request(AppAction::SetTheme(p));
                     }
                 }
             });
-            caption(ui, "Both are complete themes, not inversions of each other.");
+            if chosen == ThemePreference::System {
+                let said = ctx.state.desktop_theme.explanation();
+                let line = ui.add(egui::Label::new(RichText::new(said).color(t.text)).wrap());
+                if let DesktopTheme::Unreadable(why) = &ctx.state.desktop_theme {
+                    line.on_hover_text(why.clone());
+                }
+            }
+            caption(ui, "Light and dark are complete themes, not inversions of each other.");
+        });
+        ui.add_space(8.0);
+        card(ui, t, |ui| {
+            section_heading(ui, "Size");
+            let asked = ctx.state.ui_scale();
+            let percent = ctx.state.ui_percent;
+            // above the choices: a window that limits the size is a small one, where the rest may need scrolling
+            if let Some(from) = ctx.state.ui_limited_from {
+                let text = crate::frame::limit_text(from, percent);
+                ui.add(egui::Label::new(RichText::new(text).color(t.warn)).wrap());
+            }
+            ui.horizontal_wrapped(|ui| {
+                if crate::widgets::selectable_label(ui, asked == UiScale::Auto, "Automatic").clicked() {
+                    ctx.request(AppAction::SetUiScale(UiScale::Auto));
+                }
+                for s in SCALE_STEPS {
+                    if crate::widgets::selectable_label(ui, asked == UiScale::Percent(s), format!("{s} %")).clicked() {
+                        ctx.request(AppAction::SetUiScale(UiScale::Percent(s)));
+                    }
+                }
+            });
+            let now = if asked == UiScale::Auto { "Automatic" } else { "Fixed" };
+            ui.label(format!("{now}: the interface is drawn at {percent} %."));
+            caption(
+                ui,
+                "Automatic uses 100 %, 125 % for windows from 2200 x 1200 and 150 % from 3400 x 1900, never less than 100 %. A small window limits an enlargement so that at least 320 points stay. The - and + buttons in the status bar (in a small window: at the foot of the menu), Ctrl+ and Ctrl- change the size; Ctrl+0 returns to Automatic.",
+            );
         });
         ui.add_space(8.0);
         card(ui, t, |ui| {
@@ -61,7 +98,7 @@ impl SettingsView {
             let cap = ctx.state.settings.repaint_cap_hz;
             ui.horizontal_wrapped(|ui| {
                 for p in REPAINT_PRESETS {
-                    if ui.selectable_label(cap == p, format!("{p} fps")).clicked() && cap != p {
+                    if crate::widgets::selectable_label(ui, cap == p, format!("{p} fps")).clicked() && cap != p {
                         ctx.state.settings.repaint_cap_hz = p;
                         mark_dirty(ctx, "repaint_cap_hz");
                     }
@@ -78,10 +115,11 @@ impl SettingsView {
         ui.add_space(8.0);
         card(ui, t, |ui| {
             section_heading(ui, "Units");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Temperature").color(t.text_dim));
                 for (fahrenheit, label) in [(false, "\u{b0}C"), (true, "\u{b0}F")] {
-                    if ui.selectable_label(ctx.state.settings.fahrenheit == fahrenheit, label).clicked()
+                    if crate::widgets::selectable_label(ui, ctx.state.settings.fahrenheit == fahrenheit, label)
+                        .clicked()
                         && ctx.state.settings.fahrenheit != fahrenheit
                     {
                         ctx.state.settings.fahrenheit = fahrenheit;
@@ -101,13 +139,24 @@ impl SettingsView {
         ui.add_space(8.0);
         card(ui, t, |ui| {
             section_heading(ui, "Keyboard shortcuts");
-            egui::Grid::new("settings-shortcuts").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
-                for (keys, what) in crate::wording::SHORTCUTS {
-                    ui.label(RichText::new(keys).monospace());
-                    ui.label(what);
-                    ui.end_row();
+            // keys in one column and the text wrapping beside it; stacked when there is no room for both
+            let stacked = WidthClass::of_ui(ui).is_compact();
+            for (keys, what) in crate::wording::SHORTCUTS {
+                let keys = RichText::new(keys).monospace();
+                if stacked {
+                    ui.label(keys);
+                    ui.add(egui::Label::new(RichText::new(what).color(t.text_dim)).wrap());
+                    ui.add_space(3.0);
+                } else {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui(egui::vec2(150.0, 0.0), |ui| {
+                            ui.set_min_width(150.0);
+                            ui.label(keys);
+                        });
+                        ui.add(egui::Label::new(what).wrap());
+                    });
                 }
-            });
+            }
         });
     }
 
@@ -115,7 +164,7 @@ impl SettingsView {
         let cpus = ctx.services.histories.ids_matching("cpu.core.", ".util").len();
         card(ui, t, |ui| {
             section_heading(ui, "Worker threads");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.radio(self.workers_auto, "Automatic").clicked() {
                     self.workers_auto = true;
                 }
@@ -126,7 +175,7 @@ impl SettingsView {
                 }
             });
             let mut err = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let fixed = ui.radio(!self.workers_auto, "Fixed number");
                 if fixed.clicked() {
                     self.workers_auto = false;
@@ -161,7 +210,7 @@ impl SettingsView {
         card(ui, t, |ui| {
             section_heading(ui, "Memory safety margin");
             let mut err = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let l = ui.label(RichText::new("Keep free").color(t.text_dim));
                 ui.add(TextEdit::singleline(&mut self.margin_text).desired_width(60.0).id_salt("settings-margin"))
                     .labelled_by(l.id);
@@ -182,7 +231,7 @@ impl SettingsView {
             }
             let total = ctx.services.histories.latest("mem.total");
             let pct = f64::from(ctx.state.settings.test_memory_margin_percent);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("A RAM test leaves at least {pct:.0} % of memory free:"));
                 reading_label(ui, &total, &StateHints::thing("installed memory"), |v| {
                     format!("about {} of {}", format_bytes(v * pct / 100.0), format_bytes(*v))

@@ -6,7 +6,7 @@
 // The module is private to the view; its items are documented but not exported.
 #![allow(unreachable_pub)]
 
-use super::model::{ResultRow, ResultsData, Role, RunKey, date_text, kind_label, score_text, split_name};
+use super::model::{ResultRow, ResultsData, Role, RunKey, date_text, kind_label, score_cells, split_name};
 use crate::services::results_store::{ResultsStore, mark_baseline_in, store_of};
 use crate::theme::SeriesKind;
 use crate::widgets::graph::GraphPoint;
@@ -104,6 +104,8 @@ pub struct Comparison {
     pub stock: Option<StockBaseline>,
     /// Whether the baseline's and the candidate's recording hold an inventory snapshot at all.
     pub inventory_recorded: (bool, bool),
+    /// The Hypsicare version that recorded the baseline and the candidate, where the recording says.
+    pub versions: [Option<String>; 2],
 }
 
 /// A recording the user marked as their restored stock settings.
@@ -353,7 +355,7 @@ fn row_from(session_text: &str, session: &hypsicare_core::SessionId, t: &TestEnt
     let span = t.span();
     let started_ms = t.started.or(t.last_seen).map(|x| x.wall_ms);
     let finished = t.ended.is_some();
-    let first = t.scores.first();
+    let (score, score_value, score_hover) = score_cells(&t.scores, &t.notes);
     ResultRow {
         key: RunKey { session: session.clone(), run: t.run.clone() },
         started_ms,
@@ -363,11 +365,12 @@ fn row_from(session_text: &str, session: &hypsicare_core::SessionId, t: &TestEnt
         preset: preset.unwrap_or("\u{2014}").to_string(),
         verdict: t.verdict.clone(),
         provisional: t.state == TestState::Running,
-        score: first.map(score_text),
-        score_value: first.map(|s| s.value).filter(|v| v.is_finite()),
-        score_hover: t.scores.iter().map(score_text).collect::<Vec<_>>().join("\n"),
+        score,
+        score_value,
+        score_hover,
         duration_ms: span.map(|r| u64::try_from(r.end_ms.saturating_sub(r.start_ms)).unwrap_or(0)),
         duration_open: !finished,
+        view_moved: hypsicare_core::view_was_moved(&t.notes),
         session: session_text.to_string(),
         tag,
         errors: t.error_count,
@@ -404,11 +407,23 @@ pub fn compare_in(
         candidate: candidate.clone(),
         baseline_len_ms: report.baseline.span.end_ms.saturating_sub(report.baseline.span.start_ms),
         candidate_len_ms: report.candidate.span.end_ms.saturating_sub(report.candidate.span.start_ms),
+        versions: [
+            version_of(store, baseline, report.baseline.span.start_ms, cancel),
+            version_of(store, candidate, report.candidate.span.start_ms, cancel),
+        ],
         report,
         graphs,
         stock,
         inventory_recorded,
     })
+}
+
+/// The Hypsicare version that was writing the recording of `key` when the run started at `at_ms`; `None` when
+/// the recording does not say.
+fn version_of(store: &Store, key: &RunKey, at_ms: i64, cancel: &CancelToken) -> Option<String> {
+    let starts = store.open_session(&key.session).ok()?.session_starts(cancel).ok()?;
+    let start = starts.iter().rev().find(|s| s.ts.wall_ms <= at_ms).or_else(|| starts.first())?;
+    Some(sanitize_inline(&start.app_version, 30)).filter(|v| !v.is_empty())
 }
 
 /// Whether the recording of `key` holds at least one inventory snapshot.

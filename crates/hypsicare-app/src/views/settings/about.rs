@@ -31,7 +31,13 @@ impl SettingsView {
         }
         let recorder_version = ctx.services.recorder.detail().map(|d| d.version);
         card(ui, t, |ui| {
-            ui.horizontal(|ui| {
+            // the logo beside the text, or above it where the text would get too narrow
+            let row = if ui.available_width() < 420.0 {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Min)
+            };
+            ui.with_layout(row, |ui| {
                 if let Some(logo) = &self.logo {
                     ui.add(egui::Image::new(logo).fit_to_exact_size(egui::vec2(72.0, 72.0)));
                 }
@@ -43,7 +49,7 @@ impl SettingsView {
                 });
             });
             ui.add_space(6.0);
-            egui::Grid::new("about-components").num_columns(2).spacing([24.0, 3.0]).show(ui, |ui| {
+            egui::Grid::new("about-components").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
                 ui.label(RichText::new("Application").color(t.text_dim));
                 ui.label(RichText::new(VERSION).monospace());
                 ui.end_row();

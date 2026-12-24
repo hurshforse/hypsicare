@@ -2,8 +2,10 @@
 //! sessions through `hypsicare-analyze`, the live and the previous boot through the `hypsicare-sysmgmt`
 //! readers) and the density histogram both share.
 
+pub(crate) use crate::services::live_events::LIVE_EVENT_CAP;
 use crate::services::live_events::read_live;
 pub(crate) use crate::services::live_events::{LiveKey, LiveRead};
+use crate::units::format_utc_datetime;
 use hypsicare_analyze::query::{EventCursor, EventRequest};
 use hypsicare_analyze::{Query, Scope};
 use hypsicare_core::{
@@ -14,7 +16,6 @@ use hypsicare_sysmgmt::events::BootSelector;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-pub(crate) use crate::services::live_events::LIVE_EVENT_CAP;
 /// Stored events scanned for the density strip at most.
 pub(crate) const DENSITY_SCAN_CAP: usize = 20_000;
 /// Number of buckets of the density strip.
@@ -189,6 +190,17 @@ impl RealEvents {
     }
 }
 
+/// What to say when a boot holds more than was read: how much was read, and from when on.
+fn truncated_note(read: &[Event]) -> String {
+    let since =
+        read.first().map_or_else(String::new, |e| format!(", from {} UTC on", format_utc_datetime(e.ts.wall_ms)));
+    format!(
+        "At most the newest {} events of this boot are read; this time {} were{since}. Narrow the time range to reach older ones.",
+        super::group(LIVE_EVENT_CAP as u64),
+        super::group(read.len() as u64)
+    )
+}
+
 fn offset(cursor: &Option<String>) -> usize {
     cursor.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0)
 }
@@ -267,9 +279,7 @@ impl EventsProvider for RealEvents {
                 };
                 let mut notes = read.gaps.clone();
                 if read.truncated {
-                    notes.push(format!(
-                        "Only the newest {LIVE_EVENT_CAP} events of this boot were read. Narrow the time range to reach older ones."
-                    ));
+                    notes.push(truncated_note(&read.events));
                 }
                 Ok(Page {
                     events: slice,
@@ -290,7 +300,7 @@ impl EventsProvider for RealEvents {
                     Self::live_key(&req.choice, &req.filter).ok_or_else(|| Missing::unsupported("no such source"))?;
                 let read = self.live(&key, cancel)?;
                 let matched = Self::live_matches(&read, &req.filter);
-                Ok(Density::of(matched.into_iter(), read.truncated.then_some(LIVE_EVENT_CAP)))
+                Ok(Density::of(matched.into_iter(), read.truncated.then_some(read.events.len())))
             }
             ChoiceKind::Session(_) => {
                 let mut collected: Vec<Event> = Vec::new();
@@ -326,5 +336,24 @@ impl EventsProvider for RealEvents {
                 "an event can only be found again while its source is loaded; pick the boot or session it came from",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hypsicare_core::{EventOrigin, EventSource, Severity, Timestamp};
+
+    #[test]
+    fn the_truncation_note_names_what_was_read() {
+        let e = Event::new(
+            Timestamp::new(0, 0),
+            Severity::Warning,
+            EventSource::Journal,
+            "x".to_string(),
+            EventOrigin::new("journal", "s=a".to_string()),
+        );
+        let note = truncated_note(&[e.clone(), e]);
+        assert!(note.contains("this time 2 were, from 1970-01-01"), "{note}");
     }
 }

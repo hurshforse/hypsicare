@@ -8,7 +8,8 @@
 use hypsicare_app::app::{AppInit, HypsicareApp, LOGO_PNG};
 use hypsicare_app::cli::{Cli, Mode, help_text};
 use hypsicare_app::headless::write_screenshot;
-use hypsicare_core::Paths;
+use hypsicare_app::theme::ThemePreference;
+use hypsicare_core::{Paths, RealCommandRunner};
 use std::process::ExitCode;
 
 /// The Wayland app id and X11 class.
@@ -32,7 +33,13 @@ fn init_from(cli: &Cli, paths: Paths) -> AppInit {
     init.demo = cli.demo;
     init.view = cli.view;
     init.session = cli.session.clone();
-    init.theme = cli.theme;
+    // `system` is not a theme to force: it is followed (window) or resolves to dark (screenshot, demo).
+    match cli.theme {
+        Some(ThemePreference::System) => init.follow_system = true,
+        Some(p) => init.theme = Some(p.resolve(None)),
+        None => {}
+    }
+    init.scale = cli.scale;
     init
 }
 
@@ -61,7 +68,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match write_screenshot(init_from(&cli, paths), view, (width, height), cli.theme, &out) {
+            match write_screenshot(
+                init_from(&cli, paths),
+                view,
+                (width, height),
+                cli.theme.map(|p| p.resolve(None)),
+                &out,
+            ) {
                 Ok(()) => {
                     println!("{}", out.display());
                     ExitCode::SUCCESS
@@ -101,10 +114,14 @@ fn run_window(cli: &Cli) -> ExitCode {
         }
     };
     let (min_w, min_h) = hypsicare_app::theme::MIN_WINDOW;
+    let (first_w, first_h) = hypsicare_app::theme::FIRST_WINDOW;
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Hypsicare")
         .with_app_id(APP_ID)
-        .with_inner_size([1280.0, 800.0])
+        .with_inner_size([first_w, first_h])
+        // eframe would clamp to the screen size at a rounded-up scale factor, which halves the window on a
+        // fractionally scaled screen; the application fits the window itself once the real scale is known
+        .with_clamp_size_to_monitor_size(false)
         .with_min_inner_size([min_w, min_h]);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
@@ -115,7 +132,11 @@ fn run_window(cli: &Cli) -> ExitCode {
         wgpu_options: window_wgpu_options(),
         ..Default::default()
     };
-    let init = init_from(cli, paths);
+    let mut init = init_from(cli, paths);
+    // Only a real window asks the desktop for its colour scheme.
+    if !cli.demo {
+        init.desktop = Some(std::sync::Arc::new(RealCommandRunner));
+    }
     let result = eframe::run_native(
         "Hypsicare",
         options,

@@ -4,7 +4,9 @@ use super::updates::{PackageManager, PackageUpdateInfo, UpdateStatus};
 use super::{DeviceRecord, DeviceSnapshot, DriverBinding, ModuleCandidate};
 use crate::common::ProposedChange;
 use crate::events::{EventClass, classes_of};
-use hypsicare_core::{Confidence, Event, EventOrigin, Evidence, Finding, Missing, Novelty, Severity};
+use hypsicare_core::{
+    Confidence, Event, EventOrigin, Evidence, Finding, Missing, Novelty, Reading, Severity, Unavailable,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -704,12 +706,22 @@ fn no_driver_finding(
     if let Some(ma) = d.modalias.value() {
         evidence.push(ev(format!("modalias {ma}"), Vec::new()));
     }
-    let (confidence, severity, summary) = if !known {
+    // without a modalias there is nothing to look up in the alias list, readable or not
+    let no_modalias = matches!(&d.modalias, Reading::Unavailable(m) if m.kind == Unavailable::NotPresent);
+    let (confidence, severity, summary) = if no_modalias {
+        (
+            Confidence::Uncertain,
+            if important { Severity::Warning } else { Severity::Notice },
+            "No driver is bound. The device reports no modalias, so no kernel module can claim it by itself."
+                .to_string(),
+        )
+    } else if !known {
+        let what =
+            if d.modalias.value().is_some() { "the module alias database" } else { "the modalias of the device" };
         (
             Confidence::Uncertain,
             Severity::Notice,
-            "No driver is bound, but the module alias database could not be read, so candidate drivers are unknown."
-                .to_string(),
+            format!("No driver is bound, but {what} could not be read, so candidate drivers are unknown."),
         )
     } else if candidates.is_empty() {
         (
@@ -791,7 +803,11 @@ fn no_driver_finding(
         evidence,
     );
     if !known {
-        f.missing.push("modules.alias for this kernel".into());
+        f.missing.push(if d.modalias.value().is_some() {
+            "modules.alias for this kernel".into()
+        } else {
+            "the modalias of the device".into()
+        });
     }
     DeviceFinding { kind: DeviceIssueKind::NoDriver, subject: key(d), finding: f, proposed }
 }

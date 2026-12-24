@@ -59,6 +59,17 @@ pub struct Toasts {
 const MAX_QUEUED: usize = 50;
 const MAX_VISIBLE: usize = 5;
 
+fn clear_id() -> Id {
+    Id::unique("hypsicare-toasts-keep-clear")
+}
+
+/// Asks the messages of this frame to stay left of a strip `width` wide at the window's right edge: a view
+/// whose controls are down there calls this every frame it draws them.
+pub fn keep_right_clear(ctx: &Context, width: f32) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(clear_id(), (pass, width)));
+}
+
 impl Toasts {
     /// Adds a toast. Control characters are removed and the text is limited to 300 characters.
     pub fn push(&mut self, level: ToastLevel, text: impl AsRef<str>) {
@@ -138,12 +149,14 @@ impl Toasts {
             return;
         }
         let th = theme::current(ctx);
+        let kept: Option<(u64, f32)> = ctx.data(|d| d.get_temp(clear_id()));
+        let right = kept.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()).map_or(0.0, |(_, w)| w);
         let mut dismissed = None;
         Area::new(Id::unique("hypsicare-toasts"))
             .order(Order::Tooltip)
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -(bottom_margin + 12.0)))
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0 - right, -(bottom_margin + 12.0)))
             .show(ctx, |ui| {
-                ui.set_max_width(380.0);
+                ui.set_max_width((ui.ctx().content_rect().width() - right - 40.0).min(380.0));
                 for t in self.queue.iter().take(MAX_VISIBLE) {
                     let c = t.level.color(&th);
                     let r = Frame::new()

@@ -16,17 +16,20 @@ use super::timeline::{labelled_combo, session_label};
 use super::{View, ViewCtx};
 use crate::nav::ViewId;
 use crate::services::jobs::Async;
+use crate::state::ExportEntry;
 use crate::theme::{self, Tokens};
 use crate::units::format_bytes;
 use crate::widgets::{
-    ConfirmRequest, PasswordPrompt, caption, card, chip, dim, page_title, sanitize_inline, section_heading,
+    ConfirmRequest, PasswordPrompt, WidthClass, card, chip, dim, page_header, primary_button, primary_button_enabled,
+    sanitize_inline, section_heading,
 };
 use egui::{RichText, Ui};
 use hypsicare_analyze::Scope;
 use hypsicare_analyze::query::SessionSummary;
 use hypsicare_core::{Missing, SessionId};
 use hypsicare_report::{
-    ExportOptions, ExportPreview, ExportResult, ExportScope, Layout, LayoutUsed, MissingItem, Progress, ReportError,
+    ExportFile, ExportOptions, ExportPreview, ExportResult, ExportScope, Layout, LayoutUsed, MissingItem, Progress,
+    ReportError,
 };
 use parking_lot::Mutex;
 use std::path::{Component, Path, PathBuf};
@@ -205,6 +208,8 @@ pub struct ExportView {
     run: Async<Outcome>,
     progress: Arc<Mutex<Option<Progress>>>,
     outcome: Option<Outcome>,
+    /// The result just arrived: scroll to it once.
+    show_outcome: bool,
     hold: Option<Arc<AtomicBool>>,
     stop: hypsicare_core::CancelToken,
     cancelling: bool,
@@ -302,6 +307,18 @@ impl ShareData for Hold {
     }
 }
 
+/// From this width of its card the options stand in two columns.
+const OPTIONS_SIDE_BY_SIDE_FROM: f32 = 560.0;
+/// Widest the page gets; beyond it lines of text and paths get too long to follow.
+const PAGE_MAX: f32 = 1100.0;
+/// From this width the steps and their results stand in two columns, and the page may be this much wider.
+const TWO_COLUMNS_FROM: f32 = 1500.0;
+const TWO_COLUMNS_MAX: f32 = 2000.0;
+/// Widest the destination field gets.
+const FIELD_MAX: f32 = 640.0;
+/// From this width the file lists are aligned in columns; below it each file is a wrapped line.
+const COLUMNS_FROM: f32 = 820.0;
+
 impl Default for ExportView {
     fn default() -> Self {
         Self::with_debounce(DEBOUNCE)
@@ -334,6 +351,7 @@ impl ExportView {
             run: Async::default(),
             progress: Arc::new(Mutex::new(None)),
             outcome: None,
+            show_outcome: false,
             hold: None,
             stop: hypsicare_core::CancelToken::new(),
             cancelling: false,
@@ -429,11 +447,13 @@ impl ExportView {
                         Outcome::Failed(e) => ctx.toast_error(format!("Export failed: {e}")),
                     }
                     self.outcome = Some(o);
+                    self.show_outcome = true;
                 }
                 None => {
                     let why = self.run.error().map_or("unknown error".to_string(), |e| e.detail.clone());
                     ctx.toast_error(format!("Export failed: {why}"));
                     self.outcome = Some(Outcome::Failed(why));
+                    self.show_outcome = true;
                 }
             }
         }
@@ -503,11 +523,12 @@ impl ExportView {
         let mut use_dir: Option<PathBuf> = None;
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("export-chooser")).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
+            let screen = ui.ctx().content_rect().size();
+            ui.set_width((screen.x - 48.0).min(440.0));
             ui.label(RichText::new("Choose a folder").text_style(theme::section_style()));
             match (chooser.listing.value(), chooser.listing.error()) {
                 (Some(l), _) => {
-                    ui.label(RichText::new(l.dir.display().to_string()).monospace());
+                    ui.add(egui::Label::new(RichText::new(l.dir.display().to_string()).monospace()).wrap());
                     ui.horizontal(|ui| {
                         if let Some(parent) = l.dir.parent()
                             && ui.button("Up").clicked()
@@ -515,22 +536,25 @@ impl ExportView {
                             go = Some(parent.to_path_buf());
                         }
                     });
-                    egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-                        if l.subdirs.is_empty() {
-                            dim(ui, &t, "No sub-folders.");
-                        }
-                        for name in &l.subdirs {
-                            if ui.button(name).clicked() {
-                                go = Some(l.dir.join(name));
+                    egui::ScrollArea::vertical()
+                        .max_height((screen.y - 220.0).clamp(80.0, 260.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if l.subdirs.is_empty() {
+                                dim(ui, &t, "No sub-folders.");
                             }
-                        }
-                        if l.truncated {
-                            dim(ui, &t, format!("Only the first {CHOOSER_MAX} folders are listed."));
-                        }
-                    });
+                            for name in &l.subdirs {
+                                if ui.add(egui::Button::new(name).truncate()).clicked() {
+                                    go = Some(l.dir.join(name));
+                                }
+                            }
+                            if l.truncated {
+                                dim(ui, &t, format!("Only the first {CHOOSER_MAX} folders are listed."));
+                            }
+                        });
                     ui.add_space(theme::SPACE);
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Use this folder").color(t.accent)).clicked() {
+                        if primary_button(ui, &t, "Use this folder").clicked() {
                             use_dir = Some(l.dir.clone());
                         }
                         if ui.button("Cancel").clicked() {
@@ -604,128 +628,166 @@ impl ExportView {
         });
     }
 
-    fn choose_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
-        let narrow = ui.available_width() < 760.0;
-        let mut selected = |this: &mut Self, ui: &mut Ui| {
-            this.selected_card(ui, ctx, t, collected);
-        };
-        if narrow {
-            selected(self, ui);
-            ui.add_space(theme::SPACE);
-            self.everything_card(ui, t);
-        } else {
-            ui.columns(2, |cols| {
-                selected(self, &mut cols[0]);
-                self.everything_card(&mut cols[1], t);
-            });
+    /// The four steps, in the order they are taken.
+    fn steps(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected, narrowed: bool) {
+        self.choose_card(ui, ctx, t, collected);
+        ui.add_space(theme::SPACE);
+        // the recording the first card names; without the list it names none, and nothing can be widened
+        let named =
+            self.sessions.value().and_then(|l| collected.pick_session(l, self.session.as_ref())).map(|(id, _)| id);
+        if self.options_card(ui, t, narrowed, named.is_some())
+            && let Some(id) = named
+        {
+            // Exactly that recording stays: picked entries, range and filter would each leave something out,
+            // and a selection with nothing in it would fall back to everything retained.
+            self.session = Some(id.clone());
+            self.include_incident = true;
+            self.include_previous = true;
+            ctx.state.export.entries = vec![ExportEntry::Session(id)];
+            ctx.state.export.range = None;
+            ctx.state.export.event_filter = None;
+            ctx.state.export.filters.clear();
+            ctx.state.time_selection = None;
         }
+        ui.add_space(theme::SPACE);
+        self.destination_card(ui, ctx, t);
+        ui.add_space(theme::SPACE);
+        self.run_card(ui, ctx, t);
     }
 
-    fn selected_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
-        let has = collected.has_selection();
+    /// What was written, before the long file lists so that it is seen, then what would be written.
+    fn results(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
+        if self.outcome.is_some() {
+            self.outcome_card(ui, ctx, t);
+            ui.add_space(theme::SPACE);
+        }
+        self.preview_card(ui, t);
+    }
+
+    fn choose_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
         card(ui, t, |ui| {
-            ui.add_enabled_ui(has, |ui| {
-                ui.radio_value(&mut self.mode, Mode::Selected, RichText::new("Selected").strong());
-            });
-            if !has {
-                dim(
-                    ui,
-                    t,
-                    "Nothing is selected. Add events in Events, brush a range in the Timeline, or open an incident, then come back here.",
-                );
-                return;
+            section_heading(ui, "1. What to export");
+            if WidthClass::of_ui(ui).is_compact() {
+                self.selected_choice(ui, ctx, t, collected);
+                ui.add_space(theme::SPACE);
+                self.everything_choice(ui, t);
+            } else {
+                ui.columns(2, |cols| {
+                    let left = egui::Layout::top_down(egui::Align::Min);
+                    cols[0].with_layout(left, |ui| self.selected_choice(ui, ctx, t, collected));
+                    cols[1].with_layout(left, |ui| self.everything_choice(ui, t));
+                });
             }
-            let session =
-                self.sessions.value().and_then(|l| collected.pick_session(l, self.session.as_ref())).map(|(id, _)| id);
-            ui.label(format!(
-                "{} collected entr{}",
-                collected.entries,
-                if collected.entries == 1 { "y" } else { "ies" }
-            ));
-            for l in collected.lines(session.as_ref(), collected.is_whole_session()) {
-                ui.label(RichText::new(l).color(t.text_dim));
-            }
-            if !collected.filter_notes.is_empty() {
-                dim(ui, t, format!("Filters: {}", sanitize_inline(&collected.filter_notes.join("; "), 200)));
-            }
-            if collected.candidates.len() > 1
-                && let Some(list) = self.sessions.value()
-            {
-                ui.horizontal(|ui| {
-                    let text = session
-                        .as_ref()
-                        .and_then(|id| list.iter().find(|s| &s.id == id))
-                        .map_or("choose".to_string(), session_label);
-                    labelled_combo(ui, "Recording", 320.0, text, |ui| {
+        });
+    }
+
+    fn selected_choice(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
+        let has = collected.has_selection();
+        ui.add_enabled_ui(has, |ui| {
+            ui.radio_value(&mut self.mode, Mode::Selected, RichText::new("Selected").strong());
+        });
+        if !has {
+            dim(
+                ui,
+                t,
+                "Nothing is selected. Add events in Events, brush a range in the Timeline, or open an incident, then come back here.",
+            );
+            return;
+        }
+        let session =
+            self.sessions.value().and_then(|l| collected.pick_session(l, self.session.as_ref())).map(|(id, _)| id);
+        ui.label(format!("{} collected entr{}", collected.entries, if collected.entries == 1 { "y" } else { "ies" }));
+        for l in collected.lines(session.as_ref(), collected.is_whole_session()) {
+            ui.label(RichText::new(l).color(t.text_dim));
+        }
+        if !collected.filter_notes.is_empty() {
+            dim(ui, t, format!("Filters: {}", sanitize_inline(&collected.filter_notes.join("; "), 200)));
+        }
+        if collected.candidates.len() > 1
+            && let Some(list) = self.sessions.value()
+        {
+            ui.horizontal_wrapped(|ui| {
+                let text = session
+                    .as_ref()
+                    .and_then(|id| list.iter().find(|s| &s.id == id))
+                    .map_or("choose".to_string(), session_label);
+                ui.label("Recording");
+                let r = egui::ComboBox::from_id_salt("export-recording")
+                    .width(ui.available_width().min(320.0))
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
                         for s in list.iter().filter(|s| collected.candidates.contains(&s.id)) {
-                            if ui.selectable_label(session.as_ref() == Some(&s.id), session_label(s)).clicked() {
+                            let on = session.as_ref() == Some(&s.id);
+                            if crate::widgets::selectable_label(ui, on, session_label(s)).clicked() {
                                 self.session = Some(s.id.clone());
                             }
                         }
                     });
-                });
-                dim(ui, t, "A selected export covers one recording at a time.");
-            }
-            if ui.button("Clear selection").clicked() {
-                ctx.state.export.clear();
-                ctx.state.time_selection = None;
-                self.mode = Mode::Everything;
-            }
-        });
-    }
-
-    fn everything_card(&mut self, ui: &mut Ui, t: &Tokens) {
-        card(ui, t, |ui| {
-            ui.radio_value(&mut self.mode, Mode::Everything, RichText::new("Everything retained").strong());
-            match self.sessions.value() {
-                Some(list) => {
-                    let bytes: u64 = list.iter().filter_map(|s| s.size_bytes).sum();
-                    ui.label(format!(
-                        "{} stored recording{}, {} on disk",
-                        list.len(),
-                        if list.len() == 1 { "" } else { "s" },
-                        format_bytes(bytes as f64)
-                    ));
-                    dim(ui, t, "Every recording the retention policy still holds, with all events, metrics and tests.");
-                }
-                None if self.sessions.is_loading() => {
-                    ui.label("Reading the recordings\u{2026}");
-                }
-                None => {
-                    ui.label(RichText::new("The recordings could not be listed.").color(t.warn));
-                }
-            }
-        });
-    }
-
-    fn options_card(&mut self, ui: &mut Ui, t: &Tokens, narrowed: bool) {
-        card(ui, t, |ui| {
-            section_heading(ui, "Options");
-            ui.add_enabled_ui(!narrowed, |ui| {
-                ui.checkbox(&mut self.include_incident, "Include the incident report");
-                ui.checkbox(&mut self.include_previous, "Include the previous-run analysis");
+                r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Recording"));
             });
-            ui.checkbox(&mut self.include_inventory, "Include the hardware and software inventory");
+            dim(ui, t, "A selected export covers one recording at a time.");
+        }
+        if ui.button("Clear selection").clicked() {
+            ctx.state.export.clear();
+            ctx.state.time_selection = None;
+            self.mode = Mode::Everything;
+        }
+    }
+
+    fn everything_choice(&mut self, ui: &mut Ui, t: &Tokens) {
+        ui.radio_value(&mut self.mode, Mode::Everything, RichText::new("Everything retained").strong());
+        match self.sessions.value() {
+            Some(list) => {
+                let bytes: u64 = list.iter().filter_map(|s| s.size_bytes).sum();
+                ui.label(format!(
+                    "{} stored recording{}, {} on disk",
+                    list.len(),
+                    if list.len() == 1 { "" } else { "s" },
+                    format_bytes(bytes as f64)
+                ));
+                dim(ui, t, "Every recording the retention policy still holds, with all events, metrics and tests.");
+            }
+            None if self.sessions.is_loading() => {
+                crate::widgets::loading(ui, "Reading the recordings\u{2026}");
+            }
+            None => {
+                ui.label(RichText::new("The recordings could not be listed.").color(t.warn));
+            }
+        }
+    }
+
+    /// Returns `true` when the user asks for the whole range instead of the hand-picked entries.
+    fn options_card(&mut self, ui: &mut Ui, t: &Tokens, narrowed: bool, can_widen: bool) -> bool {
+        let mut widen = false;
+        card(ui, t, |ui| {
+            section_heading(ui, "2. Options");
+            // first, so that nobody sends files believing a report is in them
             if narrowed {
-                dim(
-                    ui,
-                    t,
-                    "Hand-picked entries narrow the export, so incident and previous-run analyses (which read the whole range) are left out.",
+                ui.label(
+                    RichText::new(
+                        "Hand-picked entries narrow the export, so there is no incident report and no previous-run analysis in it: both read the whole range.",
+                    )
+                    .color(t.warn),
                 );
+                widen = ui
+                    .add_enabled(can_widen, egui::Button::new("Export the whole recording, with these reports"))
+                    .on_hover_text(
+                        "Takes the whole of the recording named above, with both reports; drops the hand-picked entries, the time range and the filter",
+                    )
+                    .on_disabled_hover_text("No recording is named above, so there is none to take as a whole")
+                    .clicked();
             }
-            ui.horizontal_wrapped(|ui| {
-                let name = match self.layout {
-                    Layout::Auto => "Automatic",
-                    Layout::SingleFile => "One file",
-                    Layout::Directory => "Folder of files",
-                };
-                labelled_combo(ui, "Layout", 150.0, name.to_string(), |ui| {
-                    ui.selectable_value(&mut self.layout, Layout::Auto, "Automatic");
-                    ui.selectable_value(&mut self.layout, Layout::SingleFile, "One file");
-                    ui.selectable_value(&mut self.layout, Layout::Directory, "Folder of files");
+            // side by side where the longest label fits half the card, so that Export stays on screen
+            if ui.available_width() >= OPTIONS_SIDE_BY_SIDE_FROM {
+                ui.columns(2, |cols| {
+                    self.include_options(&mut cols[0], narrowed);
+                    self.file_options(&mut cols[1]);
                 });
-            });
-            ui.checkbox(&mut self.redact, "Redact identifiers (recommended)");
+            } else {
+                self.include_options(ui, narrowed);
+                self.file_options(ui);
+            }
             if self.redact {
                 dim(
                     ui,
@@ -741,58 +803,53 @@ impl ExportView {
                 );
             }
         });
+        widen
     }
 
-    fn preview_card(&mut self, ui: &mut Ui, t: &Tokens) {
-        card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                section_heading(ui, "Preview");
-                let stale = self.wanted != self.started || self.preview.is_loading();
-                if stale && self.wanted.is_some() {
-                    ui.spinner();
-                    dim(ui, t, "updating\u{2026}");
-                }
-            });
-            let Some(p) = self.preview.value() else {
-                match (self.wanted.as_ref(), self.preview.error()) {
-                    (None, _) => dim(ui, t, "The preview appears once the recordings are read."),
-                    (_, Some(e)) => {
-                        ui.label(
-                            RichText::new(format!("The preview failed: {}", sanitize_inline(&e.detail, 300)))
-                                .color(t.crit),
-                        );
-                    }
-                    _ => {
-                        ui.label("Running a dry run of the export\u{2026}");
-                    }
-                }
-                return;
-            };
-            match &p.result {
-                Err(e) => {
-                    ui.label(RichText::new(format!("The preview failed: {}", sanitize_inline(e, 400))).color(t.crit));
-                }
-                Ok(pv) => preview_body(ui, t, pv),
-            }
+    fn include_options(&mut self, ui: &mut Ui, narrowed: bool) {
+        // while they do not apply they are drawn unticked; the user's choice is kept for later
+        let (mut incident, mut previous) = (self.include_incident && !narrowed, self.include_previous && !narrowed);
+        ui.add_enabled_ui(!narrowed, |ui| {
+            ui.checkbox(&mut incident, "Include the incident report");
+            ui.checkbox(&mut previous, "Include the previous-run analysis");
         });
+        if !narrowed {
+            (self.include_incident, self.include_previous) = (incident, previous);
+        }
+        ui.checkbox(&mut self.include_inventory, "Include the hardware and software inventory");
+    }
+
+    fn file_options(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let name = match self.layout {
+                Layout::Auto => "Automatic",
+                Layout::SingleFile => "One file",
+                Layout::Directory => "Folder of files",
+            };
+            labelled_combo(ui, "Layout", 150.0, name.to_string(), |ui| {
+                crate::widgets::selectable_value(ui, &mut self.layout, Layout::Auto, "Automatic");
+                crate::widgets::selectable_value(ui, &mut self.layout, Layout::SingleFile, "One file");
+                crate::widgets::selectable_value(ui, &mut self.layout, Layout::Directory, "Folder of files");
+            });
+        });
+        ui.checkbox(&mut self.redact, "Redact identifiers (recommended)");
     }
 
     fn destination_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
         card(ui, t, |ui| {
-            section_heading(ui, "Destination");
+            section_heading(ui, "3. Where to save");
             let dest = self.destination(ctx);
-            ui.horizontal(|ui| {
-                ui.label("Folder");
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.dest)
-                        .desired_width((ui.available_width() - 120.0).max(200.0))
-                        .hint_text("/home/you/Documents/hypsicare-export"),
-                );
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Destination folder"));
-                if r.changed() {
-                    self.dest_edited = true;
-                }
-            });
+            ui.label("Folder");
+            let width = ui.available_width().min(FIELD_MAX);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.dest)
+                    .desired_width(width)
+                    .hint_text("/home/you/Documents/hypsicare-export"),
+            );
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Destination folder"));
+            if r.changed() {
+                self.dest_edited = true;
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Choose folder\u{2026}").on_hover_text("Browse this computer's folders").clicked() {
                     self.open_chooser(ctx);
@@ -800,7 +857,7 @@ impl ExportView {
                 if let Some(f) = self.folders.value() {
                     for (label, dir) in [("Documents", &f.documents), ("Downloads", &f.downloads), ("Home", &f.home)] {
                         if let Some(d) = dir.as_ref()
-                            && ui.small_button(label).on_hover_text(d.display().to_string()).clicked()
+                            && ui.button(label).on_hover_text(d.display().to_string()).clicked()
                         {
                             self.dest = d
                                 .join(format!("hypsicare-export-{}", stamp(ctx.now_ms())))
@@ -827,15 +884,41 @@ impl ExportView {
             if self.data.as_ref().is_some_and(|d| !d.writes_files()) {
                 ui.label(RichText::new("Demo data: Export only simulates the run; no file is written.").color(t.info));
             }
+        });
+    }
+
+    /// Step 4: the one button that writes, why it is off, and how far a running export is.
+    fn run_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
+        card(ui, t, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                section_heading(ui, "4. Check and export");
+                let stale = self.wanted != self.started || self.preview.is_loading();
+                if stale && self.wanted.is_some() {
+                    ui.spinner();
+                    dim(ui, t, "updating\u{2026}");
+                }
+            });
+            let unlisted =
+                self.mode == Mode::Selected && !self.sessions.is_loading() && self.sessions.value().is_none();
+            if let Some(e) = self.sessions.error().filter(|_| unlisted) {
+                let text = format!("The recordings could not be listed: {}", sanitize_inline(&e.detail, 300));
+                ui.add(egui::Label::new(RichText::new(text).color(t.crit)).wrap());
+                if ui.button("Try again").clicked() {
+                    self.reload(ctx);
+                }
+            } else {
+                self.summary(ui, t);
+            }
+            let dest = self.destination(ctx);
             ui.add_space(theme::SPACE);
             let ready = self.wanted.is_some()
                 && self.wanted == self.started
                 && !self.preview.is_loading()
                 && self.preview.value().is_some_and(|p| Some(&p.spec) == self.wanted.as_ref());
             let busy = self.run.is_loading();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let can = dest.is_ok() && ready && !busy && self.preview.value().is_some_and(|p| p.result.is_ok());
-                if ui.add_enabled(can, egui::Button::new("Export").fill(if can { t.accent } else { t.bg_hover })).clicked() {
+                if primary_button_enabled(ui, t, can, "Export").clicked() {
                     if self.redact {
                         self.start_export(ctx);
                     } else {
@@ -872,7 +955,7 @@ impl ExportView {
             });
             if busy {
                 let p = self.progress.lock().clone();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(match p {
                         Some(p) => format!(
@@ -888,8 +971,56 @@ impl ExportView {
         });
     }
 
+    /// What the export holds, in a few lines; the details are in the card below.
+    fn summary(&mut self, ui: &mut Ui, t: &Tokens) {
+        let mut retry = false;
+        let Some(p) = self.preview.value() else {
+            match (self.wanted.as_ref(), self.preview.error()) {
+                (None, _) => dim(ui, t, "The preview appears once the recordings are read."),
+                (_, Some(e)) => {
+                    ui.label(
+                        RichText::new(format!("The preview failed: {}", sanitize_inline(&e.detail, 300))).color(t.crit),
+                    );
+                    retry = ui.button("Try again").clicked();
+                }
+                _ => {
+                    ui.label("Running a dry run of the export\u{2026}");
+                }
+            }
+            if retry {
+                self.started = None;
+            }
+            return;
+        };
+        match &p.result {
+            Err(e) => {
+                ui.label(RichText::new(format!("The preview failed: {}", sanitize_inline(e, 400))).color(t.crit));
+                retry = ui.button("Try again").clicked();
+            }
+            Ok(pv) => preview_summary(ui, t, pv),
+        }
+        if retry {
+            // a preview that has not been started runs at once
+            self.started = None;
+        }
+    }
+
+    /// The files, redactions and gaps of the last dry run.
+    fn preview_card(&mut self, ui: &mut Ui, t: &Tokens) {
+        let Some(Ok(pv)) = self.preview.value().map(|p| &p.result) else { return };
+        card(ui, t, |ui| {
+            section_heading(ui, "Preview details");
+            preview_body(ui, t, pv);
+        });
+    }
+
     fn outcome_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
         let Some(o) = self.outcome.clone() else { return };
+        let top = ui.cursor().min;
+        if std::mem::take(&mut self.show_outcome) {
+            let rect = egui::Rect::from_min_size(top, egui::vec2(1.0, 120.0));
+            ui.scroll_to_rect(rect, None);
+        }
         card(ui, t, |ui| match o {
             Outcome::Cancelled => {
                 section_heading(ui, "Export cancelled");
@@ -915,20 +1046,16 @@ impl ExportView {
                 for w in &r.warnings {
                     ui.label(RichText::new(sanitize_inline(w, 300)).color(t.warn));
                 }
-                egui::Grid::new("export-result-files").num_columns(4).spacing([16.0, 3.0]).show(ui, |ui| {
-                    for f in r.files.iter().take(FILES_SHOWN) {
-                        ui.label(RichText::new(sanitize_inline(&f.path, 80)).monospace());
-                        ui.label(format_bytes(f.bytes as f64));
-                        ui.label(RichText::new(f.section.label()).color(t.text_dim));
-                        let b = ui.small_button("Copy path");
-                        b.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Copy path of {}", f.path))
-                        });
-                        if b.clicked() {
-                            ui.ctx().copy_text(r.dest.join(&f.path).to_string_lossy().into_owned());
-                            ctx.toast_ok("Path copied");
-                        }
-                        ui.end_row();
+                file_list(ui, "export-result-files", r.files.iter().take(FILES_SHOWN), |ui, f| {
+                    ui.label(format_bytes(f.bytes as f64));
+                    ui.label(RichText::new(f.section.label()).color(t.text_dim));
+                    let b = ui.button("Copy path");
+                    b.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Copy path of {}", f.path))
+                    });
+                    if b.clicked() {
+                        ui.ctx().copy_text(r.dest.join(&f.path).to_string_lossy().into_owned());
+                        ctx.toast_ok("Path copied");
                     }
                 });
                 if r.files.len() > FILES_SHOWN {
@@ -939,8 +1066,8 @@ impl ExportView {
     }
 }
 
-/// The body of the preview card.
-fn preview_body(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
+/// What is exported and how big it is, with the warnings.
+fn preview_summary(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     ui.label(RichText::new(sanitize_inline(&pv.scope_summary, 400)).strong());
     let c = &pv.counts;
     ui.label(format!(
@@ -961,18 +1088,17 @@ fn preview_body(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     for w in &pv.warnings {
         ui.label(RichText::new(sanitize_inline(w, 400)).color(t.warn));
     }
-    ui.add_space(theme::SPACE);
+}
+
+/// The body of the preview details card.
+fn preview_body(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     egui::CollapsingHeader::new(format!("Files to be written ({})", pv.files.len())).default_open(true).show(
         ui,
         |ui| {
-            egui::Grid::new("export-preview-files").num_columns(4).spacing([16.0, 3.0]).show(ui, |ui| {
-                for f in pv.files.iter().take(FILES_SHOWN) {
-                    ui.label(RichText::new(sanitize_inline(&f.path, 80)).monospace());
-                    ui.label(format_bytes(f.bytes as f64));
-                    ui.label(RichText::new(f.section.label()).color(t.text_dim));
-                    ui.label(RichText::new(format!("{} rows", f.rows)).color(t.text_dim));
-                    ui.end_row();
-                }
+            file_list(ui, "export-preview-files", pv.files.iter().take(FILES_SHOWN), |ui, f| {
+                ui.label(format_bytes(f.bytes as f64));
+                ui.label(RichText::new(f.section.label()).color(t.text_dim));
+                ui.label(RichText::new(format!("{} rows", f.rows)).color(t.text_dim));
             });
             if pv.files.len() > FILES_SHOWN {
                 dim(ui, t, format!("and {} more file(s)", pv.files.len() - FILES_SHOWN));
@@ -1000,6 +1126,32 @@ fn preview_body(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     }
     ui.add_space(theme::SPACE);
     missing_list(ui, t, &pv.missing);
+}
+
+/// Files with their values (drawn by `values`, one widget per column): aligned columns when there is room,
+/// otherwise the path on its own wrapped line with the values under it.
+fn file_list<'a>(
+    ui: &mut Ui,
+    id: &str,
+    files: impl Iterator<Item = &'a ExportFile>,
+    mut values: impl FnMut(&mut Ui, &'a ExportFile),
+) {
+    let path = |f: &ExportFile| RichText::new(sanitize_inline(&f.path, 80)).monospace();
+    if ui.available_width() < COLUMNS_FROM {
+        for f in files {
+            ui.add(egui::Label::new(path(f)).wrap());
+            ui.horizontal_wrapped(|ui| values(ui, f));
+            ui.add_space(theme::SPACE);
+        }
+    } else {
+        egui::Grid::new(id).num_columns(4).spacing([16.0, 3.0]).show(ui, |ui| {
+            for f in files {
+                ui.label(path(f));
+                values(ui, f);
+                ui.end_row();
+            }
+        });
+    }
 }
 
 fn missing_list(ui: &mut Ui, t: &Tokens, missing: &[MissingItem]) {
@@ -1053,20 +1205,23 @@ impl View for ExportView {
         }
         let narrowed = self.mode == Mode::Selected && collected.selection().is_some();
         self.chooser_ui(ui, ctx);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("export-page").auto_shrink([false, false]).show(ui, |ui| {
+            let wide = ui.available_width() >= TWO_COLUMNS_FROM;
+            ui.set_max_width(ui.available_width().min(if wide { TWO_COLUMNS_MAX } else { PAGE_MAX }));
             ui.add_space(theme::SPACE);
-            page_title(ui, "Export");
-            caption(ui, "Write recordings as Markdown files, on this computer only.");
+            page_header(ui, &t, "Export", "Write recordings as Markdown files, on this computer only.", |_| {});
             ui.add_space(theme::SPACE);
-            self.choose_card(ui, ctx, &t, &collected);
-            ui.add_space(theme::SPACE);
-            self.options_card(ui, &t, narrowed);
-            ui.add_space(theme::SPACE);
-            self.preview_card(ui, &t);
-            ui.add_space(theme::SPACE);
-            self.destination_card(ui, ctx, &t);
-            ui.add_space(theme::SPACE);
-            self.outcome_card(ui, ctx, &t);
+            if wide {
+                ui.columns(2, |cols| {
+                    let left = egui::Layout::top_down(egui::Align::Min);
+                    cols[0].with_layout(left, |ui| self.steps(ui, ctx, &t, &collected, narrowed));
+                    cols[1].with_layout(left, |ui| self.results(ui, ctx, &t));
+                });
+            } else {
+                self.steps(ui, ctx, &t, &collected, narrowed);
+                ui.add_space(theme::SPACE);
+                self.results(ui, ctx, &t);
+            }
             ui.add_space(theme::SPACE * 2.0);
         });
     }

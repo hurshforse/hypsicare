@@ -28,7 +28,7 @@ pub fn sanitize_inline(s: &str, max: usize) -> String {
 
 /// A rounded chip with `text`. `outline` draws a coloured outline instead of a tinted fill.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32, outline: bool) -> Response {
-    let fill = if outline { Color32::TRANSPARENT } else { Theme::alpha(color, 36) };
+    let fill = if outline { Color32::TRANSPARENT } else { Theme::alpha(color, theme::CHIP_ALPHA) };
     let stroke = if outline { Stroke::new(1.5, color) } else { Stroke::new(1.0, Theme::alpha(color, 110)) };
     Frame::new()
         .fill(fill)
@@ -188,7 +188,8 @@ pub fn evidence_link(ui: &mut Ui, label: &str, target: &EvidenceTarget) -> Optio
         .fill(Theme::alpha(galley_color, 28))
         .stroke(Stroke::new(1.0, Theme::alpha(galley_color, 100)))
         .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(6, 1))
+        // it is an action, so the margin makes it as tall as the buttons beside it
+        .inner_margin(Margin::symmetric(6, 4))
         .show(ui, |ui| {
             ui.add(
                 egui::Label::new(

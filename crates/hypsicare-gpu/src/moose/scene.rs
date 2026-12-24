@@ -2,6 +2,7 @@
 //! the uniform block shared by all Hypsi Bench shaders (`common.wgsl::Globals`).
 
 use super::settings::{LightingQuality, QualitySettings, ReflectionMode};
+use super::view::{BASE_PITCH, ViewOffset, wrap_pi};
 use glam::{Mat4, Vec3};
 
 /// Right-handed perspective projection with depth range 0..1 (wgpu clip space).
@@ -16,6 +17,11 @@ fn look_at(eye: Vec3, centre: Vec3, up: Vec3) -> Mat4 {
 
 /// Frames in one turntable revolution (1 rpm at 60 Hz).
 pub const FRAMES_PER_REVOLUTION: u32 = 3600;
+/// Revision of the Hypsi Bench scene, saved with every result so that results drawn with different scenes are
+/// not compared. Raise it with any change that makes frame rates differ for a reason other than the machine:
+/// the model, coat or feathers, camera, lights, shaders, simulation, render passes (optimisations included)
+/// or what a preset selects.
+pub const SCENE_REVISION: u32 = 1;
 /// Fixed simulation step.
 pub const SIM_DT: f32 = 1.0 / 60.0;
 /// Camera position.
@@ -24,9 +30,23 @@ pub const CAMERA_EYE: Vec3 = Vec3::new(0.0, 1.45, 6.6);
 pub const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 1.28, 0.0);
 /// Camera vertical field of view in degrees.
 pub const CAMERA_FOV_DEG: f32 = 30.5;
-/// Fixed exposure applied before the filmic tonemap: 2/3 of a stop below unity (art direction note 3), so
-/// the dark coat sits dark and the key light picks out strand highlights.
-pub const EXPOSURE: f32 = 0.63;
+/// A strand is not drawn when the cosine between its vane's normal and the direction to the pass's eye is below
+/// this (about 127 degrees, which keeps the fringe around the silhouette). Guard barbs of free quills are exempt.
+pub const FACING_THRESHOLD: f32 = -0.6;
+/// The looser limit (about 154 degrees) for barbs rooted near the edge of their vane (|x| above [`EDGE_ROOT`]):
+/// they reach past it, so a feather seen from behind still shows them as its fringe. Without it, 4K pictures
+/// lose a bright rim on the hanging feathers.
+pub const EDGE_FACING: f32 = -0.9;
+/// See [`EDGE_FACING`].
+pub const EDGE_ROOT: f32 = 0.8;
+/// The stricter limit (about 117 degrees) for the other barbs of contour feathers that melt into their neighbours
+/// (a merge value above [`MERGED_FROM`]): their outline is the body's, so they need no fringe from behind.
+pub const MERGED_FACING: f32 = -0.45;
+/// See [`MERGED_FACING`].
+pub const MERGED_FROM: f32 = 0.58;
+/// Fixed exposure applied before the filmic curve. It belongs together with `film` and `studio` in
+/// `common.wgsl`: the backdrop goes through the same curve as the animal.
+pub const EXPOSURE: f32 = 0.88;
 /// Height above the floor at which the reflection has faded to nothing.
 pub const REFLECTION_FADE_HEIGHT: f32 = 1.6;
 /// Radius of the sphere around the turntable the shadow maps must cover.
@@ -156,6 +176,19 @@ pub fn camera_tan_half_fov() -> f32 {
     (CAMERA_FOV_DEG.to_radians() * 0.5).tan()
 }
 
+/// Eye, target and vertical field of view (rad) of the user's view: the fixed camera orbiting its target in
+/// pitch, moved in its own picture plane, with the zoom narrowing the field of view. It never moves closer, so
+/// nothing crosses the near plane.
+#[must_use]
+pub fn view_camera(v: &ViewOffset) -> (Vec3, Vec3, f32) {
+    let v = v.limited();
+    let distance = (CAMERA_EYE - CAMERA_TARGET).length();
+    let p = BASE_PITCH + v.pitch;
+    let (back, up) = (Vec3::new(0.0, p.sin(), p.cos()), Vec3::new(0.0, p.cos(), -p.sin()));
+    let target = CAMERA_TARGET + Vec3::X * v.pan[0] + up * v.pan[1];
+    (target + back * distance, target, 2.0 * (camera_tan_half_fov() * (-v.zoom).exp2()).atan())
+}
+
 /// Vertical scale of the floor's mirror image relative to a true mirror (1.0).
 ///
 /// A true planar reflection never shows the belly: the fixed camera (eye at 1.45 m, 6.6 m back) sees the floor
@@ -166,10 +199,15 @@ pub fn camera_tan_half_fov() -> f32 {
 /// unchanged). This is a deliberate stylisation (art direction note 6: the belly's dim reflection should be visible).
 pub const REFLECTION_SQUASH: f32 = 0.4;
 
-/// Reflection about the floor plane `y = 0`, foreshortened by [`REFLECTION_SQUASH`].
+/// Height of the studio floor (m). The model's soles are 21 mm and its lowest claw tips 15 mm above the origin,
+/// so the floor lies here: the soles stand on it and the claws dig in slightly.
+pub const FLOOR_Y: f32 = 0.02;
+
+/// Reflection about the floor plane `y = FLOOR_Y`, foreshortened by [`REFLECTION_SQUASH`].
 #[must_use]
 pub fn floor_mirror() -> Mat4 {
-    Mat4::from_scale(Vec3::new(1.0, -REFLECTION_SQUASH, 1.0))
+    Mat4::from_translation(Vec3::Y * (FLOOR_Y * (1.0 + REFLECTION_SQUASH)))
+        * Mat4::from_scale(Vec3::new(1.0, -REFLECTION_SQUASH, 1.0))
 }
 
 /// Shadow-map view-projection of a light, covering the sphere around the turntable.
@@ -215,15 +253,15 @@ pub struct GlobalsU {
     pub lights: [LightU; 5],
     /// Shadow map size, depth bias (m), near, far.
     pub shadow_params: [f32; 4],
-    /// Time (s), turntable angle (rad), unused, lighting quality.
+    /// Time (s), turntable angle (rad), facing threshold of the strands, lighting quality.
     pub frame: [f32; 4],
     /// Target width, height, 1/width, 1/height.
     pub screen: [f32; 4],
     /// Shadow layer mask (bit 31: reflection available), sim mask, alpha-to-coverage, guide segments.
     pub flags: [u32; 4],
-    /// Guard segments, underfur segments, pixel footprint (px), alpha floor.
+    /// Drawn guard and underfur segments ([`drawn_segments`]), pixel footprint (px), alpha floor.
     pub strand: [f32; 4],
-    /// Exposure, reflection fade height, floor fade start, floor fade end.
+    /// Exposure, reflection fade height; z and w are unused (kept for the 688-byte layout).
     pub misc: [f32; 4],
 }
 
@@ -251,6 +289,8 @@ pub struct FrameInputs {
     pub alpha_to_coverage: bool,
     /// Review-only camera override; `None` (always, in a benchmark) uses the fixed camera.
     pub camera: Option<ReviewCamera>,
+    /// The user's view; `None` (an untouched run) draws the fixed benchmark view. A review camera wins over it.
+    pub view: Option<ViewOffset>,
 }
 
 /// Turntable angle in radians of a frame.
@@ -263,6 +303,62 @@ pub fn turntable_angle(frame: u32) -> f32 {
 #[must_use]
 pub fn frame_time(frame: u32) -> f32 {
     (frame % 216_000) as f32 * SIM_DT
+}
+
+/// Depth bias of the shadow lookups in metres: 12.7 mm at 1024 texels, 3.2 mm at 4096. Feather layers sit
+/// 2 to 30 mm apart, so a larger bias would remove the shadows between them.
+fn shadow_bias(map_size: f32) -> f32 {
+    (0.0127 * 1024.0 / map_size).clamp(0.0032, 0.0127)
+}
+
+/// Drawn segments of a guard and of an underfur barb where a pixel covers `px_m` metres: about 7 and 5 pixels
+/// to a segment of the longest strand, at least 2 and at most `max`, the simulated segments of the density.
+#[must_use]
+pub fn raster_segments(px_m: f32, max: u32) -> (u32, u32) {
+    let max = max.max(2);
+    let n = |len: f32, step: f32| ((len / px_m / step).ceil() as u32).clamp(2, max);
+    (n(0.044, 7.0), n(0.0242, 5.0))
+}
+
+/// Eye, target, vertical field of view (rad) and near plane of a frame's camera.
+fn frame_camera(f: &FrameInputs) -> (Vec3, Vec3, f32, f32) {
+    match (&f.camera, &f.view) {
+        (Some(c), _) => (c.eye, c.target, c.fov_rad(), 0.3),
+        (None, Some(v)) => {
+            let (eye, target, fov) = view_camera(v);
+            (eye, target, fov, 1.0)
+        }
+        (None, None) => (CAMERA_EYE, CAMERA_TARGET, CAMERA_FOV_DEG.to_radians(), 1.0),
+    }
+}
+
+/// The drawn segment counts `(guard, underfur)` of a pass. [`build_globals`] puts them in the uniforms and the
+/// renderer sizes its draw calls by them. The shadow maps and the blurred reflection need only 2; the main pass
+/// follows the live field of view, so that zoomed barbs stay smooth.
+#[must_use]
+pub fn drawn_segments(s: &QualitySettings, f: &FrameInputs, pass: PassKind) -> (u32, u32) {
+    match pass {
+        PassKind::Main => {
+            let (eye, target, fov, _) = frame_camera(f);
+            let px_m = (eye - target).length() * 2.0 * (fov * 0.5).tan() / s.height.max(1) as f32;
+            raster_segments(px_m, f.segments)
+        }
+        PassKind::Reflection | PassKind::Shadow(_) => (2, 2),
+    }
+}
+
+/// The drawn `(guard, underfur)` segments of the main pass in the fixed benchmark view.
+#[must_use]
+pub fn benchmark_segments(s: &QualitySettings) -> (u32, u32) {
+    let inputs = FrameInputs {
+        frame: 0,
+        segments: s.density.segments(),
+        sim_mask: 0,
+        alpha_to_coverage: false,
+        camera: None,
+        view: None,
+    };
+    drawn_segments(s, &inputs, PassKind::Main)
 }
 
 /// Builds the uniform block of a pass.
@@ -291,11 +387,18 @@ pub fn build_globals(s: &QualitySettings, f: &FrameInputs, pass: PassKind) -> Gl
     }
     let shadow_size = s.shadows.resolution as f32;
     let (w, h) = (s.width as f32, s.height as f32);
-    let (eye, target, fov, near) = match &f.camera {
-        Some(c) => (c.eye, c.target, c.fov_rad(), 0.3),
-        None => (CAMERA_EYE, CAMERA_TARGET, CAMERA_FOV_DEG.to_radians(), 1.0),
+    let (eye, target, fov, near) = frame_camera(f);
+    // The user's turn of the model adds to the turntable in every pass, so picture, reflection and shadows
+    // agree. The simulation works in the body frame and never sees it.
+    let angle = match &f.view {
+        Some(v) => turntable_angle(f.frame) + wrap_pi(v.yaw),
+        None => turntable_angle(f.frame),
     };
     let cam_vp = view_proj_of(eye, target, fov, near, s.width, s.height);
+    // Zoomed in, single fringe barbs are large enough to be missed, or to come and go while the model turns:
+    // the main pass then draws every facing.
+    let zoomed = pass == PassKind::Main && fov < CAMERA_FOV_DEG.to_radians() * 0.999;
+    let facing = if zoomed { -2.0 } else { FACING_THRESHOLD };
     let tan_half = (fov * 0.5).tan();
     let quality = match s.lighting {
         LightingQuality::Basic => 0.0,
@@ -305,24 +408,27 @@ pub fn build_globals(s: &QualitySettings, f: &FrameInputs, pass: PassKind) -> Gl
     let mask = (1u32 << layers) - 1;
     let reflection_on = s.reflection != ReflectionMode::Off;
     let main_mask = mask | if reflection_on { 0x8000_0000 } else { 0 };
+    let (guard_segments, under_segments) = drawn_segments(s, f, pass);
     let mut g = GlobalsU {
         view_proj: cam_vp.to_cols_array(),
         cam_pos: [eye.x, eye.y, eye.z, tan_half],
         light_vp,
         lights: lu,
-        shadow_params: [shadow_size, 0.012, SHADOW_NEAR, SHADOW_FAR],
-        frame: [frame_time(f.frame), turntable_angle(f.frame), 0.0, quality],
+        shadow_params: [shadow_size, shadow_bias(shadow_size), SHADOW_NEAR, SHADOW_FAR],
+        frame: [frame_time(f.frame), angle, facing, quality],
         screen: [w, h, 1.0 / w, 1.0 / h],
         flags: [main_mask, f.sim_mask, u32::from(f.alpha_to_coverage), f.segments],
-        strand: [f.segments as f32, f.segments as f32, 1.0, 0.35],
-        misc: [EXPOSURE, 0.0, 1.2, 2.2],
+        strand: [0.0, 0.0, 1.0, 0.35],
+        misc: [EXPOSURE, 0.0, 0.0, 0.0],
     };
+    g.strand[0] = guard_segments as f32;
+    g.strand[1] = under_segments as f32;
     match pass {
         PassKind::Main => {}
         PassKind::Reflection => {
             let m = floor_mirror();
             g.view_proj = (cam_vp * m).to_cols_array();
-            g.cam_pos = [eye.x, -eye.y, eye.z, tan_half];
+            g.cam_pos = [eye.x, 2.0 * FLOOR_Y - eye.y, eye.z, tan_half];
             let (rw, rh) = ((s.width / 2).max(1) as f32, (s.height / 2).max(1) as f32);
             g.screen = [rw, rh, 1.0 / rw, 1.0 / rh];
             g.flags[0] = mask;
@@ -399,5 +505,114 @@ mod tests {
             let n = c.truncate() / c.w;
             assert!(n.x.abs() < 1.0 && n.y.abs() < 1.0, "{p:?} -> {n:?}");
         }
+    }
+
+    // CPU mirrors of `film` and `studio` in `common.wgsl`; `the_mirrors_match_the_shader` keeps them honest.
+    const CENTRE: Vec3 = Vec3::new(0.52, 0.47, 0.0);
+    const BASE: Vec3 = Vec3::new(0.0, 0.01188, 0.06265);
+    const POOL: Vec3 = Vec3::new(0.00287, 0.07073, 0.08832);
+
+    fn film(x: Vec3) -> Vec3 {
+        let x = x.max(Vec3::ZERO);
+        let pk = x.max_element().max(1e-6);
+        let t = pk * pk * 1.03 / (pk + 0.03);
+        let (n, g) = if t < 0.55 {
+            (t, 0.0)
+        } else {
+            let n = 1.0 - 0.2025 / (t - 0.10);
+            (n, 1.0 - 1.0 / (0.35 * (t - n) + 1.0))
+        };
+        (x * (n / pk)).lerp(Vec3::splat(n), g)
+    }
+
+    fn studio(u: f32, v: f32) -> Vec3 {
+        let d = glam::Vec2::new((u - CENTRE.x) * 1.42, (v - CENTRE.y) * 1.1);
+        BASE + POOL * (-7.0 * d.length_squared()).exp()
+    }
+
+    fn srgb255(c: f32) -> f32 {
+        255.0 * if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    }
+
+    #[test]
+    fn the_mirrors_match_the_shader() {
+        let wgsl = include_str!("../../shaders/common.wgsl");
+        for literal in [
+            "vec2<f32>(0.52, 0.47)) * vec2<f32>(1.42, 1.1)",
+            "vec3<f32>(0.0, 0.01188, 0.06265) + vec3<f32>(0.00287, 0.07073, 0.08832) * exp(-7.0 * dot(d, d))",
+            "let t = pk * pk * 1.03 / (pk + 0.03);",
+            "if (t >= 0.55)",
+            "n = 1.0 - 0.2025 / (t - 0.10);",
+            "g = 1.0 - 1.0 / (0.35 * (t - n) + 1.0);",
+        ] {
+            assert!(wgsl.contains(literal), "{literal}");
+        }
+    }
+
+    #[test]
+    fn the_film_curve_is_monotonic_bounded_and_keeps_hue() {
+        for colour in [Vec3::ONE, Vec3::new(1.0, 0.6, 0.1), Vec3::new(0.02, 0.45, 0.27), Vec3::new(0.0, 0.2, 1.0)] {
+            let mut last = 0.0;
+            for i in 0..4000 {
+                let x = colour * (i as f32 * 0.005);
+                let y = film(x);
+                assert!(y.min_element() >= 0.0 && y.max_element() <= 1.0, "{x} -> {y}");
+                assert!(y.max_element() >= last - 1e-6, "{x} -> {y} after {last}");
+                last = y.max_element();
+                // Below the shoulder the channels keep their ratios.
+                let pk = x.max_element();
+                if pk > 0.0 && pk * pk * 1.03 / (pk + 0.03) < 0.55 {
+                    assert!((y / y.max_element() - x / pk).abs().max_element() < 1e-4, "{x} -> {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_backdrop_reaches_the_screen_in_the_studio_colours() {
+        for (uv, want) in [((0.0, 0.0), [0.0, 20.0, 54.0]), ((0.52, 0.47), [7.0, 70.0, 94.0])] {
+            let got = film(studio(uv.0, uv.1) * EXPOSURE);
+            for (g, w) in got.to_array().into_iter().zip(want) {
+                assert!((srgb255(g) - w).abs() <= 1.0, "{uv:?}: {} instead of {w}", srgb255(g));
+            }
+        }
+    }
+
+    #[test]
+    fn drawn_segments_follow_the_size_of_a_pixel() {
+        use super::super::settings::BenchPreset;
+        let inputs = |s: &QualitySettings, view| FrameInputs {
+            frame: 0,
+            segments: s.density.segments(),
+            sim_mask: 0,
+            alpha_to_coverage: true,
+            camera: None,
+            view,
+        };
+        let want = [(2, 2), (2, 2), (3, 2), (4, 3)];
+        for (preset, want) in BenchPreset::ALL.into_iter().zip(want) {
+            let s = preset.settings();
+            let f = inputs(&s, None);
+            assert_eq!(drawn_segments(&s, &f, PassKind::Main), want, "{preset:?}");
+            for pass in [PassKind::Reflection, PassKind::Shadow(0), PassKind::Shadow(2)] {
+                assert_eq!(drawn_segments(&s, &f, pass), (2, 2));
+            }
+            let g = build_globals(&s, &f, PassKind::Main);
+            assert_eq!((g.strand[0], g.strand[1]), (want.0 as f32, want.1 as f32));
+            // Zoomed all the way in, barbs get more segments, never more than are simulated.
+            let zoom = Some(ViewOffset { zoom: f32::MAX, ..ViewOffset::default() }.limited());
+            let near = drawn_segments(&s, &inputs(&s, zoom), PassKind::Main);
+            assert!(near.0 > want.0 && near.1 >= want.1 && near.0 <= s.density.segments(), "{preset:?} {near:?}");
+        }
+        assert_eq!(raster_segments(1.0, 12), (2, 2));
+        assert_eq!(raster_segments(1e-6, 12), (12, 12));
+    }
+
+    #[test]
+    fn shadow_bias_shrinks_with_the_map() {
+        assert_eq!(shadow_bias(512.0), 0.0127);
+        assert_eq!(shadow_bias(1024.0), 0.0127);
+        assert!((shadow_bias(2048.0) - 0.00635).abs() < 1e-6);
+        assert_eq!(shadow_bias(4096.0), 0.0032);
     }
 }

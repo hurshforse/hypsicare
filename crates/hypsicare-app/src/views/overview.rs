@@ -17,8 +17,8 @@ use crate::units::{UnitPrefs, format_bytes, format_utc_clock};
 use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, XLabels, YAxis};
 use crate::widgets::metric_card::{MetricCard, Secondary};
 use crate::widgets::{
-    DataState, StateHints, caption, describe_missing, page_title, reading_label, reading_value, sanitize_inline,
-    section_heading, severity_dot, state_label,
+    DataState, StateHints, caption, card_grid, columns_for, describe_missing, page_header, prose, reading_label,
+    reading_value, sanitize_inline, section_heading, severity_dot, state_label,
 };
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use hypsicare_core::{Event, Missing, Reading, Stats, Unit};
@@ -175,14 +175,17 @@ struct CardData {
     footer: Option<Secondary>,
 }
 
-/// Inner height every card gets at least, so a row lines up whichever card has the extra footer line.
-/// Widest the process name and owner columns of the Overview table grow.
-const PROC_NAME_WIDTH: f32 = 100.0;
-const PROC_USER_WIDTH: f32 = 60.0;
+/// The least width of a card before the grid uses fewer columns.
+const CARD_MIN_WIDTH: f32 = 260.0;
+/// From this width the six cards sit in one row.
+const SIX_ACROSS_WIDTH: f32 = 1800.0;
+/// Under this width the two lists below the cards are stacked.
+const LISTS_SIDE_BY_SIDE: f32 = 900.0;
 
 /// Width kept beside an event message for its "Open" and "Timeline" links.
 const EVENT_LINKS_WIDTH: f32 = 130.0;
 
+/// Inner height every card gets at least, so a row lines up whichever card has the extra footer line.
 const CARD_MIN_HEIGHT: f32 = 270.0;
 /// What a card needs besides its secondary rows, one secondary row and the footer line, in points: a row
 /// of cards is as tall as the tallest of them (see [`card_height`]).
@@ -190,10 +193,22 @@ const CARD_BASE_HEIGHT: f32 = 150.0;
 const CARD_ROW_HEIGHT: f32 = 25.0;
 const CARD_FOOTER_HEIGHT: f32 = 24.0;
 
-/// The inner height a card with `secondaries` rows (and maybe a footer) needs.
+/// The inner height the content of a card with `secondaries` rows (and maybe a footer) needs.
+fn content_height(secondaries: usize, footer: bool) -> f32 {
+    CARD_BASE_HEIGHT + CARD_ROW_HEIGHT * secondaries as f32 + if footer { CARD_FOOTER_HEIGHT } else { 0.0 }
+}
+
+/// The inner height such a card takes among others in a row.
 fn card_height(secondaries: usize, footer: bool) -> f32 {
-    (CARD_BASE_HEIGHT + CARD_ROW_HEIGHT * secondaries as f32 + if footer { CARD_FOOTER_HEIGHT } else { 0.0 })
-        .max(CARD_MIN_HEIGHT)
+    content_height(secondaries, footer).max(CARD_MIN_HEIGHT)
+}
+
+/// How many cards go side by side in `width` points: 1, 2, 3 or all 6, so that no card is left alone.
+fn card_columns(width: f32) -> usize {
+    if width >= SIX_ACROSS_WIDTH {
+        return 6;
+    }
+    columns_for(width, CARD_MIN_WIDTH, 3)
 }
 
 const CPU_TEMP: [&str; 4] =
@@ -509,6 +524,39 @@ fn variant(base: Color32, i: usize, n: usize) -> Color32 {
     from_hsl(hue, s, (l + dl).clamp(0.25, 0.85))
 }
 
+/// The screen that explains a capability of the welcome card that is not available, if one does.
+fn explaining_screen(name: &str) -> Option<(&'static str, ViewId)> {
+    match name {
+        "SMART health" | "NVMe health" => Some(("Open Storage", ViewId::Storage)),
+        "Wi-Fi details" => Some(("Open Network", ViewId::Network)),
+        "CPU temperature" => Some(("Open Board", ViewId::Board)),
+        "System journal" => Some(("Open Events", ViewId::Events)),
+        "Service control" => Some(("Open Services", ViewId::Services)),
+        "GPU" => Some(("Open Devices", ViewId::Devices)),
+        _ => None,
+    }
+}
+
+/// The screen with more about what a card shows.
+fn detail_screen(kind: CardKind) -> (&'static str, ViewId) {
+    match kind {
+        CardKind::Cpu | CardKind::Memory => ("Open Processes", ViewId::Processes),
+        CardKind::Gpu | CardKind::Vram => ("Open Hardware", ViewId::Hardware),
+        CardKind::Disk => ("Open Storage", ViewId::Storage),
+        CardKind::Network => ("Open Network", ViewId::Network),
+    }
+}
+
+/// An evidence link that wraps as a unit. The link's frame has no width before it is drawn, so a wrapping row
+/// would not move it to the next line: room for its measured width is asked for first.
+fn unit_link(ui: &mut Ui, ctx: &mut ViewCtx<'_>, label: &str, view: ViewId) {
+    let font = egui::FontId::proportional(theme::SIZE_CAPTION + 0.5);
+    let text = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER).size().x);
+    // the link's inner margin and stroke, on both sides
+    let size = egui::vec2(text + 14.0, ui.spacing().interact_size.y);
+    ui.allocate_ui(size, |ui| ctx.evidence_link(ui, label, &EvidenceTarget::View(view)));
+}
+
 /// The Overview view.
 #[derive(Default)]
 pub struct OverviewView {
@@ -518,6 +566,8 @@ pub struct OverviewView {
     events: Async<Reading<Vec<Event>>>,
     events_at: Option<f64>,
     procs: Option<(f64, Reading<Vec<TopProcess>>)>,
+    /// The detail graph was just opened and should be brought into view.
+    reveal_detail: bool,
 }
 
 impl std::fmt::Debug for OverviewView {
@@ -534,28 +584,36 @@ impl OverviewView {
     }
 
     fn controls(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        ui.horizontal(|ui| {
-            page_title(ui, "Overview");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cur = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000);
-                egui::ComboBox::from_label("Sampling interval").selected_text(interval_name(cur)).show_ui(ui, |ui| {
-                    for ms in INTERVAL_PRESETS_MS {
-                        if ui.selectable_label(cur == ms, interval_name(ms)).clicked() {
-                            ctx.state.set_interval_ms(ms);
-                            ctx.services.set_interval(std::time::Duration::from_millis(ms));
+        let t = ctx.tokens();
+        page_header(ui, &t, "Overview", "This machine right now", |ui| {
+            let cur = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000);
+            ui.horizontal(|ui| {
+                let label = ui.label("Sampling interval");
+                egui::ComboBox::from_id_salt("overview-interval")
+                    .width(80.0)
+                    .selected_text(interval_name(cur))
+                    .show_ui(ui, |ui| {
+                        for ms in INTERVAL_PRESETS_MS {
+                            if crate::widgets::selectable_label(ui, cur == ms, interval_name(ms)).clicked() {
+                                ctx.state.set_interval_ms(ms);
+                                ctx.services.set_interval(std::time::Duration::from_millis(ms));
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .labelled_by(label.id)
+                    .on_hover_text("How often the readings are taken.");
             });
         });
-        // The time range is the top bar's one control (UI_DESIGN section 3); this page only says so. On a line
-        // of its own: beside the title it ran past the window's edge at the minimum size.
-        caption(
+        // The time range is the top bar's one control (UI_DESIGN section 3); this page only says so.
+        prose(
             ui,
-            format!(
-                "The time range is chosen in the top bar (now {}). Beyond the newest ~50 min at 1 s the graphs show one-minute averages; the last 24 h since start are kept in memory, and earlier time is read from the recording when one is running.",
+            RichText::new(format!(
+                "Select a card to see its detail graph. The time range is chosen in the top bar (now {}). Beyond the newest ~50 min at 1 s the graphs show one-minute averages; the last 24 h since start are kept in memory, and earlier time is read from the recording when one is running.",
                 ctx.state.range.label()
-            ),
+            ))
+            .size(theme::SIZE_CAPTION)
+            .color(t.text_faint),
         );
     }
 
@@ -572,8 +630,8 @@ impl OverviewView {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_heading(ui, "Welcome to Hypsicare");
-                ui.label("Hypsicare measures, tests and records this machine, and says plainly when something cannot be measured.");
-                ui.label(crate::wording::RECORDING_CONTINUITY_WELCOME);
+                prose(ui, "Hypsicare measures, tests and records this machine, and says plainly when something cannot be measured.");
+                prose(ui, crate::wording::RECORDING_CONTINUITY_WELCOME);
                 ui.add_space(theme::SPACE);
                 let h = &ctx.services.histories;
                 let metric_caps: Vec<(&str, Reading<f64>)> = vec![
@@ -589,29 +647,61 @@ impl OverviewView {
                 let tools: Vec<Capability> = ctx.services.tools.value().cloned().unwrap_or_default();
                 let mut items: Vec<(String, Reading<String>)> = metric_caps.iter().map(|(n, r)| ((*n).to_string(), r.clone().map(|_| "measured".to_string()))).collect();
                 items.extend(tools.iter().map(|c| (c.name.clone(), c.state.clone())));
-                const COLS: usize = 3;
-                egui::Grid::new("capabilities").num_columns(COLS * 2).spacing([16.0, 3.0]).show(ui, |ui| {
-                    for (i, (name, r)) in items.iter().enumerate() {
-                        ui.label(RichText::new(name).color(t.text_dim));
-                        match r {
-                            Reading::Value(what) => {
-                                ui.label(RichText::new(what).color(t.ok));
-                            }
-                            // The hardware is not there: say what is true, in words, not "not present".
-                            Reading::Unavailable(m)
-                                if m.kind == hypsicare_core::Unavailable::NotPresent && !m.detail.is_empty() =>
-                            {
-                                ui.label(RichText::new(&m.detail).color(t.text_dim));
-                            }
-                            Reading::Unavailable(m) => {
-                                state_label(ui, &describe_missing(m, &StateHints::thing(&name.to_lowercase())));
-                            }
-                        }
-                        if (i + 1) % COLS == 0 {
-                            ui.end_row();
-                        }
+                let (working, other): (Vec<_>, Vec<_>) = items.iter().partition(|(_, r)| r.is_value());
+                for (heading, group) in [("Available", working), ("Not available now", other)] {
+                    if group.is_empty() {
+                        continue;
                     }
-                });
+                    ui.add_space(theme::SPACE);
+                    ui.label(RichText::new(heading).strong().color(t.text_dim));
+                    // what works needs no row each: one run of names keeps the readings below in view
+                    if heading == "Available" {
+                        let names: Vec<String> = group
+                            .iter()
+                            .map(|(name, r)| match r {
+                                Reading::Value(what) if what != "measured" => format!("{name} ({what})"),
+                                _ => name.clone(),
+                            })
+                            .collect();
+                        prose(ui, RichText::new(names.join(" \u{b7} ")).color(t.ok));
+                        continue;
+                    }
+                    // a gap has a link beside it, so it needs a wide cell
+                    card_grid(ui, group.len(), 390.0, 4, |ui, i| {
+                        let (name, r) = group[i];
+                        ui.horizontal_wrapped(|ui| {
+                            // a link moves to the next line rather than breaking its words
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(120.0, ui.spacing().interact_size.y),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(120.0);
+                                    ui.label(RichText::new(name).color(t.text_dim));
+                                },
+                            );
+                            match r {
+                                Reading::Value(what) => {
+                                    ui.label(RichText::new(what).color(t.ok));
+                                }
+                                // The hardware is not there: say what is true, in words, not "not present".
+                                Reading::Unavailable(m)
+                                    if m.kind == hypsicare_core::Unavailable::NotPresent && !m.detail.is_empty() =>
+                                {
+                                    ui.add(egui::Label::new(RichText::new(&m.detail).color(t.text_dim)).wrap());
+                                }
+                                Reading::Unavailable(m) => {
+                                    state_label(ui, &describe_missing(m, &StateHints::thing(&name.to_lowercase())));
+                                }
+                            }
+                            if !r.is_value()
+                                && let Some((label, view)) = explaining_screen(name)
+                            {
+                                unit_link(ui, ctx, label, view);
+                            }
+                        });
+                    });
+                }
                 if ctx.services.tools.is_loading() {
                     caption(ui, "Looking for optional tools\u{2026}");
                 }
@@ -636,12 +726,17 @@ impl OverviewView {
             .iter()
             .map(|k| (*k, card_data(*k, &ctx.services.histories, &ctx.services.info.gpu_drivers, &facts)))
             .collect();
+        let columns = card_columns(ui.available_width());
         let mut clicked = None;
-        for row in data.chunks(3) {
-            // every card of a row is as tall as the tallest one (the GPU card has the driver rows)
-            let row_height =
-                row.iter().map(|(_, d)| card_height(d.secondaries.len(), d.footer.is_some())).fold(0.0, f32::max);
-            ui.columns(3, |cols| {
+        for row in data.chunks(columns) {
+            // every card of a row is as tall as the tallest one (the GPU card has the driver rows); a card on its
+            // own row is only as tall as it needs
+            let row_height = if columns == 1 {
+                0.0
+            } else {
+                row.iter().map(|(_, d)| card_height(d.secondaries.len(), d.footer.is_some())).fold(0.0, f32::max)
+            };
+            ui.columns(columns, |cols| {
                 for (col, (kind, d)) in cols.iter_mut().zip(row) {
                     let (stats, spark, card_gap) = match &d.spark_metric {
                         Some(m) => {
@@ -666,9 +761,15 @@ impl OverviewView {
                 }
             });
             ui.add_space(theme::SPACE * 2.0);
+            // the graph opens under the row of its card, where the click was
+            if let Some(k) = self.expanded.filter(|k| row.iter().any(|(kind, _)| kind == k)) {
+                self.detail(ui, ctx, k);
+            }
         }
         if let Some(k) = clicked {
             self.expanded = if self.expanded == Some(k) { None } else { Some(k) };
+            self.reveal_detail = self.expanded.is_some();
+            ui.ctx().request_repaint();
         }
     }
 
@@ -683,38 +784,41 @@ impl OverviewView {
         let sets = detail_sets(kind, &ctx.services.histories);
         let idx = (*self.set_index.get(&kind).unwrap_or(&0)).min(sets.len().saturating_sub(1));
         let Some(set) = sets.get(idx) else { return };
-        Frame::new()
+        let shown = Frame::new()
             .fill(t.bg_raised)
             .stroke(Stroke::new(1.0, t.line))
             .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
             .inner_margin(Margin::same(theme::CARD_PADDING as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    // a control moves to the next line rather than breaking its words
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     section_heading(ui, &format!("{} detail", kind.title()));
                     ui.add_space(12.0);
                     for (i, s) in sets.iter().enumerate() {
-                        if ui.selectable_label(i == idx, s.label).clicked() {
+                        if crate::widgets::selectable_label(ui, i == idx, s.label).clicked() {
                             self.set_index.insert(kind, i);
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.expanded = None;
-                        }
-                    });
+                    ui.add_space(12.0);
+                    let (label, view) = detail_screen(kind);
+                    unit_link(ui, ctx, label, view);
+                    if ui.button("Close").clicked() {
+                        self.expanded = None;
+                    }
                 });
                 // series toggles
                 let multi = set.series.len() > 1;
                 if multi {
                     ui.horizontal_wrapped(|ui| {
                         if set.series.len() > 4 {
-                            if ui.small_button("All on").clicked() {
+                            if ui.button("All on").clicked() {
                                 for (id, _, _) in &set.series {
                                     self.toggles.insert(id.clone(), true);
                                 }
                             }
-                            if ui.small_button("All off").clicked() {
+                            if ui.button("All off").clicked() {
                                 for (id, _, _) in &set.series {
                                     self.toggles.insert(id.clone(), false);
                                 }
@@ -724,7 +828,7 @@ impl OverviewView {
                             let on = *self.toggles.entry(id.clone()).or_insert(*default_on);
                             let color = variant(th.series_color(kind.series_kind()), i, set.series.len());
                             let text = RichText::new(label).color(if on { color } else { t.text_faint });
-                            let r = ui.selectable_label(on, text);
+                            let r = crate::widgets::selectable_label(ui, on, text);
                             let latest = ctx.services.histories.latest(id);
                             let tip = match &latest {
                                 Reading::Value(_) => format!(
@@ -786,7 +890,7 @@ impl OverviewView {
                         ctx.state.live_brush = Some(hypsicare_core::TimeRange::new(a as i64, b as i64));
                     }
                     if let Some(sel) = ctx.state.live_brush {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             caption(
                                 ui,
                                 format!(
@@ -795,11 +899,11 @@ impl OverviewView {
                                     format_utc_clock(sel.end_ms)
                                 ),
                             );
-                            if ui.small_button("Clear").clicked() {
+                            if ui.button("Clear").clicked() {
                                 ctx.state.live_brush = None;
                             }
                             if let Some(metric) = &evidence_metric
-                                && ui.small_button("Show on timeline").clicked()
+                                && ui.button("Show on timeline").clicked()
                             {
                                 ctx.state.open(EvidenceTarget::Metric { metric: metric.clone(), range: sel });
                             }
@@ -807,6 +911,11 @@ impl OverviewView {
                     }
                 }
             });
+        if std::mem::take(&mut self.reveal_detail) {
+            // a detail taller than the page shows its top, where the heading and Close are
+            let tall = shown.response.rect.height() > ui.clip_rect().height();
+            shown.response.scroll_to_me(tall.then_some(egui::Align::TOP));
+        }
         ui.add_space(2.0 * theme::SPACE);
     }
 
@@ -831,40 +940,74 @@ impl OverviewView {
                         ctx.evidence_link(ui, "All processes", &EvidenceTarget::View(ViewId::Processes));
                     });
                 });
+                // the narrowest page has no room for the owner: it moves into the name's tooltip
+                let with_user = ui.available_width() >= 340.0;
+                // what the name and the owner may take, beside the PID, CPU and memory columns
+                let room = (ui.available_width() - 210.0).max(if with_user { 120.0 } else { 60.0 });
+                let (name_width, user_width) =
+                    if with_user { ((room * 0.65).min(320.0), (room * 0.35).clamp(48.0, 140.0)) } else { (room, 0.0) };
                 match rows {
                     Some(Reading::Value(list)) => {
-                        egui::Grid::new("top-procs").num_columns(5).spacing([12.0, 3.0]).striped(true).show(ui, |ui| {
-                            for h in ["Name", "PID", "User", "CPU", "Memory"] {
-                                ui.label(RichText::new(h).color(t.text_faint).size(theme::SIZE_CAPTION));
-                            }
-                            ui.end_row();
-                            for p in &list {
-                                // Cut with an ellipsis: the card is half the page wide, and a long name or
-                                // owner would push the whole page past the window.
-                                let name = sanitize_inline(&p.name, 40);
-                                ui.scope(|ui| {
-                                    ui.set_max_width(PROC_NAME_WIDTH);
-                                    ui.add(egui::Label::new(&name).truncate()).on_hover_text(&name);
-                                });
-                                ui.label(RichText::new(p.pid.to_string()).monospace());
-                                ui.scope(|ui| {
-                                    ui.set_max_width(PROC_USER_WIDTH);
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                    reading_label(ui, &p.user, &StateHints::thing("process owner"), |u| {
-                                        sanitize_inline(u, 24)
-                                    });
-                                });
-                                reading_value(
-                                    ui,
-                                    &p.cpu_percent,
-                                    Unit::Percent,
-                                    prefs,
-                                    &StateHints::thing("process CPU use"),
-                                );
-                                ui.label(RichText::new(format_bytes(p.rss_bytes as f64)).monospace());
+                        let columns = if with_user { 5 } else { 4 };
+                        let gap = if with_user { 12.0 } else { 8.0 };
+                        egui::Grid::new(("top-procs", columns))
+                            .num_columns(columns)
+                            .spacing([gap, 3.0])
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for h in ["Name", "PID", "User", "CPU", "Memory"]
+                                    .into_iter()
+                                    .filter(|h| with_user || *h != "User")
+                                {
+                                    ui.label(RichText::new(h).color(t.text_faint).size(theme::SIZE_CAPTION));
+                                }
                                 ui.end_row();
-                            }
-                        });
+                                for p in &list {
+                                    // Cut with an ellipsis: a long name or
+                                    // owner would push the whole page past the window.
+                                    let name = sanitize_inline(&p.name, 40);
+                                    ui.scope(|ui| {
+                                        ui.set_min_width(name_width);
+                                        ui.set_max_width(name_width);
+                                        let tip = if with_user {
+                                            name.clone()
+                                        } else {
+                                            let owner = match &p.user {
+                                                Reading::Value(u) => sanitize_inline(u, 24),
+                                                Reading::Unavailable(m) => {
+                                                    describe_missing(m, &StateHints::thing("process owner")).words
+                                                }
+                                            };
+                                            format!("{name}\nUser: {owner}")
+                                        };
+                                        ui.add(egui::Label::new(&name).truncate().show_tooltip_when_elided(false))
+                                            .on_hover_text(tip);
+                                    });
+                                    ui.label(RichText::new(p.pid.to_string()).monospace());
+                                    if with_user {
+                                        ui.scope(|ui| {
+                                            ui.set_min_width(user_width);
+                                            ui.set_max_width(user_width);
+                                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                                            reading_label(ui, &p.user, &StateHints::thing("process owner"), |u| {
+                                                sanitize_inline(u, 24)
+                                            });
+                                        });
+                                    }
+                                    reading_value(
+                                        ui,
+                                        &p.cpu_percent,
+                                        Unit::Percent,
+                                        prefs,
+                                        &StateHints::thing("process CPU use"),
+                                    );
+                                    ui.label(RichText::new(format_bytes(p.rss_bytes as f64)).monospace());
+                                    ui.end_row();
+                                }
+                            });
+                        if !with_user {
+                            caption(ui, "Hidden at this width: User (point at a name to see it)");
+                        }
                         if list.is_empty() {
                             caption(ui, "No processes reported.");
                         }
@@ -914,17 +1057,24 @@ impl OverviewView {
                         }
                     }
                     Some(Reading::Value(list)) => {
+                        // on a narrow card the message has its own line under the time and the links
+                        let narrow = ui.available_width() < 440.0;
                         for e in list.iter().take(5) {
+                            let full = sanitize_inline(&e.message, 200);
                             ui.horizontal(|ui| {
                                 severity_dot(ui, e.severity);
                                 ui.label(RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim));
-                                // The card is half the page wide: the message is cut with an ellipsis (whole in
-                                // the tooltip) so that the two links always fit beside it.
-                                let full = sanitize_inline(&e.message, 200);
-                                ui.scope(|ui| {
-                                    ui.set_max_width((ui.available_width() - EVENT_LINKS_WIDTH).max(60.0));
-                                    ui.add(egui::Label::new(&full).truncate()).on_hover_text(&full);
-                                });
+                                if !narrow {
+                                    // cut with an ellipsis (whole in the tooltip) so that the two links always fit
+                                    ui.scope(|ui| {
+                                        let width = (ui.available_width() - EVENT_LINKS_WIDTH).max(60.0);
+                                        ui.set_max_width(width);
+                                        // every row takes the whole width, so that the links line up
+                                        ui.set_min_width(width);
+                                        ui.add(egui::Label::new(&full).truncate().show_tooltip_when_elided(false))
+                                            .on_hover_text(&full);
+                                    });
+                                }
                                 ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
                                 let window =
                                     hypsicare_core::TimeRange::new(e.ts.wall_ms - 60_000, e.ts.wall_ms + 60_000);
@@ -938,6 +1088,11 @@ impl OverviewView {
                                     },
                                 );
                             });
+                            if narrow {
+                                ui.add(egui::Label::new(&full).truncate().show_tooltip_when_elided(false))
+                                    .on_hover_text(&full);
+                                ui.add_space(theme::SPACE);
+                            }
                         }
                         if let Some(c) = ctx.services.events.origin().caption() {
                             caption(ui, c);
@@ -982,7 +1137,7 @@ impl View for OverviewView {
     }
 
     fn ui(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("overview-page").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(theme::SPACE);
             self.controls(ui, ctx);
             ui.add_space(theme::SPACE);
@@ -1004,13 +1159,15 @@ impl View for OverviewView {
             ctx.services.long.begin_frame();
             long_range_note(ui, ctx);
             self.cards(ui, ctx);
-            if let Some(k) = self.expanded {
-                self.detail(ui, ctx, k);
+            if ui.available_width() >= LISTS_SIDE_BY_SIDE {
+                ui.columns(2, |cols| {
+                    self.top_processes(&mut cols[0], ctx);
+                    self.notable_events(&mut cols[1], ctx);
+                });
+            } else {
+                self.top_processes(ui, ctx);
+                self.notable_events(ui, ctx);
             }
-            ui.columns(2, |cols| {
-                self.top_processes(&mut cols[0], ctx);
-                self.notable_events(&mut cols[1], ctx);
-            });
             ui.add_space(theme::SPACE);
         });
     }

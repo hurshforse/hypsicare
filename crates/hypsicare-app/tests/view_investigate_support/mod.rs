@@ -402,3 +402,38 @@ pub fn unterminated_session(store: &Store, n: u32, start: i64) -> SessionId {
     );
     r.abandon()
 }
+
+/// Nothing that is drawn reaches past the sides of a window `width` points wide.
+pub fn assert_fits<V: 'static>(h: &Harness<'static, Rig<V>>, width: f32) {
+    for n in h.query_all(By::new()) {
+        if let Some(r) = n.accesskit_node().bounding_box()
+            && r.x1 > r.x0
+        {
+            let width = f64::from(width);
+            assert!(r.x0 >= -1.0 && r.x1 <= width + 1.0, "{r:?} is outside {width}: {:?}", n.accesskit_node());
+        }
+    }
+}
+
+/// Seven warnings a minute apart in a ten minute recording of the CPU load.
+pub fn seven_warnings(store: &Store) -> SessionId {
+    let mut r = Rec::start(store, 1, T0, 'a');
+    r.declare(&[("cpu.total.util", Unit::Percent)]);
+    for i in 0..7 {
+        r.event(T0 + i * MIN, Severity::Warning, EventSource::Journal, "warn", &[]);
+    }
+    r.run(T0, T0 + 10 * MIN, 5 * SEC, |_| vec![("cpu.total.util", 10.0)]);
+    r.abandon()
+}
+
+/// Removes every file of the temporary home, so that the next reading of a recording fails (as when the
+/// retention limit removes it).
+pub fn wipe(dir: &std::path::Path) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_dir() {
+            wipe(&e.path());
+        } else {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+}

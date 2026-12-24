@@ -4,10 +4,11 @@
 use super::demo::Clock;
 use super::jobs::{Async, Jobs};
 use hypsicare_core::{
-    DiagnosticTest, Missing, Reading, TestKind, TestMismatch, TestProgress, TestResult, TestRunId, TestSink, TestSpec,
-    Timestamp, Unavailable, Verdict,
+    DiagnosticTest, GPU_LIMIT_NOT_ENFORCED, Missing, Reading, TestKind, TestMismatch, TestProgress, TestResult,
+    TestRunId, TestSink, TestSpec, Timestamp, Unavailable, Verdict,
 };
 use hypsicare_engines::{HostFacts, MetricProbe, RecordSink, RunnerConfig, RunnerEvent, RunnerEvents, TestRunner};
+use hypsicare_gpu::bench::TempWatch;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -312,6 +313,63 @@ struct GpuRun {
     announced: bool,
     /// Set by the thermal guard with the reason when it stopped the run.
     thermal_stop: Arc<Mutex<Option<String>>>,
+    /// Whether the temperature limit held over the run, when it has one.
+    limit: Option<Arc<Mutex<LimitRecord>>>,
+}
+
+/// Where the temperature limit of one GPU run could not be checked, for the note on its result.
+struct LimitRecord {
+    limit_c: f64,
+    start: std::time::Instant,
+    /// Why no guard runs at all.
+    no_guard: Option<&'static str>,
+    answered: bool,
+    failed: bool,
+    /// How long the test ran before the first reading, when that took longer than a cached reading may be old.
+    late_first: Option<std::time::Duration>,
+    watch: TempWatch,
+}
+
+impl LimitRecord {
+    fn new(limit_c: f64) -> Self {
+        Self {
+            limit_c,
+            start: std::time::Instant::now(),
+            no_guard: None,
+            answered: false,
+            failed: false,
+            late_first: None,
+            watch: TempWatch::default(),
+        }
+    }
+
+    fn observe(&mut self, has_temp: bool) {
+        let waited = self.start.elapsed();
+        if has_temp && !self.answered && waited >= std::time::Duration::from_secs(3) {
+            self.late_first = Some(waited);
+        }
+        self.answered |= has_temp;
+        self.failed |= !has_temp;
+        self.watch.observe(std::time::Instant::now(), has_temp);
+    }
+
+    /// The notes for the finished result, if the run was not guarded throughout.
+    fn notes(&self) -> Vec<String> {
+        let limit = self.limit_c;
+        let lead = format!("The {limit:.0} \u{b0}C {GPU_LIMIT_NOT_ENFORCED}");
+        if let Some(why) = self.no_guard {
+            return vec![format!("{lead}: {why}.")];
+        }
+        if !self.answered {
+            // A test over before the sensor had answered either way had nothing to guard.
+            let never = format!("{lead}: no GPU temperature sensor was readable during this run.");
+            return self.failed.then_some(never).into_iter().collect();
+        }
+        let late = self.late_first.map(|t| {
+            format!("{lead} for the first {:.0} s: no GPU temperature reading was available yet.", t.as_secs_f64())
+        });
+        late.into_iter().chain(self.watch.note(limit, self.start)).collect()
+    }
 }
 
 /// Watches the GPU temperature for one run and cancels the job above `limit_c`. It reads `probe` about every
@@ -321,10 +379,12 @@ fn spawn_gpu_thermal_guard(
     job: JobSlot,
     sink: Arc<GpuSink>,
     stop: Arc<Mutex<Option<String>>>,
+    record: Arc<Mutex<LimitRecord>>,
     probe: MetricProbe,
     limit_c: f64,
     interval: std::time::Duration,
 ) {
+    let failed_record = Arc::clone(&record);
     let note_sink = Arc::clone(&sink);
     let spawned = std::thread::Builder::new().name("hyp-gpu-thermal".into()).spawn(move || {
         let mut warned = false;
@@ -333,7 +393,9 @@ fn spawn_gpu_thermal_guard(
                 Some(j) if !j.is_finished() => {}
                 _ => return,
             }
-            match probe() {
+            let reading = probe();
+            record.lock().observe(matches!(reading, Reading::Value(t) if t.is_finite()));
+            match reading {
                 Reading::Value(t) if t.is_finite() => {
                     if t > limit_c {
                         *stop.lock() =
@@ -357,6 +419,7 @@ fn spawn_gpu_thermal_guard(
         }
     });
     if spawned.is_err() {
+        failed_record.lock().no_guard = Some("the temperature monitor could not start");
         note_sink.note(
             "the GPU temperature monitor could not start: the temperature limit is NOT being enforced".to_owned(),
         );
@@ -424,6 +487,7 @@ impl TestControl for EngineTests {
             if let Some(sink) = &self.sink {
                 sink(hypsicare_core::Record::TestStarted { run: id.clone(), spec: spec.clone(), ts: Timestamp::now() });
             }
+            let spec_limit = spec.stop.max_temp_c.filter(|t| t.is_finite());
             let run = GpuRun {
                 id: id.clone(),
                 spec,
@@ -431,21 +495,28 @@ impl TestControl for EngineTests {
                 sink: Arc::clone(&sink),
                 announced: false,
                 thermal_stop: Arc::new(Mutex::new(None)),
+                limit: spec_limit.map(|l| Arc::new(Mutex::new(LimitRecord::new(l)))),
             };
-            if let Some(limit) = run.spec.stop.max_temp_c.filter(|t| t.is_finite()) {
+            if let Some(limit) = spec_limit
+                && let Some(record) = &run.limit
+            {
                 match &self.gpu_temperature {
                     Some(probe) => spawn_gpu_thermal_guard(
                         Arc::clone(&run.job),
                         sink,
                         Arc::clone(&run.thermal_stop),
+                        Arc::clone(record),
                         Arc::clone(probe),
                         limit,
                         self.gpu_guard_interval,
                     ),
-                    None => sink.note(
-                        "this build has no GPU temperature probe: the temperature limit is NOT being enforced for this GPU test"
-                            .to_owned(),
-                    ),
+                    None => {
+                        record.lock().no_guard = Some("this build has no GPU temperature probe");
+                        sink.note(
+                            "this build has no GPU temperature probe: the temperature limit is NOT being enforced for this GPU test"
+                                .to_owned(),
+                        );
+                    }
                 }
             }
             self.gpu_runs.lock().push(run);
@@ -488,6 +559,9 @@ impl TestControl for EngineTests {
             if let Some(job) = taken {
                 let mut res = job.join();
                 res.run = r.id.clone();
+                if let Some(limit) = &r.limit {
+                    res.notes.extend(limit.lock().notes());
+                }
                 if let (Some(why), Verdict::Interrupted { reason }) = (r.thermal_stop.lock().clone(), &mut res.verdict)
                 {
                     *reason = why;
@@ -1386,6 +1460,78 @@ mod tests {
         });
         assert!(notes[0].contains("NOT being enforced"), "{notes:?}");
         assert!(!gpu3.cancelled.load(std::sync::atomic::Ordering::SeqCst), "no reading is no reason to stop");
+    }
+
+    /// A fake GPU run of `kind` under `probe`, let go for `run_for`: the notes of the finished event and of the
+    /// recorded result, which must be the same.
+    fn limit_notes(kind: TestKind, probe: Option<MetricProbe>, run_for: std::time::Duration) -> Vec<String> {
+        let gpu = fake_gpu(false);
+        let got: Arc<Mutex<Vec<hypsicare_core::Record>>> = Arc::default();
+        let g2 = Arc::clone(&got);
+        let sink: RecordSink = Arc::new(move |r| g2.lock().push(r));
+        let host = HostFacts { logical_cpus: 2, mem_total: Some(8 << 30), mem_available: Some(4 << 30) };
+        let mut ctrl =
+            EngineTests::with_parts_and_sink(host, None, Arc::clone(&gpu) as Arc<dyn GpuLauncher>, Some(sink));
+        if let Some(probe) = probe {
+            ctrl = ctrl.with_gpu_temperature(probe, std::time::Duration::from_millis(5));
+        }
+        let mut spec = TestSpec::new(kind, "gpu");
+        spec.stop.max_temp_c = Some(90.0);
+        ctrl.start(spec).expect("starts");
+        std::thread::sleep(run_for);
+        gpu.finish.store(true, std::sync::atomic::Ordering::SeqCst);
+        let res = ctrl
+            .drain()
+            .into_iter()
+            .find_map(|e| match e {
+                RunnerEvent::Finished(r) => Some(r),
+                _ => None,
+            })
+            .expect("finished");
+        let recorded = got.lock().iter().find_map(|r| match r {
+            hypsicare_core::Record::TestFinished(r) => Some(r.notes.clone()),
+            _ => None,
+        });
+        assert_eq!(recorded.as_ref(), Some(&res.notes), "the saved result carries it too");
+        res.notes
+    }
+
+    #[test]
+    fn the_result_of_a_gpu_test_says_when_the_temperature_limit_was_not_enforced() {
+        let short = std::time::Duration::from_millis(100);
+        let unreadable = || Reading::missing_with(Unavailable::NotPresent, "no GPU temperature sensor");
+        for kind in [TestKind::GpuCompute, TestKind::Vram, TestKind::GpuStress] {
+            let notes = limit_notes(kind, Some(Arc::new(unreadable)), short);
+            assert!(notes.len() == 1 && notes[0].contains(GPU_LIMIT_NOT_ENFORCED), "{kind:?} {notes:?}");
+            assert!(notes[0].contains("no GPU temperature sensor was readable"), "{notes:?}");
+        }
+        let notes = limit_notes(TestKind::Vram, None, short);
+        assert!(notes.len() == 1 && notes[0].contains("no GPU temperature probe"), "{notes:?}");
+        let cool: MetricProbe = Arc::new(|| Reading::new(60.0));
+        assert!(limit_notes(TestKind::GpuCompute, Some(cool), short).is_empty());
+        // Readings at first, then none for longer than a cached reading may be trusted.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let dies: MetricProbe = Arc::new(move || {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3 {
+                Reading::new(60.0)
+            } else {
+                Reading::missing_with(Unavailable::Error, "gone")
+            }
+        });
+        let notes = limit_notes(TestKind::GpuCompute, Some(dies), std::time::Duration::from_millis(3600));
+        assert!(notes.len() == 1 && notes[0].contains("stopped answering"), "{notes:?}");
+        assert!(!notes[0].contains("readable during this run"), "it was read at first: {notes:?}");
+        // Nothing to read for the first seconds: that stretch was not guarded, and no sensor had "stopped".
+        let began = std::time::Instant::now();
+        let late: MetricProbe = Arc::new(move || {
+            if began.elapsed() < std::time::Duration::from_millis(3200) {
+                Reading::missing_with(Unavailable::Error, "not yet")
+            } else {
+                Reading::new(60.0)
+            }
+        });
+        let notes = limit_notes(TestKind::Vram, Some(late), std::time::Duration::from_millis(3600));
+        assert!(notes.len() == 1 && notes[0].contains("for the first 3 s"), "{notes:?}");
     }
 
     #[test]

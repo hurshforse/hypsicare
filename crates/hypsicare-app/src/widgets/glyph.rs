@@ -43,6 +43,22 @@ pub enum Glyph {
     Warning,
     /// `◆` the logo fallback.
     Diamond,
+    /// A sun: the light theme.
+    Sun,
+    /// A filled crescent: the dark theme.
+    MoonFilled,
+    /// A disc with one half filled: follow the desktop.
+    HalfDisc,
+    /// Three bars: the navigation menu.
+    MenuBars,
+    /// `‹` back.
+    ChevronLeft,
+    /// `›` forward, details.
+    ChevronRight,
+    /// `+` larger.
+    Plus,
+    /// `−` smaller.
+    Minus,
 }
 
 fn arc(center: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -145,6 +161,58 @@ pub fn paint_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Color32) 
             painter.line_segment([pos2(c.x, c.y - r * 0.3), pos2(c.x, c.y + r * 0.25)], stroke);
             painter.circle_filled(pos2(c.x, c.y + r * 0.55), w * 0.7, color);
         }
+        Glyph::Sun => {
+            painter.circle_filled(c, r * 0.45, color);
+            for i in 0..8 {
+                let a = TAU * i as f32 / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                painter.line_segment([c + d * (r * 0.72), c + d * (r * 1.1)], stroke);
+            }
+        }
+        Glyph::MoonFilled => {
+            // the crescent as strips: each row runs from the disc's left edge to the edge of the bite
+            let n = 24;
+            let bite = c + vec2(r * 0.55, -r * 0.35);
+            let br = r * 0.85;
+            for i in 0..n {
+                let y = c.y - r + 2.0 * r * (i as f32 + 0.5) / n as f32;
+                let half = (r * r - (y - c.y).powi(2)).max(0.0).sqrt();
+                let (x0, mut x1) = (c.x - half, c.x + half);
+                let inside = br * br - (y - bite.y).powi(2);
+                if inside > 0.0 {
+                    x1 = x1.min(bite.x - inside.sqrt());
+                }
+                if x1 > x0 {
+                    painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.0 * r / n as f32 + 0.3, color));
+                }
+            }
+        }
+        Glyph::HalfDisc => {
+            painter.circle_stroke(c, r, stroke);
+            painter.add(PathShape::convex_polygon(arc(c, r, -FRAC_PI_2, FRAC_PI_2, 16), color, Stroke::NONE));
+        }
+        Glyph::MenuBars => {
+            for dy in [-r * 0.65, 0.0, r * 0.65] {
+                painter.line_segment([pos2(c.x - r, c.y + dy), pos2(c.x + r, c.y + dy)], Stroke::new(w * 1.2, color));
+            }
+        }
+        Glyph::ChevronLeft | Glyph::ChevronRight => {
+            let d = if glyph == Glyph::ChevronLeft { -1.0 } else { 1.0 };
+            painter.add(Shape::line(
+                vec![
+                    pos2(c.x - d * r * 0.35, c.y - r * 0.75),
+                    pos2(c.x + d * r * 0.4, c.y),
+                    pos2(c.x - d * r * 0.35, c.y + r * 0.75),
+                ],
+                Stroke::new(w * 1.2, color),
+            ));
+        }
+        Glyph::Plus | Glyph::Minus => {
+            painter.line_segment([pos2(c.x - r * 0.8, c.y), pos2(c.x + r * 0.8, c.y)], Stroke::new(w * 1.2, color));
+            if glyph == Glyph::Plus {
+                painter.line_segment([pos2(c.x, c.y - r * 0.8), pos2(c.x, c.y + r * 0.8)], Stroke::new(w * 1.2, color));
+            }
+        }
         Glyph::Diamond => {
             painter.add(PathShape::convex_polygon(
                 vec![pos2(c.x, c.y - r), pos2(c.x + r, c.y), pos2(c.x, c.y + r), pos2(c.x - r, c.y)],
@@ -153,6 +221,27 @@ pub fn paint_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Color32) 
             ));
         }
     }
+}
+
+/// A square button (`size` points) with a painted glyph and the accessible name `name`, which is also its
+/// tooltip. `selected` draws it as the chosen one of a group (a filled, outlined square, so the choice is
+/// visible without colour) and reports it to assistive technology.
+pub fn icon_button(ui: &mut Ui, g: Glyph, name: &str, selected: bool, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
+    if ui.is_rect_visible(rect) {
+        let t = crate::theme::current(ui.ctx()).tokens;
+        let visuals = ui.style().interact(&resp);
+        if selected {
+            ui.painter().rect(rect, 4.0, t.bg_hover, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+        } else if resp.hovered() || resp.has_focus() {
+            ui.painter().rect(rect, 4.0, t.bg_hover, visuals.bg_stroke, egui::StrokeKind::Inside);
+        }
+        let color = if selected { t.accent } else { t.text_dim };
+        paint_glyph(ui.painter(), rect.shrink(size * 0.2), g, color);
+    }
+    resp.on_hover_text(name)
 }
 
 /// Allocates a square of `size` points and paints `glyph` in it.
@@ -188,6 +277,14 @@ mod tests {
             Glyph::Search,
             Glyph::Warning,
             Glyph::Diamond,
+            Glyph::Sun,
+            Glyph::MoonFilled,
+            Glyph::HalfDisc,
+            Glyph::MenuBars,
+            Glyph::ChevronLeft,
+            Glyph::ChevronRight,
+            Glyph::Plus,
+            Glyph::Minus,
         ];
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 80.0)).build_ui(|ui| {
             ui.horizontal(|ui| {

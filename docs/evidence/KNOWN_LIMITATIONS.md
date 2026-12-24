@@ -7,9 +7,10 @@ commit; the others are quoted from the newest report that mentions them. "Effect
 
 ## Verification gaps (not limitations of the code, but of what was tested)
 
-1. **No windowed GUI launch was ever tested.** Only the offscreen renderer (egui_kittest, software Vulkan) and
-   screenshots ran; the dlopen'd X11 and Wayland libraries, window decorations, clipboard and drag handling are
-   untested. Effect: a problem that appears only in a real window (a compositor quirk) would not have been seen.
+1. **Windows were tested in one setup.** The GUI ran in windows on private KWin (Wayland) virtual desktops on
+   one machine with one NVIDIA card. Other compositors, X11, a real monitor, the clipboard and other graphics
+   cards are untested. Most other GUI testing was offscreen with a software renderer. Effect: a problem that
+   appears only elsewhere (a compositor quirk) would not have been seen.
 2. **The polkit prompt was never exercised.** Hardware Unlock needs the packaged helper and `pkexec`; no container
    or CI run shows a real authentication dialog. The helper's refusal paths are unit-tested.
 3. **No live Claude or ChatGPT client was connected to the MCP server.** Tests drive the server through its stdio
@@ -18,9 +19,10 @@ commit; the others are quoted from the newest report that mentions them. "Effect
 4. **Full-power stress tests were not run on hardware.** The CPU, RAM, storage, GPU and network engines were run
    bounded (seconds, small budgets) and at full size only in tests with fakes or the software adapter. Effect:
    thermal behaviour, throttling and failure detection under sustained maximum load are unproven on real parts.
-5. **Moose Bench: only the Calf preset was rendered on the real GPU, and only for 300 frames** (a shortened,
-   non-comparable run). The Yearling, Bull and Monarch presets and the Extreme density were never rendered on
-   hardware (software Vulkan only). The Stress mode's thermal stop was exercised with a fake sensor.
+5. **Hypsi Bench.** The feathered scene was run on a software Vulkan adapter and on one RTX 3080 Ti (frame
+   timings of all four presets; full-length runs of 1080p, 1440p and 4K). The previous moose scene used different
+   geometry and shaders. Its scores and hardware results do not transfer. A full-length 720p run and the Extreme
+   density were not run on hardware. The Stress mode's thermal stop was exercised with a fake sensor.
 6. **Reproducibility was checked on one machine only** (two builds from one `git archive` in two directories). A
    different toolchain, glibc or path could produce different bytes.
 7. i915, xe and amdgpu collectors are verified against fixtures only; live evidence is this NVIDIA machine. EDAC rank
@@ -174,14 +176,14 @@ commit; the others are quoted from the newest report that mentions them. "Effect
 60. Overview ranges beyond about 50 min show 1-minute averages from memory (at most 24 h), not recordings. There is
     no live timeline without a recording.
 61. Devices "Apply" is disabled on a real machine (no helper verb); only the demo simulates it.
-62. Moose Bench shows a labelled still in headless and screenshot runs; CI has no live GPU render check.
+62. Hypsi Bench shows a labelled still in headless and screenshot runs; CI has no live GPU render check.
 63. The global top-bar search works in Processes, Events, Services, Devices and Results; other views have their own filters and the box is disabled there. Export has no native folder dialog, only the in-app chooser.
 64. Rail badges for Devices and OS stability refresh at most every 5 minutes, Services every minute, and only when
     the view is not open; nothing runs while the app is closed. The note dialog posts to the recorder only.
 65. Staleness uses one rule for every metric (`max(3 x interval, 3 s)`); a slower collector shows "waiting".
 66. The rail scrolls at 720 px height. Glyphs no bundled font has (CJK) render as a boxed placeholder. Dense layouts
-    at the minimum window size (Devices table, Moose Bench) truncate text; no automated layout check beyond unit
-    tests and screenshots.
+    at the minimum window size (Devices table, Hypsi Bench) truncate text; the automated layout check
+    (`layout_sizes.rs`) looks for controls cut off sideways or covering each other, not for shortened text.
 67. Stop all and the stability confirm dialog were verified by unit tests and code reading, not in a window.
 
 ## Helper and privilege boundary
@@ -203,7 +205,7 @@ commit; the others are quoted from the newest report that mentions them. "Effect
 ## Test suite
 
 72. The 3-minute and 10-minute soaks (`soak.rs`, `e2e_05`), the hardware-gated engine tests, the screenshot writers
-    two child-process entry points and one doc example are `#[ignore]`d (15 in all; the list with reasons is in `SUMMARY.md`). Many test
+    two child-process entry points and one doc example are `#[ignore]`d (18 at the last full run; `SUMMARY.md` lists, with reasons, the 15 there were at the release). Many test
     binaries are large (about 700 MB each with debug info); use `CARGO_PROFILE_DEV_DEBUG=0` for routine runs on small
     volumes.
 

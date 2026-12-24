@@ -17,11 +17,12 @@ use super::backend::{AdapterFacts, MooseBackend, PreparedRun, RunRequest};
 use super::model::Mode;
 use super::tap::{RunTap, TappedTest};
 use hypsicare_core::{
-    CancelToken, DiagnosticTest, Missing, Reading, Score, TestKind, TestProgress, TestResult, TestRunId, TestSink,
-    TestSpec, Timestamp, Verdict,
+    CancelToken, DiagnosticTest, Missing, Reading, SCENE_REVISION_NOTE, Score, TestKind, TestProgress, TestResult,
+    TestRunId, TestSink, TestSpec, Timestamp, Verdict,
 };
 use hypsicare_gpu::bench::{FrameStats, IntegrityReport};
 use hypsicare_gpu::moose::coat::DensityPreset;
+use hypsicare_gpu::moose::scene::SCENE_REVISION;
 use hypsicare_gpu::moose::settings::BenchPreset;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -169,6 +170,7 @@ impl DemoBench {
     fn result(&self, run: &TestRunId, started: Timestamp, verdict: Verdict) -> TestResult {
         let mut r = TestResult::with_verdict(run.clone(), self.spec.clone(), started, Timestamp::now(), verdict);
         r.notes.push(format!("Adapter: {DEMO_ADAPTER} - synthetic run, the numbers are not measurements."));
+        r.notes.push(format!("{SCENE_REVISION_NOTE}{SCENE_REVISION}"));
         r
     }
 
@@ -345,6 +347,7 @@ pub fn example_result(now_ms: i64) -> TestResult {
     r.scores = scores_from(&times);
     r.scores.push(score("Integrity pass mismatching pixels", 0.0, "pixels", false));
     r.notes.push(format!("Adapter: {DEMO_ADAPTER} - synthetic result for the demo, not a measurement."));
+    r.notes.push(format!("{SCENE_REVISION_NOTE}{SCENE_REVISION}"));
     r
 }
 

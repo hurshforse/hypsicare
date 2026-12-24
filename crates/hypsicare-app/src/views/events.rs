@@ -9,15 +9,16 @@
 pub(in crate::views) mod demo;
 pub(crate) mod provider;
 
-use super::services::ui::{card, count_word, kv, kv_text, notice, severity_color, split_right, tag, toggle_chip};
+use super::services::ui::{card, count_word, kv, kv_text, notice, severity_color, tag, toggle_chip};
 use super::{View, ViewCtx};
 use crate::nav::{EvidenceTarget, ViewId};
 use crate::services::jobs::Async;
 use crate::state::ExportEntry;
 use crate::theme::{self, Tokens};
-use crate::units::{format_seconds, format_utc_datetime};
+use crate::units::{format_seconds, format_utc_clock, format_utc_datetime};
 use crate::widgets::{
-    StateHints, caption, describe_missing, page_title, sanitize_inline, section_heading, severity_dot, state_label,
+    MasterDetail, Pane, StateHints, WidthClass, caption, describe_missing, master_detail, open_details, page_header,
+    page_scroll, sanitize_inline, section_heading, severity_dot, state_label,
 };
 use egui::{Align, RichText, Sense, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
@@ -33,8 +34,14 @@ const PAGE_SIZE: usize = 500;
 const LOAD_AHEAD: usize = 60;
 /// Row height of the table.
 const ROW_H: f32 = 20.0;
+/// From this table width every column is shown.
+const ALL_COLUMNS_FROM: f32 = 830.0;
 /// Height of the density strip.
 const STRIP_H: f32 = 46.0;
+/// Under this width the filters take rows of their own and the search field comes first.
+const FILTERS_STACK_BELOW: f32 = 900.0;
+/// From this width the search field stands beside the boot and the range.
+const FILTERS_TWO_ROWS_FROM: f32 = 700.0;
 
 const SOURCES: [(EventSource, &str); 8] = [
     (EventSource::Kernel, "Kernel"),
@@ -176,6 +183,14 @@ pub struct EventsView {
     scroll_to: Option<usize>,
     focus: Focus,
     focus_note: Option<String>,
+    /// Whether the rarely used filters are shown; `None` until the user chooses (shown when there is room).
+    more_filters: Option<bool>,
+    /// An evidence link asked for an event: show its details once it is selected.
+    want_details: bool,
+    /// Whether the rarely used filters were drawn last frame.
+    filters_open: bool,
+    /// Whether the narrow layout showed an event's details last frame.
+    showing_details: bool,
 }
 
 impl std::fmt::Debug for EventsView {
@@ -252,6 +267,8 @@ impl EventsView {
         let p = self.provider(ctx);
         self.more.clear();
         self.more_error = None;
+        // counts of what was shown before must not stand under the name of what is being read now
+        self.density.clear();
         self.first.start(&ctx.services.jobs, "events-page", move |c| p.page(&req, c));
     }
 
@@ -277,6 +294,10 @@ impl EventsView {
         {
             self.focus_note = None;
             self.focus = Focus::Searching(o);
+            self.want_details = true;
+            // the details wait for the linked event, not for whatever was selected before
+            self.selected = None;
+            self.selected_origin = None;
             if self.started && self.choice().is_some() {
                 self.range = RangeChoice::All;
                 self.reload(ctx);
@@ -326,6 +347,7 @@ impl EventsView {
                         self.select_origin(&o);
                     }
                     self.after_first_page(ctx);
+                    self.density.clear();
                     if let Some(req) = self.request(ctx, None) {
                         let prov = self.provider(ctx);
                         self.density.start(&ctx.services.jobs, "events-density", move |c| prov.density(&req, c));
@@ -450,30 +472,238 @@ impl EventsView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, "Events");
-            ui.add_space(8.0);
-            let loaded = self.rows.len();
-            if loaded > 0 || self.total.is_some() {
-                let of = match self.total {
-                    Some(n) if self.total_lower_bound => format!(" of at least {}", group(n)),
-                    Some(n) => format!(" of {}", group(n)),
-                    None => String::new(),
-                };
-                ui.label(
-                    RichText::new(format!("{} loaded{of}", group(loaded as u64)))
-                        .color(t.text_faint)
-                        .size(theme::SIZE_CAPTION),
-                );
+        let loaded = self.rows.len();
+        let count = (loaded > 0 || self.total.is_some()).then(|| {
+            let of = match self.total {
+                Some(n) if self.total_lower_bound => format!(" of at least {}", group(n)),
+                Some(n) => format!(" of {}", group(n)),
+                None => String::new(),
+            };
+            format!("{} loaded{of}", group(loaded as u64))
+        });
+        let subtitle = "Kernel, system log, service and recorder messages in one list.";
+        page_header(ui, &t, "Events", subtitle, |ui| {
+            if let Some(c) = count {
+                ui.label(RichText::new(c).color(t.text_faint).size(theme::SIZE_CAPTION));
             }
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Refresh").on_hover_text("Reads the events again").clicked() {
-                    self.reload(ctx);
+            if self.first.is_loading() || self.more.is_loading() || self.choices.is_loading() {
+                ui.spinner();
+            }
+            if ui.button("Refresh").on_hover_text("Reads the events again").clicked() {
+                self.reload(ctx);
+            }
+        });
+    }
+
+    /// The plain answer at the top: how many errors and warnings the current selection holds.
+    fn answer(&self, ui: &mut Ui) {
+        if self.error.is_some() || (self.loaded_once && self.rows.is_empty() && !self.first.is_loading()) {
+            return;
+        }
+        let ready = !self.first.is_loading() && !self.density.is_loading();
+        let failed = ready && self.density.error().is_some();
+        let text = match (self.density.value(), self.choice()) {
+            (_, Some(c)) if failed => format!(
+                "{}: errors and warnings could not be counted. Press Refresh to try again.",
+                sanitize_inline(&c.label, 60)
+            ),
+            (Some(d), Some(c)) if ready => {
+                let mut scope = sanitize_inline(&c.label, 60);
+                if self.range != RangeChoice::All {
+                    scope = format!("{scope}, {}", self.range.label());
                 }
-                if self.first.is_loading() || self.more.is_loading() || self.choices.is_loading() {
-                    ui.spinner();
+                if !self.applied.is_empty() {
+                    scope.push_str(", with these filters");
+                }
+                let incomplete = !self.choice_notes.is_empty() || !self.notes.is_empty();
+                answer_text(d, self.applied.min_severity, &scope, incomplete)
+            }
+            _ => "Counting errors and warnings\u{2026}".to_string(),
+        };
+        crate::widgets::summary_line(ui, text);
+    }
+
+    /// How many of the filters behind the "Filters" button are set.
+    fn hidden_filter_count(&self) -> usize {
+        let f = &self.draft;
+        f.sources.len()
+            + f.tags.len()
+            + [&f.component, &f.process, &f.unit].iter().filter(|v| non_empty(v).is_some()).count()
+    }
+
+    /// The search field. Returns whether it was committed.
+    fn search_field(&mut self, ui: &mut Ui, width: f32, focus: bool) -> bool {
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut self.draft.text).hint_text("Search the message").desired_width(width));
+        if focus {
+            r.request_focus();
+        }
+        r.on_hover_text("Press Enter to apply").lost_focus()
+    }
+
+    fn boot_filter(&mut self, ui: &mut Ui, t: &Tokens, width: f32, reload: &mut bool) {
+        let labels: Vec<String> =
+            self.choices.value().map(|(v, _)| v.iter().map(|c| c.label.clone()).collect()).unwrap_or_default();
+        let current = labels.get(self.choice_idx).cloned().unwrap_or_else(|| "Loading sources".into());
+        let cap = ui.label(RichText::new("Boot").color(t.text_faint).size(theme::SIZE_CAPTION));
+        let boot = egui::ComboBox::from_id_salt("events-boot")
+            .selected_text(sanitize_inline(&current, 40))
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (i, l) in labels.iter().enumerate() {
+                    if crate::widgets::selectable_label(ui, i == self.choice_idx, l).clicked() && i != self.choice_idx {
+                        self.choice_idx = i;
+                        self.selected = None;
+                        self.selected_origin = None;
+                        *reload = true;
+                    }
                 }
             });
+        boot.response.labelled_by(cap.id).on_hover_text(format!("Which start of the computer: {current}"));
+    }
+
+    fn range_filter(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>, width: f32, reload: &mut bool) {
+        let t = ctx.tokens();
+        let timeline = ctx.state.time_selection.is_some();
+        let cap = ui.label(RichText::new("Range").color(t.text_faint).size(theme::SIZE_CAPTION));
+        let range = egui::ComboBox::from_id_salt("events-range")
+            .selected_text(self.range.label())
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                let mut options = vec![
+                    RangeChoice::All,
+                    RangeChoice::Last(15),
+                    RangeChoice::Last(60),
+                    RangeChoice::Last(360),
+                    RangeChoice::Last(1440),
+                ];
+                if timeline {
+                    options.push(RangeChoice::Timeline);
+                }
+                for o in options {
+                    if crate::widgets::selectable_label(ui, self.range == o, o.label()).clicked() && self.range != o {
+                        self.range = o;
+                        *reload = true;
+                    }
+                }
+                if !timeline {
+                    ui.add_enabled(false, egui::Button::selectable(false, "Timeline selection (none brushed)"));
+                }
+                if let RangeChoice::Window(..) = self.range {
+                    let _ = crate::widgets::selectable_label(ui, true, self.range.label());
+                }
+            });
+        range.response.labelled_by(cap.id);
+    }
+
+    fn severity_filter(&mut self, ui: &mut Ui, t: &Tokens, width: f32, changed: &mut bool) {
+        let sev_text =
+            SEVERITIES.iter().find(|(s, _)| *s == self.draft.min_severity).map_or("Any severity", |(_, l)| l);
+        let cap = ui.label(RichText::new("Severity").color(t.text_faint).size(theme::SIZE_CAPTION));
+        let sev = egui::ComboBox::from_id_salt("events-severity")
+            .selected_text(sev_text)
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (s, l) in SEVERITIES {
+                    if crate::widgets::selectable_label(ui, self.draft.min_severity == s, l).clicked() {
+                        self.draft.min_severity = s;
+                        *changed = true;
+                    }
+                }
+            });
+        sev.response.labelled_by(cap.id);
+    }
+
+    /// The "Filters" button (with the number of hidden filters that are set) and "Clear filters".
+    fn filter_buttons(&mut self, ui: &mut Ui, open: bool, all_hidden: bool, changed: &mut bool, reload: &mut bool) {
+        let mut n = self.hidden_filter_count();
+        if all_hidden {
+            n += usize::from(self.draft.min_severity.is_some())
+                + usize::from(self.range != RangeChoice::All)
+                + usize::from(self.choice_idx != 0);
+        }
+        let text = if n == 0 { "Filters".to_string() } else { format!("Filters ({n})") };
+        let r = ui.add(egui::Button::new(text).selected(open));
+        if open {
+            crate::widgets::mark_selected(ui, &r);
+        }
+        let tip = if all_hidden {
+            "Boot, range, severity, source, tags, component, process and unit"
+        } else {
+            "Source, tags, component, process and unit"
+        };
+        if r.on_hover_text(tip).clicked() {
+            self.more_filters = Some(!open);
+        }
+        // a boot chosen behind the button counts as a filter there, so clearing puts it back as well
+        let boot_hidden = all_hidden && self.choice_idx != 0;
+        let clear_enabled = !self.draft.is_empty() || self.range != RangeChoice::All || boot_hidden;
+        if ui.add_enabled(clear_enabled, egui::Button::new("Clear filters")).clicked() {
+            self.draft = Filters::default();
+            self.range = RangeChoice::All;
+            if boot_hidden {
+                self.choice_idx = 0;
+                self.selected = None;
+                self.selected_origin = None;
+            }
+            *changed = true;
+            *reload = true;
+        }
+    }
+
+    /// Source, tags and the three text filters.
+    fn hidden_filters(&mut self, ui: &mut Ui, t: &Tokens, changed: &mut bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(RichText::new("Source").color(t.text_faint).size(theme::SIZE_CAPTION));
+            for (s, l) in SOURCES {
+                let on = self.draft.sources.contains(&s);
+                if toggle_chip(ui, t, l, on, None).clicked() {
+                    if on {
+                        self.draft.sources.retain(|x| *x != s);
+                    } else {
+                        self.draft.sources.push(s);
+                    }
+                    *changed = true;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            let n = self.draft.tags.len();
+            let tags_text = if n == 0 { "Tags".to_string() } else { format!("Tags ({n})") };
+            ui.menu_button(tags_text, |ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (tg, l) in TAGS {
+                        let mut on = self.draft.tags.contains(&tg);
+                        if ui.checkbox(&mut on, l).changed() {
+                            if on {
+                                self.draft.tags.push(tg);
+                            } else {
+                                self.draft.tags.retain(|x| *x != tg);
+                            }
+                            *changed = true;
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Kinds of problem recognised in the message");
+            let room = ui.max_rect().width();
+            let field = |ui: &mut Ui, value: &mut String, hint: &str, w: f32, tip: &str| {
+                let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(w.min(room - 12.0)));
+                r.on_hover_text(format!("{tip}. Press Enter to apply")).lost_focus()
+            };
+            let mut commit = false;
+            commit |= field(ui, &mut self.draft.component, "Component", 110.0, "The subsystem or driver");
+            commit |= field(ui, &mut self.draft.process, "Process", 110.0, "The program that wrote the message");
+            commit |= field(ui, &mut self.draft.unit, "Unit", 150.0, "The systemd unit (service)");
+            if commit {
+                *changed = true;
+            }
         });
     }
 
@@ -482,131 +712,65 @@ impl EventsView {
         let focus_search = ctx.state.focus_search;
         let mut changed = false;
         let mut reload = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            // boot / session
-            let labels: Vec<String> =
-                self.choices.value().map(|(v, _)| v.iter().map(|c| c.label.clone()).collect()).unwrap_or_default();
-            let current = labels.get(self.choice_idx).cloned().unwrap_or_else(|| "Loading sources".into());
-            let cap = ui.label(RichText::new("Boot").color(t.text_faint).size(theme::SIZE_CAPTION));
-            let boot = egui::ComboBox::from_id_salt("events-boot")
-                .selected_text(sanitize_inline(&current, 40))
-                .width(190.0)
-                .show_ui(ui, |ui| {
-                    for (i, l) in labels.iter().enumerate() {
-                        if ui.selectable_label(i == self.choice_idx, l).clicked() && i != self.choice_idx {
-                            self.choice_idx = i;
-                            self.selected = None;
-                            self.selected_origin = None;
-                            reload = true;
-                        }
-                    }
-                });
-            boot.response.labelled_by(cap.id);
-            // time range
-            let timeline = ctx.state.time_selection.is_some();
-            let cap = ui.label(RichText::new("Range").color(t.text_faint).size(theme::SIZE_CAPTION));
-            let range = egui::ComboBox::from_id_salt("events-range")
-                .selected_text(self.range.label())
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    let mut options = vec![
-                        RangeChoice::All,
-                        RangeChoice::Last(15),
-                        RangeChoice::Last(60),
-                        RangeChoice::Last(360),
-                        RangeChoice::Last(1440),
-                    ];
-                    if timeline {
-                        options.push(RangeChoice::Timeline);
-                    }
-                    for o in options {
-                        if ui.selectable_label(self.range == o, o.label()).clicked() && self.range != o {
-                            self.range = o;
-                            reload = true;
-                        }
-                    }
-                    if !timeline {
-                        ui.add_enabled(false, egui::Button::selectable(false, "Timeline selection (none brushed)"));
-                    }
-                    if let RangeChoice::Window(..) = self.range {
-                        let _ = ui.selectable_label(true, self.range.label());
-                    }
-                });
-            range.response.labelled_by(cap.id);
-            // severity
-            let sev_text =
-                SEVERITIES.iter().find(|(s, _)| *s == self.draft.min_severity).map_or("Any severity", |(_, l)| l);
-            let cap = ui.label(RichText::new("Severity").color(t.text_faint).size(theme::SIZE_CAPTION));
-            let sev = egui::ComboBox::from_id_salt("events-severity").selected_text(sev_text).width(140.0).show_ui(
-                ui,
-                |ui| {
-                    for (s, l) in SEVERITIES {
-                        if ui.selectable_label(self.draft.min_severity == s, l).clicked() {
-                            self.draft.min_severity = s;
-                            changed = true;
-                        }
-                    }
-                },
-            );
-            sev.response.labelled_by(cap.id);
-            // tags
-            let n = self.draft.tags.len();
-            let tags_text = if n == 0 { "Tags".to_string() } else { format!("Tags ({n})") };
-            ui.menu_button(tags_text, |ui| {
-                for (tg, l) in TAGS {
-                    let mut on = self.draft.tags.contains(&tg);
-                    if ui.checkbox(&mut on, l).changed() {
-                        if on {
-                            self.draft.tags.push(tg);
-                        } else {
-                            self.draft.tags.retain(|x| *x != tg);
-                        }
-                        changed = true;
-                    }
-                }
-            });
-            let clear_enabled = !self.draft.is_empty() || self.range != RangeChoice::All;
-            if ui.add_enabled(clear_enabled, egui::Button::new("Clear filters")).clicked() {
-                self.draft = Filters::default();
-                self.range = RangeChoice::All;
-                changed = true;
-                reload = true;
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(RichText::new("Source").color(t.text_faint).size(theme::SIZE_CAPTION));
-            for (s, l) in SOURCES {
-                let on = self.draft.sources.contains(&s);
-                if toggle_chip(ui, &t, l, on, None).clicked() {
-                    if on {
-                        self.draft.sources.retain(|x| *x != s);
-                    } else {
-                        self.draft.sources.push(s);
-                    }
+        let room = ui.available_width();
+        let tall = ui.ctx().content_rect().height() >= 700.0;
+        let short = short_window(ui) && room < FILTERS_STACK_BELOW;
+        let open = self.more_filters.unwrap_or(room >= FILTERS_STACK_BELOW && tall);
+        if short {
+            // one row, so that rows of the list are on screen; everything else waits behind "Filters"
+            let w = ((room - 120.0) / 2.0).clamp(80.0, 190.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.search_field(ui, (room - 230.0).clamp(120.0, 300.0), focus_search) {
                     changed = true;
                 }
+                self.filter_buttons(ui, open, true, &mut changed, &mut reload);
+            });
+            if open {
+                ui.horizontal(|ui| {
+                    self.boot_filter(ui, &t, w, &mut reload);
+                    self.range_filter(ui, ctx, w, &mut reload);
+                });
+                ui.horizontal(|ui| self.severity_filter(ui, &t, w, &mut changed));
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            let field = |ui: &mut Ui, value: &mut String, hint: &str, w: f32, focus: bool| {
-                let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(w));
-                if focus {
-                    r.request_focus();
+        } else if room < FILTERS_STACK_BELOW {
+            let w = ((room - 120.0) / 2.0).clamp(80.0, 190.0);
+            if room >= FILTERS_TWO_ROWS_FROM {
+                ui.horizontal(|ui| {
+                    if self.search_field(ui, 200.0, focus_search) {
+                        changed = true;
+                    }
+                    self.boot_filter(ui, &t, 170.0, &mut reload);
+                    self.range_filter(ui, ctx, 130.0, &mut reload);
+                });
+            } else {
+                if self.search_field(ui, (room - 12.0).min(420.0), focus_search) {
+                    changed = true;
                 }
-                r.on_hover_text("Press Enter to apply").lost_focus()
-            };
-            let mut commit = false;
-            commit |= field(ui, &mut self.draft.component, "Component", 110.0, false);
-            commit |= field(ui, &mut self.draft.process, "Process", 110.0, false);
-            commit |= field(ui, &mut self.draft.unit, "Unit", 150.0, false);
-            commit |= field(ui, &mut self.draft.text, "Search the message", 200.0, focus_search);
-            if commit {
-                changed = true;
+                ui.horizontal(|ui| {
+                    self.boot_filter(ui, &t, w, &mut reload);
+                    self.range_filter(ui, ctx, w, &mut reload);
+                });
             }
-        });
+            ui.horizontal_wrapped(|ui| {
+                self.severity_filter(ui, &t, w, &mut changed);
+                self.filter_buttons(ui, open, false, &mut changed, &mut reload);
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                if self.search_field(ui, 220.0, focus_search) {
+                    changed = true;
+                }
+                self.boot_filter(ui, &t, 190.0, &mut reload);
+                self.range_filter(ui, ctx, 130.0, &mut reload);
+                self.severity_filter(ui, &t, 130.0, &mut changed);
+                self.filter_buttons(ui, open, false, &mut changed, &mut reload);
+            });
+        }
+        self.filters_open = open;
+        if open {
+            self.hidden_filters(ui, &t, &mut changed);
+        }
         if changed || reload {
             if changed && !reload {
                 self.apply_draft(ctx);
@@ -619,7 +783,8 @@ impl EventsView {
 
     fn density_strip(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_H), Sense::click());
+        let strip_h = if ui.ctx().content_rect().height() < 700.0 { 32.0 } else { STRIP_H };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), strip_h), Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, true, "Event density over time, coloured by severity")
         });
@@ -629,6 +794,8 @@ impl EventsView {
         let Some(d) = self.density.value().filter(|d| !d.buckets.is_empty()).cloned() else {
             let text = if self.density.is_loading() || self.first.is_loading() {
                 "Counting events over time"
+            } else if self.density.error().is_some() {
+                "The events over time could not be counted"
             } else {
                 "Nothing to chart"
             };
@@ -700,7 +867,7 @@ impl EventsView {
                 self.reload(ctx);
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format_utc_datetime(d.start_ms)).color(t.text_faint).size(theme::SIZE_CAPTION));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format_utc_datetime(d.end_ms)).color(t.text_faint).size(theme::SIZE_CAPTION));
@@ -718,7 +885,6 @@ impl EventsView {
     fn status(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
         let mut reload = false;
-        let mut clear = false;
         for n in self.choice_notes.iter().chain(self.notes.iter()) {
             ui.add(
                 egui::Label::new(
@@ -735,27 +901,35 @@ impl EventsView {
             });
             ui.add_space(4.0);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (label, tip) = if self.oldest_first {
                 ("Oldest first", "Show the newest events first")
             } else {
                 ("Newest first", "Show the oldest events first")
             };
-            if ui.small_button(label).on_hover_text(tip).clicked() {
+            if ui.button(label).on_hover_text(tip).clicked() {
                 self.oldest_first = !self.oldest_first;
                 reload = true;
             }
             if self.next.is_some() {
                 let busy = self.more.is_loading();
-                if ui.add_enabled(!busy, egui::Button::new("Load more").small()).clicked() {
+                let b = ui.add_enabled(!busy, egui::Button::new("Load more"));
+                if b.on_hover_text("Reads the next page; scrolling to the end does the same").clicked() {
                     self.more_error = None;
                     self.load_more(ctx);
+                }
+                if busy {
+                    caption(ui, "Loading more\u{2026}");
                 }
             }
             if let Some(e) = &self.more_error {
                 state_label(ui, &describe_missing(e, &StateHints::thing("the next events")));
             }
-            let _ = &mut clear;
+            // where columns are hidden, the table says it on the line about them
+            let merged = ui.max_rect().width() < ALL_COLUMNS_FROM;
+            if !self.rows.is_empty() && self.selected.is_none() && !merged {
+                caption(ui, "Select a row for details.");
+            }
         });
         if reload {
             self.reload(ctx);
@@ -770,7 +944,14 @@ impl EventsView {
             card(ui, &t, |ui| {
                 section_heading(ui, "These events could not be read");
                 state_label(ui, &describe_missing(&m, &StateHints::thing("events")));
-                caption(ui, "Pick another boot or session above, or try Refresh.");
+                caption(ui, "Pick another boot or session above, or try again.");
+                if ui.button("Try again").clicked() {
+                    if self.choice().is_some() {
+                        self.reload(ctx);
+                    } else {
+                        self.started = false;
+                    }
+                }
             });
             return true;
         }
@@ -797,17 +978,32 @@ impl EventsView {
         false
     }
 
-    fn table(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+    /// Draws the table; `true` when the user clicked a row.
+    fn table(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
         let t = ctx.tokens();
         if self.empty_or_error(ui, ctx) {
-            return;
+            return false;
         }
         if !self.loaded_once {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Reading events").color(t.text_dim));
-            });
-            return;
+            crate::widgets::loading(ui, "Reading the events\u{2026}");
+            return false;
+        }
+        // the least useful columns go first; the details of a selected event hold all of them
+        let width = ui.available_width();
+        let short_time = width < 520.0;
+        let (show_unit, show_source, show_process) = (width >= 640.0, width >= 740.0, width >= ALL_COLUMNS_FROM);
+        let hidden: Vec<&str> = [(show_source, "Source"), (show_unit, "Unit / component"), (show_process, "Process")]
+            .iter()
+            .filter(|(shown, _)| !shown)
+            .map(|(_, name)| *name)
+            .collect();
+        if !hidden.is_empty() {
+            let names = hidden.join(", ");
+            if self.selected.is_none() {
+                caption(ui, format!("Select a row for details. Hidden at this width: {names}."));
+            } else {
+                caption(ui, format!("Hidden at this width: {names}. Select a row to see them."));
+            }
         }
         let n = self.rows.len();
         let mut want_more = false;
@@ -817,69 +1013,137 @@ impl EventsView {
         let rows = &self.rows;
         ui.scope(|ui| {
             ui.style_mut().interaction.selectable_labels = false;
+            // one Tab stop for the whole table: see [`crate::widgets::row_keys`]
+            let area = crate::widgets::row_keys::table_rect(ui, n, ROW_H);
+            let stop = crate::widgets::row_keys::row_stop(
+                ui,
+                egui::Id::unique("events-rows"),
+                area,
+                n,
+                ROW_H,
+                selected,
+                |i| crate::widgets::row_keys::row_key((rows[i].ts.wall_ms, &rows[i].message)),
+                |i| sanitize_inline(&rows[i].message, 120),
+            );
+            clicked = stop.enter;
+            let mut outline = None;
             let mut tb = TableBuilder::new(ui)
                 .striped(true)
                 .resizable(false)
-                .sense(Sense::click())
+                .sense(Sense::CLICK)
                 .auto_shrink([false, false])
+                // egui_extras keeps 200 points by default, which reaches under the window edge in a low window
+                .min_scrolled_height(72.0)
                 .cell_layout(egui::Layout::left_to_right(Align::Center))
-                .column(Column::exact(160.0))
-                .column(Column::exact(74.0))
-                .column(Column::exact(66.0))
-                .column(Column::exact(124.0))
-                .column(Column::exact(84.0))
-                .column(Column::remainder().clip(true));
+                .column(Column::exact(if short_time { 66.0 } else { 160.0 }))
+                .column(Column::exact(if short_time { 68.0 } else { 74.0 }));
+            for (shown, w) in [(show_source, 66.0), (show_unit, 124.0), (show_process, 84.0)] {
+                if shown {
+                    tb = tb.column(Column::exact(w));
+                }
+            }
+            tb = tb.column(Column::remainder().clip(true));
+            if let Some(r) = stop.scroll_to {
+                tb = tb.scroll_to_row(r, None);
+            }
             if let Some(r) = scroll_to {
                 tb = tb.scroll_to_row(r, Some(Align::Center));
             }
-            tb.header(22.0, |mut h| {
-                for title in ["Time (UTC)", "Severity", "Source", "Unit / component", "Process", "Message"] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(title).color(t.text_faint).size(theme::SIZE_CAPTION));
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(ROW_H, n, |mut row| {
-                    let i = row.index();
-                    let e = &rows[i];
-                    if i + LOAD_AHEAD >= n {
-                        want_more = true;
+            let body = tb
+                .header(22.0, |mut h| {
+                    for (shown, title) in [
+                        (true, "Time (UTC)"),
+                        (true, "Severity"),
+                        (show_source, "Source"),
+                        (show_unit, "Unit / component"),
+                        (show_process, "Process"),
+                        (true, "Message"),
+                    ] {
+                        if !shown {
+                            continue;
+                        }
+                        h.col(|ui| {
+                            ui.label(RichText::new(title).color(t.text_faint).size(theme::SIZE_CAPTION));
+                        });
                     }
-                    row.set_selected(selected == Some(i));
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format_utc_datetime(e.ts.wall_ms)).monospace().color(t.text_dim),
-                            )
-                            .truncate(),
-                        );
+                })
+                .body(|body| {
+                    body.rows(ROW_H, n, |mut row| {
+                        let i = row.index();
+                        let e = &rows[i];
+                        if i + LOAD_AHEAD >= n {
+                            want_more = true;
+                        }
+                        row.set_selected(selected == Some(i));
+                        row.col(|ui| {
+                            if selected == Some(i) {
+                                crate::widgets::selected_row_mark(ui);
+                            }
+                            let at = if short_time {
+                                format_utc_clock(e.ts.wall_ms)
+                            } else {
+                                format_utc_datetime(e.ts.wall_ms)
+                            };
+                            let r =
+                                ui.add(egui::Label::new(RichText::new(at).monospace().color(t.text_dim)).truncate());
+                            if short_time {
+                                r.on_hover_text(format!("{} UTC", format_utc_datetime(e.ts.wall_ms)));
+                            }
+                        });
+                        row.col(|ui| {
+                            severity_dot(ui, e.severity);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(e.severity.name()).color(severity_color(e.severity, &t)),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        if show_source {
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(source_label(e.source)).color(t.text_dim))
+                                        .truncate(),
+                                );
+                            });
+                        }
+                        if show_unit {
+                            row.col(|ui| {
+                                let name = e.unit.as_deref().or(e.component.as_deref()).unwrap_or("");
+                                ui.add(
+                                    egui::Label::new(RichText::new(sanitize_inline(name, 60)).color(t.text_dim))
+                                        .truncate(),
+                                );
+                            });
+                        }
+                        if show_process {
+                            row.col(|ui| {
+                                let p = e.process.as_deref().unwrap_or("");
+                                ui.add(
+                                    egui::Label::new(RichText::new(sanitize_inline(p, 40)).color(t.text_dim))
+                                        .truncate(),
+                                );
+                            });
+                        }
+                        row.col(|ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(sanitize_inline(&e.message, 300)).color(t.text))
+                                    .truncate(),
+                            );
+                        });
+                        let response = row.response();
+                        if response.clicked() {
+                            clicked = Some(i);
+                        }
+                        if stop.outline == Some(i) {
+                            outline = Some(response.rect);
+                        }
                     });
-                    row.col(|ui| {
-                        severity_dot(ui, e.severity);
-                        ui.label(RichText::new(e.severity.name()).color(severity_color(e.severity, &t)));
-                    });
-                    row.col(|ui| {
-                        ui.add(egui::Label::new(RichText::new(source_label(e.source)).color(t.text_dim)).truncate());
-                    });
-                    row.col(|ui| {
-                        let name = e.unit.as_deref().or(e.component.as_deref()).unwrap_or("");
-                        ui.add(egui::Label::new(RichText::new(sanitize_inline(name, 60)).color(t.text_dim)).truncate());
-                    });
-                    row.col(|ui| {
-                        let p = e.process.as_deref().unwrap_or("");
-                        ui.add(egui::Label::new(RichText::new(sanitize_inline(p, 40)).color(t.text_dim)).truncate());
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(sanitize_inline(&e.message, 300)).color(t.text)).truncate(),
-                        );
-                    });
-                    if row.response().clicked() {
-                        clicked = Some(i);
-                    }
                 });
-            });
+            crate::widgets::row_keys::follow_row(ui, &stop, &body);
+            if let Some(row) = outline {
+                crate::widgets::row_keys::cursor_outline(ui, row, body.inner_rect.intersect(ui.clip_rect()));
+            }
         });
         if let Some(i) = clicked {
             self.selected = Some(i);
@@ -888,21 +1152,51 @@ impl EventsView {
         if want_more && self.next.is_some() {
             self.load_more(ctx);
         }
+        clicked.is_some()
     }
 
-    fn drawer(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+    /// Up and Down move the selection while no field or menu has the keyboard.
+    fn arrow_keys(&mut self, ui: &Ui) {
+        let Some(i) = self.selected else { return };
+        if ui.ctx().memory(|m| m.focused().is_some() || m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ui.ctx())
+        {
+            return;
+        }
+        let (up, down) = ui.input_mut(|k| {
+            (
+                k.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                k.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            )
+        });
+        let next = if up {
+            i.saturating_sub(1)
+        } else if down {
+            (i + 1).min(self.rows.len().saturating_sub(1))
+        } else {
+            return;
+        };
+        if let Some(e) = self.rows.get(next) {
+            self.selected = Some(next);
+            self.selected_origin = Some(e.origin.clone());
+            self.scroll_to = Some(next);
+        }
+    }
+
+    /// The details of the selected event; `true` when the user closed them.
+    fn drawer(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
         let t = ctx.tokens();
-        let Some(e) = self.selected.and_then(|i| self.rows.get(i)).cloned() else { return };
+        let Some(e) = self.selected.and_then(|i| self.rows.get(i)).cloned() else { return false };
         let mut close = false;
         egui::ScrollArea::vertical().id_salt("events-drawer").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 section_heading(ui, "Event details");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.small_button("Close").on_hover_text("Hide the details").clicked();
+                    close = ui.button("Close").on_hover_text("Hide the details").clicked();
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 severity_dot(ui, e.severity);
                 ui.label(RichText::new(e.severity.name()).strong().color(severity_color(e.severity, &t)));
                 tag(ui, source_label(e.source), t.accent, "Source of the event");
@@ -952,11 +1246,11 @@ impl EventsView {
                 egui::Label::new(RichText::new(sanitize_inline(&e.origin.locator, 200)).monospace().color(t.text_dim))
                     .wrap(),
             );
-            ui.horizontal(|ui| {
-                if ui.small_button("Copy locator").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy locator").clicked() {
                     ui.ctx().copy_text(sanitize_inline(&e.origin.locator, 200));
                 }
-                if ui.small_button("Copy message").clicked() {
+                if ui.button("Copy message").clicked() {
                     ui.ctx().copy_text(sanitize_inline(&e.message, 4000));
                 }
             });
@@ -1005,7 +1299,40 @@ impl EventsView {
             self.selected = None;
             self.selected_origin = None;
         }
+        close
     }
+}
+
+/// The answer line for the counts in `d`, which already respect the severity filter `min`.
+fn answer_text(d: &Density, min: Option<Severity>, scope: &str, incomplete: bool) -> String {
+    let (errors, warnings) =
+        d.buckets.iter().fold((0_u64, 0_u64), |(e, w), b| (e + u64::from(b[0]), w + u64::from(b[1])));
+    let s = |n: u64| if n == 1 { "" } else { "s" };
+    let mut text = match min {
+        Some(m) if m.as_syslog() < Severity::Warning.as_syslog() => {
+            format!("{scope}: {} event{} at {} or worse.", group(errors), s(errors), m.name())
+        }
+        _ if errors == 0 && warnings == 0 => format!("{scope}: no errors or warnings."),
+        _ => format!(
+            "{scope}: {} error{} or worse and {} warning{}.",
+            group(errors),
+            s(errors),
+            group(warnings),
+            s(warnings)
+        ),
+    };
+    if let Some(n) = d.sampled {
+        text.push_str(&format!(" Counted among the newest {} events only.", group(n as u64)));
+    }
+    if incomplete {
+        text.push_str(" Not everything could be included (see \"Incomplete\" below), so there may be more.");
+    }
+    text
+}
+
+/// Whether the window is too short for every control above the list.
+fn short_window(ui: &Ui) -> bool {
+    ui.ctx().content_rect().height() < 600.0
 }
 
 /// `120000` as `120,000`.
@@ -1060,33 +1387,67 @@ impl View for EventsView {
         {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        if std::mem::take(&mut self.want_details) {
+            open_details(ui.ctx(), "events");
+        }
+        self.arrow_keys(ui);
+        let height = if WidthClass::of_ui(ui).is_compact() { 560.0 } else { 440.0 };
+        let height = height + if self.filters_open { 140.0 } else { 0.0 };
+        // open details scroll by themselves and need no room for a list
+        let height = if self.showing_details { 300.0 } else { height };
+        page_scroll(ui, "events-page", height, |ui| self.page(ui, ctx));
+    }
+}
+
+impl EventsView {
+    fn page(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         self.header(ui, ctx);
-        self.filter_bar(ui, ctx);
-        ui.add_space(4.0);
-        self.density_strip(ui, ctx);
-        ui.add_space(4.0);
-        self.status(ui, ctx);
-        if self.selected.is_none() {
-            self.table(ui, ctx);
-            return;
+        // where the details replace the list they get the room; the list's controls return with the list
+        let mut hide = std::mem::take(&mut self.showing_details);
+        if hide && ctx.state.focus_search {
+            // searching needs the list and its search field back
+            self.selected = None;
+            self.selected_origin = None;
+            hide = false;
+        }
+        if !hide {
+            self.answer(ui);
+            self.filter_bar(ui, ctx);
+            ui.add_space(4.0);
+            // on a very short window the strip waits behind "Filters", so that the list has rows
+            if ui.ctx().content_rect().height() >= 500.0 || self.filters_open {
+                self.density_strip(ui, ctx);
+                ui.add_space(4.0);
+            }
+            self.status(ui, ctx);
         }
         let t: Tokens = ctx.tokens();
-        let cell = std::cell::RefCell::new((self, ctx));
-        split_right(
-            ui,
-            &t,
-            340.0,
-            |ui| {
-                let mut g = cell.borrow_mut();
-                let (this, ctx) = &mut *g;
-                this.table(ui, ctx);
-            },
-            |ui| {
-                let mut g = cell.borrow_mut();
-                let (this, ctx) = &mut *g;
-                this.drawer(ui, ctx);
-            },
-        );
+        let width = ui.available_width();
+        let panel = if width >= 1600.0 { 520.0 } else { 340.0 };
+        let name = self.selected.and_then(|i| self.rows.get(i)).map(|e| sanitize_inline(&e.message, 80));
+        let spec = MasterDetail::new("events", name.as_deref()).panel_width(panel).min_list_width(520.0);
+        // side by side, the whole width is the table's until something is selected
+        if name.is_none() && spec.side_by_side(width) {
+            if self.table(ui, ctx) {
+                // the split that follows is a new table: bring the clicked row back into view
+                self.scroll_to = self.selected;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        master_detail(ui, &t, spec, |ui, pane, ctl| match pane {
+            Pane::List => {
+                if self.table(ui, ctx) {
+                    ctl.open();
+                }
+            }
+            Pane::Details => {
+                self.showing_details = ctl.is_narrow();
+                if self.drawer(ui, ctx) {
+                    ctl.close();
+                }
+            }
+        });
     }
 }
 

@@ -3,6 +3,7 @@
 //! touches the machine's own recordings.
 
 mod common;
+mod view_sweep_support;
 
 use common::{Home, all_texts, demo_init, realistic_init, settled};
 use egui::accesskit::Role;
@@ -12,6 +13,7 @@ use hypsicare_app::headless::Shell;
 use hypsicare_app::nav::ViewId;
 use hypsicare_app::services::ServiceParts;
 use hypsicare_app::services::recorder::{FakeRecorder, RecorderLink};
+use hypsicare_app::theme::ThemePreference;
 use hypsicare_core::{
     BootId, EndReason, HostIdent, Reading, Record, RecorderConfig, SessionId, TestKind, TestMismatch, TestResult,
     TestRunId, TestSpec, Timestamp, Verdict,
@@ -222,9 +224,12 @@ fn benchmark_scores_show_their_direction_in_words() {
     click_date(&mut h, "2026-12-01 09:01:00", 0);
     click_date(&mut h, "2026-12-04 20:01:00", 0);
     wait_for(&mut h, "the scores", |h| has(h, "Reading"));
-    for needle in ["Single-core", "18450 points", "19320 points", "better", "worse"] {
+    for needle in
+        ["Single-core", "18450 points", "19320 points", "better (higher is better)", "worse (higher is better)"]
+    {
         assert!(has(&h, needle), "missing {needle:?}");
     }
+    view_sweep_support::sweep(&mut h, "two benchmarks compared");
 }
 
 #[test]
@@ -240,7 +245,7 @@ fn a_third_pick_replaces_the_older_one_and_a_picked_row_can_be_unpicked() {
     assert!(has(&h, "Pick a second result to compare."));
     h.get_by_role_and_label(Role::Button, "Clear").click();
     h.run_steps(4);
-    assert!(has(&h, "Click a row to pick it as the baseline"));
+    assert!(has(&h, "Click two rows to compare them."));
 }
 
 #[test]
@@ -255,6 +260,42 @@ fn swap_exchanges_baseline_and_candidate() {
     wait_for(&mut h, "the swapped comparison", |h| has(h, "Verified errors"));
     // after the swap the run with errors is the baseline: its tag line is gone and the other side has none
     assert!(!has(&h, "Baseline tag: stock"));
+}
+
+/// A run that already has a mark is marked again after a Swap: it is the baseline, not left as the candidate.
+#[test]
+fn marking_a_marked_run_again_after_a_swap_makes_it_the_baseline() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    let (first, later) = ("2026-12-04 20:04:00", "2026-12-06 22:02:00");
+    click_date(&mut h, first, 0);
+    click_date(&mut h, later, 0);
+    let baseline = |h: &H| {
+        let texts = all_texts(h);
+        let at = texts.iter().position(|t| t == "Baseline:").expect("the pair");
+        texts[at + 1..].iter().find(|t| *t != "Baseline:").cloned().expect("its name")
+    };
+    wait_for(&mut h, "the pair", |h| has(h, "Baseline:"));
+    h.run_steps(8);
+    let mut marked_name = String::new();
+    for round in ["first mark", "second mark"] {
+        // the run to be marked is made the candidate first
+        h.get_by_role_and_label(Role::Button, "Swap").click();
+        h.run_steps(8);
+        if round == "first mark" && baseline(&h).contains("2026-12-06") {
+            h.get_by_role_and_label(Role::Button, "Swap").click();
+            h.run_steps(8);
+        }
+        assert!(baseline(&h).contains("2026-12-04"), "{round}: {}", baseline(&h));
+        // the mark goes to the run picked last
+        h.get_by_role_and_label(Role::Button, "Mark picked result as baseline").click();
+        h.run_steps(4);
+        assert!(has(&h, later), "{round}: the dialog names the run");
+        h.get_by_role_and_label(Role::Button, "Add note").click();
+        h.run_steps(6);
+        wait_for(&mut h, round, |h| baseline(h).contains("2026-12-06"));
+        marked_name = baseline(&h);
+    }
+    assert!(marked_name.contains("2026-12-06"), "{marked_name}");
 }
 
 #[test]
@@ -294,6 +335,159 @@ fn a_baseline_mark_needs_a_picked_result_and_a_confirmation_but_no_recording() {
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(6);
     assert!(!has(&h, "Marked as"));
+}
+
+#[test]
+fn every_state_of_the_page_fits_every_size() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    view_sweep_support::sweep(&mut h, "no pick");
+    click_date(&mut h, "2026-12-01 09:04:00", 0);
+    view_sweep_support::sweep(&mut h, "one pick");
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
+    view_sweep_support::sweep(&mut h, "comparison");
+}
+
+/// In a small window the comparison takes the page, and there is a way back to the table.
+#[test]
+fn a_small_window_shows_the_comparison_on_its_own_with_a_way_back() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    hypsicare_app::headless::set_window_size(&mut h, (800.0, 1200.0));
+    h.run_steps(6);
+    click_date(&mut h, "2026-12-01 09:04:00", 0);
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
+    assert!(has(&h, "recorded by Hypsicare demo"));
+    h.get_by_role_and_label(Role::Button, "Swap baseline and candidate").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Back to the list").click();
+    h.run_steps(6);
+    assert!(!has(&h, "Verified errors"), "back on the table");
+    assert!(has(&h, "Baseline:") && has(&h, "Candidate:"));
+}
+
+/// The comparison where it has the page to itself. A pair picked in a wide window is on the list first, so the
+/// comparison is opened at every size.
+#[test]
+fn the_comparison_on_its_own_fits_every_narrow_size() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    click_date(&mut h, "2026-12-01 09:04:00", 0);
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
+    let mut failures = Vec::new();
+    for theme in [ThemePreference::Dark, ThemePreference::Light] {
+        for (size, percent) in [
+            ((480.0, 480.0), 100),
+            ((640.0, 800.0), 100),
+            ((800.0, 600.0), 100),
+            ((1100.0, 700.0), 100),
+            ((1280.0, 800.0), 150),
+            ((1280.0, 800.0), 200),
+        ] {
+            view_sweep_support::resize(&mut h, size, percent, theme);
+            if let Some(bar) = h.query_by_label_contains("Show details") {
+                bar.scroll_to_me();
+                h.run_steps(4);
+                h.get_by_label_contains("Show details").click();
+                h.run_steps(8);
+            }
+            assert!(has(&h, "Comparison"), "{size:?} {percent}");
+            let d = view_sweep_support::defects(&h);
+            if !d.is_empty() {
+                failures.push(format!("{size:?} {percent} % {theme:?}: {} first {}", d.len(), d[0]));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Ctrl+F over a comparison that replaces the list brings the list back with the cursor in its filter field.
+#[test]
+fn ctrl_f_over_a_narrow_comparison_returns_to_the_list_with_the_filter_focused() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    // narrow and tall, so that both rows are on screen and the second pick opens the comparison
+    view_sweep_support::resize(&mut h, (640.0, 1500.0), 100, ThemePreference::Dark);
+    click_date(&mut h, "2026-12-01 09:04:00", 0);
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    wait_for(&mut h, "the comparison", |h| h.query_by_label("Back to the list").is_some());
+    view_sweep_support::resize(&mut h, (480.0, 480.0), 100, ThemePreference::Dark);
+    h.run_steps(10);
+    assert!(h.query_by_label("Back to the list").is_some(), "the comparison stands in place of the list");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(12);
+    assert!(h.query_by_label("Back to the list").is_none(), "the list is back");
+    assert!(
+        h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().is_focused()),
+        "the filter field has the keyboard"
+    );
+}
+
+/// 1280x800 at 200 % is 640x400 points: the first rows are on screen without scrolling.
+#[test]
+fn a_short_window_shows_result_rows_without_scrolling() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    view_sweep_support::resize(&mut h, (640.0, 400.0), 100, ThemePreference::Dark);
+    h.run_steps(10);
+    let visible = dates_on_screen(&h).len();
+    assert!(visible >= 1, "no result row on screen: {visible}");
+}
+
+/// A page scrolled down to the picked rows opens the comparison at its top, not above the window.
+#[test]
+fn the_comparison_opens_at_the_top_of_a_scrolled_small_window() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    view_sweep_support::resize(&mut h, (480.0, 480.0), 100, ThemePreference::Dark);
+    // two rows picked as a user would, scrolling to them: the table draws only the rows in sight
+    let mut picked = Vec::new();
+    for _ in 0..30 {
+        let next = dates_on_screen(&h).into_iter().rev().find(|(d, _)| !picked.contains(d));
+        match next {
+            Some((date, at)) => {
+                assert!(h.query_by_label("Back to the list").is_none(), "the list, before the second pick");
+                h.get_all_by_label(&date).last().expect("row").scroll_to_me();
+                h.run_steps(10);
+                h.get_all_by_label(&date).last().expect("row").click();
+                h.run_steps(10);
+                picked.push(date);
+                if picked.len() == 2 {
+                    break;
+                }
+                wheel_over(&mut h, at.center(), 40.0);
+            }
+            None => wheel_over(&mut h, egui::pos2(200.0, 300.0), 40.0),
+        }
+    }
+    assert_eq!(picked.len(), 2, "two rows were reached");
+    wait_for(&mut h, "the comparison", |h| h.query_by_label("Back to the list").is_some());
+    h.run_steps(10);
+    let window = h.ctx.content_rect();
+    let back = h.get_by_role_and_label(Role::Button, "Back to the list").rect();
+    assert!(window.contains_rect(back), "{back:?} in {window:?}");
+}
+
+#[test]
+fn a_run_whose_view_was_moved_cannot_be_marked_as_a_baseline() {
+    let (mut h, _home) = real_rig(|home| {
+        let store = Store::new(&home.paths);
+        let t = NOW - 2 * 3_600_000;
+        session(&store, 1, t, |w| {
+            let spec = TestSpec::new(TestKind::GpuMooseBench, "Hypsi Bench \u{b7} 1080p");
+            let id = TestRunId("r-moved".into());
+            w.append(&Record::TestStarted { run: id.clone(), spec: spec.clone(), ts: ts(t + 1000) }).expect("start");
+            let mut res = TestResult::with_verdict(id, spec, ts(t + 1000), ts(t + 9000), Verdict::CompletedNoErrors);
+            res.notes.push(format!("{}: 1 of 60 frames", hypsicare_core::VIEW_MOVED_NOTE));
+            w.append(&Record::TestFinished(res)).expect("finish");
+        });
+    });
+    wait_for(&mut h, "the row", |h| has(h, "1 of 1 result"));
+    let date = all_texts(&h)
+        .into_iter()
+        .find(|t| t.len() == 19 && t.starts_with("20") && t.contains(':'))
+        .expect("a date cell");
+    h.get_by_label(&date).click();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::Button, "Mark picked result as baseline").accesskit_node().is_disabled());
+    assert!(has(&h, "Cannot be a baseline. The view was moved during this run"), "{:#?}", all_texts(&h));
 }
 
 // ---- the real source -----------------------------------------------------------------------------------------
@@ -483,6 +677,68 @@ fn shots() {
     }
 }
 
+/// The date cells of the table that are on screen in full, top to bottom.
+fn dates_on_screen(h: &H) -> Vec<(String, egui::Rect)> {
+    let bottom = h.ctx.content_rect().max.y - 30.0;
+    let mut dates: Vec<String> =
+        all_texts(h).into_iter().filter(|t| t.len() == 19 && t.starts_with("20") && t.contains(':')).collect();
+    dates.sort();
+    dates.dedup();
+    let mut rows: Vec<(String, egui::Rect)> = dates
+        .iter()
+        .flat_map(|d| h.query_all_by_label(d).map(move |n| (d.clone(), n.rect())))
+        .filter(|(_, r)| r.max.y <= bottom && r.min.y >= 40.0)
+        .collect();
+    rows.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+    rows
+}
+
+fn wheel_over(h: &mut H, at: egui::Pos2, down: f32) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -down),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+}
+
+/// Picking takes room from the table and, with the second pick, draws it elsewhere: the user keeps their place.
+#[test]
+fn the_picked_row_stays_in_view_when_the_comparison_opens() {
+    for size in [(1280.0, 560.0), (1920.0, 560.0), (800.0, 480.0)] {
+        let (mut h, _rec, _home) = demo_rig(false);
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(8);
+        let top = dates_on_screen(&h).first().cloned().expect("a row");
+        wheel_over(&mut h, top.1.center(), 2000.0);
+        // rows of the table scroll where the table is short, the whole page where the window is
+        let rows = dates_on_screen(&h);
+        assert!(
+            rows.len() >= 2 && (rows[0].0 != top.0 || rows[0].1.min.y < top.1.min.y - 20.0),
+            "{size:?}: nothing scrolled: {rows:?}"
+        );
+        // the lowest row, twice: the one the pick lines push out
+        let first = rows.last().cloned().expect("a row");
+        h.get_all_by_label(&first.0).last().expect("row").click();
+        h.run_steps(30);
+        let after = dates_on_screen(&h);
+        assert!(after.iter().any(|(d, _)| *d == first.0), "{size:?}, one pick: {} left the screen: {after:?}", first.0);
+        let low = after.iter().rev().find(|(d, _)| *d != first.0).cloned().expect("another row");
+        h.get_all_by_label(&low.0).last().expect("row").click();
+        h.run_steps(30);
+        // where the comparison takes the page, Esc goes back to the list
+        if h.query_by_label("Back to the list").is_some() {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(30);
+        }
+        let after = dates_on_screen(&h);
+        assert!(after.iter().any(|(d, _)| *d == low.0), "{size:?}: {} left the screen: {after:?}", low.0);
+    }
+}
+
 // ---- saved results: no recording running ------------------------------------------------------------------
 
 fn saved_result(home: &Home, run: &str, name: &str, from: i64, verdict: Verdict) {
@@ -572,4 +828,39 @@ fn a_recorded_run_with_a_saved_copy_is_listed_once_and_two_saved_results_compare
     // one run is in a recording and the other only saved: their saved copies are compared
     wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
     assert!(!has(&h, "could not be compared"), "{:?}", all_texts(&h));
+}
+
+#[test]
+fn pictures_when_asked() {
+    if std::env::var_os("HYPSI_SHOTS").is_none() {
+        return;
+    }
+    let home = Home::new(true);
+    let (mut init, _) = demo_init(&home);
+    init.view = Some(ViewId::Results);
+    let mut h = view_sweep_support::picture_app(init);
+    wait_for(&mut h, "the demo rows", |h| has(h, "11 of 11 results"));
+    hypsicare_app::headless::set_window_size(&mut h, (1280.0, 1500.0));
+    h.run_steps(6);
+    click_date(&mut h, "2026-12-01 09:04:00", 0);
+    for size in [(480.0, 800.0), (1280.0, 800.0)] {
+        view_sweep_support::picture(&mut h, "one", size);
+    }
+    view_sweep_support::resize(&mut h, (1280.0, 1500.0), 100, hypsicare_app::theme::ThemePreference::Dark);
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
+    for size in [(480.0, 480.0), (800.0, 600.0), (1280.0, 800.0), (2560.0, 1440.0)] {
+        view_sweep_support::picture(&mut h, "cmp", size);
+    }
+    // the comparison on its own
+    for size in [(480.0, 480.0), (800.0, 600.0)] {
+        view_sweep_support::resize(&mut h, size, 100, ThemePreference::Dark);
+        if h.query_by_label_contains("Show details").is_some() {
+            h.get_by_label_contains("Show details").scroll_to_me();
+            h.run_steps(4);
+            h.get_by_label_contains("Show details").click();
+            h.run_steps(8);
+        }
+        view_sweep_support::picture(&mut h, "alone", size);
+    }
 }

@@ -82,7 +82,8 @@ pub use redact::{IpPolicy, RedactionCategory, RedactionContext, RedactionCounts,
 pub use sysroot::SysRoot;
 pub use testing::{
     CollectingSink, Coverage, DiagnosticTest, FAULT_INJECTION_ENV, FAULT_INJECTION_NOTE, FAULT_INJECTION_PARAM,
-    FaultInjection, FaultInjectionError, FaultInjector, FaultKind, NullSink, ResourceBudget, Score, StopConditions,
-    TestKind, TestMismatch, TestProgress, TestResult, TestRunId, TestSink, TestSpec, Verdict,
+    FaultInjection, FaultInjectionError, FaultInjector, FaultKind, GPU_LIMIT_NOT_ENFORCED, NullSink, ResourceBudget,
+    SCENE_REVISION_NOTE, Score, StopConditions, TestKind, TestMismatch, TestProgress, TestResult, TestRunId, TestSink,
+    TestSpec, VIEW_MOVED_NOTE, Verdict, says_limit_not_enforced, scene_revision, view_was_moved,
 };
 pub use time::{BootId, SessionId, TimeRange, Timestamp};

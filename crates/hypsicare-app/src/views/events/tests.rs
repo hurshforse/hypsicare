@@ -89,10 +89,10 @@ fn a_source_chip_narrows_the_list_and_clear_filters_brings_everything_back() {
 fn text_filters_apply_on_enter_and_an_empty_result_says_so() {
     let mut h = loaded(small());
     let boxes: Vec<_> = h.get_all_by_role(Role::TextInput).collect();
-    let search = boxes.last().expect("the search box");
+    let search = boxes.first().expect("the search box");
     search.focus();
     h.run_steps(2);
-    h.get_all_by_role(Role::TextInput).last().expect("the search box").type_text("zzz-nothing-matches");
+    h.get_all_by_role(Role::TextInput).next().expect("the search box").type_text("zzz-nothing-matches");
     h.run_steps(2);
     assert_eq!(h.state().0.draft.text, "zzz-nothing-matches", "typed text is a draft until Enter");
     assert!(h.state().0.applied.text.is_empty());
@@ -256,6 +256,39 @@ fn hostile_event_text_is_sanitised() {
     assert!(!texts(&h).iter().any(|t| t.chars().any(|c| c == '\u{202e}' || c == '\u{1b}')));
 }
 
+#[test]
+fn a_failed_count_is_said_and_never_left_counting() {
+    struct NoCount(DemoEvents, std::sync::atomic::AtomicUsize);
+    impl EventsProvider for NoCount {
+        fn choices(&self, c: &CancelToken) -> (Vec<BootChoice>, Vec<String>) {
+            self.0.choices(c)
+        }
+        fn page(&self, r: &PageRequest, c: &CancelToken) -> Result<Page, Missing> {
+            self.0.page(r, c)
+        }
+        fn density(&self, r: &PageRequest, c: &CancelToken) -> Result<Density, Missing> {
+            // the first count succeeds, every later one fails
+            if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return self.0.density(r, c);
+            }
+            Err(Missing::error("count failed"))
+        }
+        fn locate(&self, o: &EventOrigin, c: &CancelToken) -> Reading<Event> {
+            self.0.locate(o, c)
+        }
+    }
+    let mut h = loaded(EventsView::with_provider(Arc::new(NoCount(DemoEvents::with_len(NOW_MS, 3_000), 0.into()))));
+    wait(&mut h, "the first count", |v, _| v.density.value().is_some());
+    h.run_steps(2);
+    assert!(has(&h, "errors or worse and"), "{:?}", texts(&h));
+    h.get_by_role_and_label(Role::Button, "Refresh").click();
+    wait(&mut h, "the failed count", |v, _| v.density.error().is_some());
+    h.run_steps(2);
+    assert!(has(&h, "errors and warnings could not be counted"), "{:?}", texts(&h));
+    assert!(!has(&h, "Counting errors and warnings"));
+    assert!(!has(&h, "errors or worse and"), "the old counts are gone");
+}
+
 // ---- the real provider, with a fake journal -----------------------------------------------------------------
 
 fn fake_events(n: usize) -> Vec<Event> {
@@ -342,7 +375,7 @@ fn live_pages_apply_the_filters_the_reader_cannot_and_report_what_is_incomplete(
         ]
     );
     assert!(page.total_is_lower_bound, "a capped read is a lower bound");
-    assert!(page.notes.iter().any(|n| n.contains("newest 20000")));
+    assert!(page.notes.iter().any(|n| n.contains("newest 20,000")));
     assert!(page.notes.iter().any(|n| n.contains("permission denied")));
     let d =
         p.density(&req(ChoiceKind::PreviousBoot, EventFilter::any(), Order::Newest, None, 10), &c).expect("density");
@@ -411,4 +444,17 @@ fn numbers_are_grouped_by_thousands() {
     assert_eq!(group(1_000), "1,000");
     assert_eq!(group(120_025), "120,025");
     assert_eq!(group(1_234_567), "1,234,567");
+}
+
+#[test]
+fn the_plain_answer_counts_errors_and_warnings_and_admits_gaps() {
+    let d = Density { buckets: vec![[1, 2, 5, 0], [0, 1, 0, 3]], ..Density::default() };
+    assert_eq!(answer_text(&d, None, "Boot", false), "Boot: 1 error or worse and 3 warnings.");
+    assert!(answer_text(&d, None, "Boot", true).ends_with("there may be more."));
+    assert_eq!(answer_text(&d, Some(Severity::Error), "Boot", false), "Boot: 1 event at error or worse.");
+    let quiet = Density { buckets: vec![[0, 0, 4, 0]], sampled: Some(2000), ..Density::default() };
+    assert_eq!(
+        answer_text(&quiet, None, "Boot", false),
+        "Boot: no errors or warnings. Counted among the newest 2,000 events only."
+    );
 }

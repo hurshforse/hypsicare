@@ -28,7 +28,7 @@ struct World {
 fn world(view: HardwareView, theme: ThemeKind, synthetic: bool) -> World {
     let home = Home::new(true);
     let mut settings = Settings::load(&home.paths).settings;
-    settings.theme = theme;
+    settings.theme = theme.into();
     let loaded = hypsicare_app::state::LoadedSettings { settings, first_run: false, warning: None };
     let mut state = AppState::new(home.paths.clone(), loaded);
     state.synthetic = synthetic;
@@ -124,7 +124,7 @@ fn compare_with_baseline(h: &mut Harness<'static, World>) {
 #[test]
 fn the_demo_machine_shows_the_header_and_every_section_of_the_design() {
     let h = harness(HardwareView::demo());
-    for s in ["Hardware", "synthetic data", "Save snapshot", "Compare with", "Re-scan", "Expand all", "Collapse all"] {
+    for s in ["Hardware", "synthetic data", "Save snapshot", "Compare with", "Refresh", "Expand all", "Collapse all"] {
         assert!(has(&h, s), "{s:?} is missing: {:?}", texts(&h));
     }
     assert!(has(&h, "Snapshot saved 2026-12-18 03:00:00 UTC"), "{:?}", texts(&h));
@@ -423,7 +423,7 @@ fn rescanning_reads_again_and_keeps_compare_mode_current() {
     let mut h = harness(HardwareView::demo());
     compare_with_baseline(&mut h);
     let scans = h.state().view.scans();
-    h.get_by_label("Re-scan").click();
+    h.get_by_label("Refresh").click();
     pump(&mut h, |w| w.view.scans() > scans);
     pump(&mut h, |w| w.view.is_comparing());
     assert!(h.state().view.is_comparing());
@@ -477,6 +477,52 @@ fn light_theme_and_a_narrow_window_still_render_every_section() {
     assert!(has(&h, "PCIe devices") && has(&h, "x8 @ 8000 MT/s"));
 }
 
+/// Accessible nodes that reach past the sides of a `width` wide view.
+fn past_the_sides(h: &Harness<'static, World>, width: f64) -> Vec<String> {
+    h.query_all(egui_kittest::kittest::By::new())
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            let b = a.bounding_box()?;
+            (b.x1 > width + 1.0 || b.x0 < -9.0)
+                .then(|| format!("{:?} {:?} {:.0}..{:.0}", a.label(), a.value(), b.x0, b.x1))
+        })
+        // egui's root reaches 8 px past every edge
+        .filter(|s| !s.starts_with("None None -8.."))
+        .collect()
+}
+
+#[test]
+fn every_section_and_the_comparison_fit_a_narrow_view_without_scrolling_sideways() {
+    let mut h = harness_with(HardwareView::demo(), (448.0, 6000.0), ThemeKind::Dark, true);
+    expand_all(&mut h);
+    h.run_steps(20);
+    let over = past_the_sides(&h, 448.0);
+    assert!(over.is_empty(), "{over:?}");
+    // the wide tables are now one labelled list per item
+    assert!(count(&h, "Link now") > 1, "PCI devices are listed one by one: {:?}", texts(&h));
+    compare_with_baseline(&mut h);
+    h.run_steps(10);
+    let over = past_the_sides(&h, 448.0);
+    assert!(over.is_empty(), "compare: {over:?}");
+}
+
+#[test]
+fn go_to_section_opens_the_section_and_brings_it_into_view() {
+    let mut h = harness_with(HardwareView::demo(), (448.0, 480.0), ThemeKind::Dark, true);
+    assert!(!has(&h, "Loaded drivers"), "the last section starts closed");
+    h.get_by_label("Go to section").click();
+    h.run_steps(4);
+    // the menu's entry, not the section's own title far below the window
+    h.query_all_by_label("Kernel, distribution & drivers")
+        .find(|n| n.rect().max.y < 480.0)
+        .expect("the menu entry is inside the window")
+        .click();
+    h.run_steps(60);
+    let y = h.get_by_label("Kernel, distribution & drivers").rect().min.y;
+    assert!((0.0..240.0).contains(&y), "the section's title is near the top: {y}");
+    assert!(has(&h, "Loaded drivers"), "{:?}", texts(&h));
+}
+
 /// Renders screenshots of states the `--screenshot` command cannot reach when `HYPSICARE_SHOT_DIR` is set.
 #[test]
 fn screenshots_of_view_states_when_asked() {
@@ -524,5 +570,98 @@ fn screenshots_of_view_states_when_asked() {
             let img = h.render().expect("render");
             img.save(dir.join(format!("hardware-{case}-{name}.png"))).expect("save png");
         }
+    }
+}
+
+/// Whether every node labelled `label` is drawn whole: none is scrolled out of a box inside the page.
+fn all_wholly_shown(h: &Harness<'static, World>, label: &str) -> bool {
+    let shown: Vec<(egui::Rect, egui::Rect)> = h.ctx.viewport(|v| {
+        v.prev_pass.widgets.layers().flat_map(|(_, l)| l.iter().map(|w| (w.rect, w.interact_rect))).collect()
+    });
+    let mut nodes = h.query_all_by_label(label).peekable();
+    nodes.peek().is_some()
+        && nodes.all(|n| {
+            let r = n.rect();
+            shown.iter().any(|(w, s)| (w.min - r.min).length() < 1.0 && s.height() >= w.height() - 0.5)
+        })
+}
+
+#[test]
+fn a_short_list_is_shown_in_full_at_medium_and_narrow_widths() {
+    for width in [320.0, 480.0, 640.0, 870.0] {
+        let mut h = harness_with(HardwareView::demo(), (width, 9000.0), ThemeKind::Dark, true);
+        expand_all(&mut h);
+        h.run_steps(30);
+        for address in [
+            "0000:00:00.0",
+            "0000:00:01.3",
+            "0000:00:03.1",
+            "0000:04:00.0",
+            "0000:08:00.0",
+            "0000:08:00.1",
+            "0000:0a:00.0",
+        ] {
+            assert!(all_wholly_shown(&h, address), "{width}: {address} is missing or in a box");
+        }
+        assert!(all_wholly_shown(&h, "degraded"), "{width}");
+        let over = past_the_sides(&h, f64::from(width));
+        assert!(over.is_empty(), "{width}: {over:?}");
+    }
+}
+
+#[test]
+fn a_medium_width_keeps_the_table_and_says_which_columns_it_left_out() {
+    let mut h = harness_with(HardwareView::demo(), (870.0, 3600.0), ThemeKind::Dark, true);
+    expand_all(&mut h);
+    h.run_steps(30);
+    assert_eq!(h.query_all_by_label("Link now").count(), 1, "one table, one header");
+    assert!(has_part(&h, "Hidden at this width: "), "{:?}", texts(&h));
+    // the value left out is in the tooltip of the row's first value
+    assert!(!has_part(&h, "VGA compatible control"));
+    let address = h.query_all_by_label("0000:08:00.0").last().expect("the PCIe row").rect();
+    h.hover_at(address.center());
+    h.run_steps(20);
+    assert!(has_part(&h, "VGA compatible control"), "{:?}", texts(&h));
+}
+
+#[test]
+fn a_wide_window_uses_columns_and_keeps_running_text_narrow() {
+    let mut h = harness_with(HardwareView::demo(), (2300.0, 3600.0), ThemeKind::Dark, true);
+    expand_all(&mut h);
+    h.run_steps(30);
+    let text = h.get_by_label_contains("readable by root only. Hypsicare can read them").rect();
+    assert!(text.width() < 800.0, "{text:?}");
+    let mut drivers = h.query_all_by_label("PCI address").map(|n| n.rect());
+    let first = drivers.next().expect("a GPU card");
+    assert!(drivers.any(|r| (r.min.y - first.min.y).abs() < 1.0), "the GPU cards are side by side");
+    let over = past_the_sides(&h, 2300.0);
+    assert!(over.is_empty(), "{over:?}");
+}
+
+/// A real machine has far more modules than the demo: the long list scrolls in a box that says so, in the wide
+/// form and in the narrow one, and nothing reaches past the sides.
+#[test]
+fn a_long_list_scrolls_in_a_box_that_says_so() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hypsicare-inventory/tests/fixtures/amd-desktop-nvidia");
+    for width in [320.0, 870.0, 1280.0] {
+        let copy = tempfile::tempdir().expect("tempdir");
+        let root = copy.path().join("root");
+        let done = std::process::Command::new("cp").arg("-a").arg(&fixture).arg(&root).status().expect("cp");
+        assert!(done.success());
+        let extra: String = (0..150).map(|i| format!("demo_mod_{i:03} 16384 0 - Live 0x0000000000000000\n")).collect();
+        let modules = root.join("proc/modules");
+        let text = std::fs::read_to_string(&modules).expect("modules");
+        std::fs::write(&modules, text + &extra).expect("write modules");
+        let home = Home::new(true);
+        let view = HardwareView::over_fixture(SysRoot::new(root), home.paths.clone());
+        let mut h = harness_with(view, (width, 6000.0), ThemeKind::Dark, false);
+        expand_all(&mut h);
+        h.run_steps(30);
+        assert!(has_part(&h, "modules: scroll inside the box for more"), "{width}: {:?}", texts(&h));
+        let over = past_the_sides(&h, f64::from(width));
+        assert!(over.is_empty(), "{width}: {over:?}");
+        // the box holds the list: the last module is not on screen until the box is scrolled
+        assert!(!all_wholly_shown(&h, "demo_mod_149"), "{width}");
     }
 }

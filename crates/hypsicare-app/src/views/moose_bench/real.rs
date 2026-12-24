@@ -2,23 +2,26 @@
 //!
 //! A benchmark renders offscreen at its preset resolution on the device eframe created, through
 //! `hypsicare-gpu`'s [`MooseBench`]. The test runs on the shared test runner's thread (never the UI
-//! thread). Device loss on a device owned by the GUI toolkit is detected through the error scopes the
-//! benchmark pushes around its frames; `FaultIndicators::attach` is deliberately not called because eframe
-//! owns device loss handling. Only the surface reconfiguration race is recovered here.
+//! thread). GPU errors are collected by the error scopes the benchmark pushes around its frames and by the
+//! uncaptured-error handler installed here. Device loss is not reported by either on a device owned by the GUI
+//! toolkit: `FaultIndicators::attach` is deliberately not called because eframe owns device loss handling, so
+//! a lost device shows as a run that fails when it waits for the GPU. Only the surface reconfiguration race is
+//! recovered here.
 
 use super::backend::{AdapterFacts, MooseBackend, PreparedRun, RunRequest};
 use super::model::Mode;
 use super::tap::{RunTap, TappedTest};
 use eframe::egui_wgpu::RenderState;
 use hypsicare_core::{
-    CancelToken, DiagnosticTest, Missing, Reading, TestKind, TestResult, TestRunId, TestSink, TestSpec, Timestamp,
-    Verdict,
+    CancelToken, DiagnosticTest, Missing, Reading, SCENE_REVISION_NOTE, TestKind, TestResult, TestRunId, TestSink,
+    TestSpec, Timestamp, Verdict,
 };
 use hypsicare_gpu::bench::{MooseBench, integrity_settings, run_integrity_pass};
 use hypsicare_gpu::device::{FaultIndicators, GpuAdapterInfo, GpuHandle};
 use hypsicare_gpu::error::GpuError;
 use hypsicare_gpu::moose::mesh::MeshQuality;
 use hypsicare_gpu::moose::render::MooseAssets;
+use hypsicare_gpu::moose::scene::SCENE_REVISION;
 use std::sync::Arc;
 
 /// Hypsi Bench on the graphics device of the window.
@@ -45,13 +48,13 @@ impl GpuBackend {
     /// A backend on `state`'s device and queue.
     #[must_use]
     pub fn new(state: RenderState) -> Self {
-        let faults = FaultIndicators::new();
+        let faults = FaultIndicators::sharing(Arc::clone(&crate::app::SURFACE_GATE));
         let worker = Arc::clone(&faults);
         state.device.on_uncaptured_error(Arc::new(move |error| {
             if surface_busy(&error) {
-                // eframe retries an outdated surface on the next repaint.
+                // The next frame of the window configures the surface again, with the run held back.
                 // Do not wait or submit from inside the device callback.
-                worker.request_surface_retry();
+                crate::app::surface_busy_seen();
                 eprintln!("Hypsi Bench: yielding the GPU queue for window reconfiguration");
             } else {
                 // Surface loss during teardown is handled by the window loop.
@@ -147,14 +150,20 @@ impl DiagnosticTest for IntegrityTest {
     fn run(&mut self, cancel: &CancelToken, sink: &dyn TestSink) -> TestResult {
         let run = TestRunId::generate();
         let started = Timestamp::now();
+        // Errors are this run's own, and they count whether or not the pass itself went through.
+        let base = self.gpu.faults.start_run();
         let progress = |phase: &str, fraction: f32| {
+            let f = self.gpu.faults.since(&base);
             sink.progress(hypsicare_core::TestProgress {
                 run: run.clone(),
                 ts: Timestamp::now(),
                 fraction: Some(fraction),
                 phase: phase.to_string(),
                 errors: 0,
-                metrics: Vec::new(),
+                metrics: vec![
+                    ("faults.uncaptured_errors".into(), f.uncaptured_errors as f64),
+                    ("faults.device_lost".into(), if f.device_lost { 1.0 } else { 0.0 }),
+                ],
             });
         };
         progress("building scene", 0.0);
@@ -164,13 +173,12 @@ impl DiagnosticTest for IntegrityTest {
         };
         progress("integrity pass", 0.4);
         let settings = integrity_settings(MeshQuality::High);
-        match run_integrity_pass(&self.gpu, &assets, Some(&settings), self.threads, cancel, None) {
+        let mut r = match run_integrity_pass(&self.gpu, &assets, Some(&settings), self.threads, cancel, None) {
             Ok(rep) => {
                 let note = rep.note();
                 let finding = rep.to_finding(Some(run.clone()));
                 let verdict =
                     if finding.is_some() { Verdict::ProblemsDetected { count: 1 } } else { Verdict::CompletedNoErrors };
-                progress("finished", 1.0);
                 let mut r = finish(&run, &self.spec, started, verdict, vec![note], finding.into_iter().collect());
                 r.scores.push(hypsicare_core::Score {
                     name: "Integrity pass mismatching pixels".into(),
@@ -181,7 +189,31 @@ impl DiagnosticTest for IntegrityTest {
                 r
             }
             Err(e) => finish(&run, &self.spec, started, map_error(e), Vec::new(), Vec::new()),
+        };
+        let faults = self.gpu.faults.since(&base);
+        if faults.device_lost || faults.uncaptured_errors > 0 {
+            r.notes.push(format!(
+                "GPU fault indicators: device lost = {}, uncaptured errors = {} ({} validation, {} out-of-memory). {}",
+                faults.device_lost,
+                faults.uncaptured_errors,
+                faults.validation_errors,
+                faults.out_of_memory_errors,
+                faults.messages.join("; ")
+            ));
         }
+        if faults.device_lost && !matches!(r.verdict, Verdict::Failed { .. }) {
+            r.verdict = Verdict::Failed { reason: "the GPU device was lost during the integrity pass".into() };
+        } else if faults.uncaptured_errors > 0 && matches!(r.verdict, Verdict::CompletedNoErrors) {
+            r.verdict = Verdict::Failed {
+                reason: format!(
+                    "{} GPU error(s) were reported during the integrity pass: {}",
+                    faults.uncaptured_errors,
+                    faults.messages.join("; ")
+                ),
+            };
+        }
+        progress("finished", 1.0);
+        r
     }
 }
 
@@ -204,6 +236,7 @@ fn finish(
 ) -> TestResult {
     let mut r = TestResult::with_verdict(run.clone(), spec.clone(), started, Timestamp::now(), verdict);
     r.notes = notes;
+    r.notes.push(format!("{SCENE_REVISION_NOTE}{SCENE_REVISION}"));
     r.findings = findings;
     r
 }
@@ -261,6 +294,50 @@ mod tests {
         assert!(surface_busy(&wrapped(ConfigureSurfaceError::GpuWaitTimeout)));
         assert!(!surface_busy(&wrapped(ConfigureSurfaceError::InvalidSurface)));
         assert!(!surface_busy(&wrapped(ConfigureSurfaceError::ZeroArea)));
+    }
+
+    /// Records an error on `faults` when the pass starts, and keeps the last fault figure reported.
+    struct ErrorDuringPass<'a> {
+        faults: &'a FaultIndicators,
+        reported: parking_lot::Mutex<f64>,
+    }
+
+    impl TestSink for ErrorDuringPass<'_> {
+        fn progress(&self, p: hypsicare_core::TestProgress) {
+            if p.phase == "integrity pass" {
+                let description = "recorded by the test".to_string();
+                let source = Box::new(std::io::Error::other("x"));
+                self.faults.record_error(&eframe::wgpu::Error::Validation { source, description });
+            }
+            if let Some((_, v)) = p.metrics.iter().find(|(k, _)| k == "faults.uncaptured_errors") {
+                *self.reported.lock() = *v;
+            }
+        }
+        fn mismatch(&self, _m: hypsicare_core::TestMismatch) {}
+        fn note(&self, _s: String) {}
+    }
+
+    #[test]
+    fn a_gpu_error_during_the_integrity_pass_on_its_own_fails_it() {
+        use hypsicare_gpu::device::{AdapterSelect, create_headless_device};
+        let _vulkan = crate::views::moose_bench::tests::VULKAN.lock();
+        let Ok(ctx) = create_headless_device(&AdapterSelect::Software) else {
+            eprintln!("skipped: no software Vulkan adapter");
+            return;
+        };
+        let gpu = GpuHandle::from_context(&ctx);
+        let faults = Arc::clone(&gpu.faults);
+        // one from before the run is not this run's
+        let source = Box::new(std::io::Error::other("x"));
+        faults.record_error(&eframe::wgpu::Error::Validation { source, description: "earlier".into() });
+        let spec = TestSpec::new(TestKind::GpuMooseBench, "integrity");
+        let mut test = IntegrityTest { gpu, spec, threads: 2 };
+        let sink = ErrorDuringPass { faults: &faults, reported: Default::default() };
+        let r = test.run(&CancelToken::new(), &sink);
+        assert!(matches!(&r.verdict, Verdict::Failed { reason } if reason.starts_with("1 GPU error(s)")), "{r:?}");
+        assert!(r.notes.iter().any(|n| n.contains("uncaptured errors = 1") && n.contains("recorded by the test")));
+        assert!(r.notes.iter().any(|n| n.contains("bit-identical")), "{:?}", r.notes);
+        assert_eq!(*sink.reported.lock(), 1.0, "the card counts from the reported figure");
     }
 
     #[test]

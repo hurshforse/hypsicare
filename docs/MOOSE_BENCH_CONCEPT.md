@@ -2,26 +2,86 @@
 
 ![Feather close-up](../assets/artwork/hypsi-feathers.png)
 
-The live preview and timed renderer draw a procedural Hypsilophodon based on the Hypsicare logo.
-The sculpture leaves the thighs and tail unmarked. Drag the preview to rotate, or choose **Feather detail**
-to pause at the overlapping back feathers. Timed runs always use the fixed turntable camera.
+The live preview and the timed renderer draw a procedural, feathered Hypsilophodon based on the Hypsicare
+logo, standing on a turntable over a glossy floor in front of a deep blue studio backdrop. The logo's plaster and
+heartbeat line are not drawn: the thighs and tail are unmarked. Nothing is loaded from model or texture files,
+and the same settings give the same picture.
 
-| Preset | Main feather grid | Strands | Frames |
-| --- | --- | --- | --- |
-| 720p | 16 × 16 | 150,000 | 1,800 |
-| 1080p | 24 × 20 | 600,000 | 1,800 |
-| 1440p | 36 × 28 | 2,000,000 | 3,600 |
-| 4K | 56 × 36 | 6,000,000 | 3,600 |
+## The animal
 
-Each grid follows a curved shaft with tapered, scalloped edges. Simulated strands grow on the vanes.
-The pixel shader adds angled barbs, fine filaments and directional sheen. Custom settings allow independent
-mesh and density changes up to 16 million strands. Compare runs using the same scene and settings.
+* 5,110 separate feathers at every mesh quality over a skin: small overlapping contour feathers with blunt,
+  merged tips on the body, neck and head; longer pointed scapulars and wing feathers with light tips; fan feathers
+  a little lighter towards the tip and tail quills a little lighter along the ridge; gold shoulder patches and
+  crest; a bright green cheek under a teal crown; a cream throat and belly.
+* Beak, claws, toe scales, brows, eyes and lids are solid meshes.
+* Barb strands lie on the feathers and fray their edges. A quarter are guard barbs, three quarters underfur.
+  The pixel shader adds finer barbs, clumps, a shaft and a little splitting on each vane.
 
-The internal view ID remains `moose_bench`. Old preset identifiers are retained for saved configurations.
+## Presets
+
+| Preset | Resolution | MSAA | Frames | Mesh quality | Mesh triangles | Strands (guard) | Guides | Segments simulated, drawn (guard / underfur) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 720p | 1280x720 | x2 | 1,800 | Low | 329,074 | 150,000 (37,500) | 4,687 | 4, 2 / 2 |
+| 1080p | 1920x1080 | x4 | 1,800 | Medium | 543,024 | 600,000 (150,000) | 18,750 | 6, 2 / 2 |
+| 1440p | 2560x1440 | x4 | 3,600 | High | 684,000 | 2,000,000 (500,000) | 62,500 | 8, 3 / 2 |
+| 4K | 3840x2160 | x8 | 3,600 | Ultra | 699,200 | 6,000,000 (1,500,000) | 187,500 | 8, 4 / 3 |
+
+| Preset | Simulation | Shadows | Reflection | Lighting | GPU memory |
+| --- | --- | --- | --- | --- | --- |
+| 720p | Guard | key, 1024 | off | Basic (1 shadow tap) | 57 MiB |
+| 1080p | Guard | key, 2048 | body | High (4x4 filter) | 201 MiB |
+| 1440p | Full | key and rims, 2048 | body and fur | High | 442 MiB |
+| 4K | Full | key and rims, 4096 | body and fur | High | 1,547 MiB |
+
+A device that does not offer the sample count uses a lower one and says so in the run's notes. Custom settings
+allow other mesh, density (up to 16 million strands), resolution and quality choices. Compare runs only with the
+same scene and settings.
+
+## Camera and the user's view
+
+The benchmark camera is fixed: eye (0, 1.45, 6.6) m, looking at (0, 1.28, 0) m, vertical field of view
+30.5 degrees. The turntable makes one revolution in 3,600 frames (one minute at 60 frames per second); the frame
+number alone decides the angle and the air.
+
+In the live picture the model can be grabbed: drag turns and tilts it, Shift-drag moves it, Ctrl+wheel zooms,
+double-click or "Reset view" returns. Pitch runs from -8 to +70 degrees from the benchmark camera's, zoom from
+about 0.7x to 3x; while the model is held the turntable does not carry it away. "Feather detail" moves the view
+close to the shoulder. The view changes only what is drawn: the strand simulation never sees it.
+
+**A moved view and scores.** This can also be done during a timed run. A moved view changes the work (zoomed
+in, the animal covers more pixels, barbs get more segments and none are skipped for facing away), so such a run
+says in its notes how many frames were drawn from a moved view and that its frame rates are not comparable with
+other runs. An untouched run draws exactly the benchmark camera.
+
+From the benchmark's own view, barbs facing well away from the camera are not drawn, and guard barbs much
+narrower than a pixel (at 720p and 1080p above all) are drawn shortened.
+
+The idle preview on a discrete graphics card is drawn at 1280x720, 1920x1080 or 2560x1440, depending on the size
+of the picture: High mesh, 28,500 strands, MSAA x4 (x2 at 2560x1440), one 2048 shadow map and body reflection. On
+any other adapter, or when the page is opened during a run, it is a small scene at 640x360: Low mesh, 18,000
+strands, MSAA x2, one 1024 shadow map, no reflection.
+
+## A run
+
+60 untimed warm-up frames, then the preset's frames rendered offscreen with two frames in flight. Results are
+average FPS, 1 % and 0.1 % lows, average, 99th percentile and worst frame time, and the frame count, with
+sensor readings where the driver gives them. After the frames, an integrity pass renders a fixed frame twice at
+480x270 on fresh resources and compares the two bit for bit; a difference is a suspected fault, not a verified
+one. A stress run repeats the scene, optionally alternating load and idle, for at most one hour unless a
+duration is set. A run stops itself above 90 C where the driver reports the temperature.
+
+Scores are comparable only between builds that draw the same scene. The feathered model replaced an earlier
+scene, so scores from earlier builds must not be compared with these.
+
+The internal view ID remains `moose_bench`. Old preset identifiers are retained for saved configurations. How the
+shaders work is in [SHADERS.md](SHADERS.md).
 
 ## Archived moose concept
 
-The following is the historical design for the retired scene.
+The following is the historical design for the retired scene (a moose). **It does not describe the present
+program.** Source comments that cite "concept" sections 3 to 5 and 7 to 9 (anatomy, pose, coat, simulation, lights
+and camera, benchmark definitions) refer to it, but the values have since changed; the sections above and
+[SHADERS.md](SHADERS.md) describe the present code.
 
 Original scene and artwork for Hypsicare's GPU benchmark. FurMark is the workload reference,
 AMD TressFX the technical reference for strand simulation; nothing is copied from either.

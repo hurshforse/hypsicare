@@ -6,7 +6,7 @@
 
 use crate::units::{format_seconds, format_utc_datetime};
 use crate::widgets::{sanitize_inline, verdict_text};
-use hypsicare_core::{Score, SessionId, TestKind, TestRunId, Verdict};
+use hypsicare_core::{Score, SessionId, TestKind, TestRunId, Verdict, view_was_moved};
 use std::cmp::Ordering;
 
 /// The presets a Stability run writes into the test name after a middle dot (`CPU stress · Quick check`).
@@ -26,6 +26,8 @@ pub struct RunKey {
 pub enum Role {
     /// Not picked.
     None,
+    /// Picked, with no second pick yet: which side it takes depends on the other.
+    Picked,
     /// The reference side.
     Baseline,
     /// The side under question.
@@ -38,6 +40,7 @@ impl Role {
     pub fn word(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::Picked => "picked",
             Self::Baseline => "baseline",
             Self::Candidate => "candidate",
         }
@@ -75,6 +78,9 @@ pub struct ResultRow {
     pub duration_open: bool,
     /// The recording id.
     pub session: String,
+    /// The view was moved during this (Hypsi Bench) run: its frame rates compare with nothing, so it cannot
+    /// be marked as a baseline. Read from the run's notes.
+    pub view_moved: bool,
     /// The baseline tag of the recording (`baseline: stock`), if the user marked one.
     pub tag: Option<String>,
     /// Errors recorded.
@@ -221,6 +227,9 @@ pub fn kind_label(kind: TestKind) -> &'static str {
         TestKind::StorageRead => "Storage read",
         TestKind::StorageIo => "Storage I/O",
         TestKind::StorageWrite => "Storage write",
+        TestKind::NetGuided => "Network check",
+        TestKind::NetThroughput => "Network throughput",
+        TestKind::OsResponsiveness => "OS responsiveness",
         other => other.name(),
     }
 }
@@ -280,52 +289,142 @@ pub fn date_text(ms: Option<i64>) -> String {
     ms.map_or_else(|| "\u{2014}".to_string(), format_utc_datetime)
 }
 
-/// The two picks of a comparison, newest pick last. A third pick drops the oldest; picking a picked row
-/// unpicks it.
+/// The two picks of a comparison. A third pick drops the earlier one; picking a picked row unpicks it.
+///
+/// Which pick is the baseline does not follow from the order of picking: a run that carries a baseline mark is
+/// the baseline, otherwise the older of the two is, and Swap exchanges them (see [`Picks::arrange`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Picks {
+    /// In the order they were picked.
     keys: Vec<RunKey>,
+    /// Marks and start times make the later pick the baseline.
+    later_is_baseline: bool,
+    /// The user pressed Swap for this pair.
+    swapped: bool,
+    /// The first pick is the run to judge (the user came to compare it with an earlier one).
+    as_candidate: bool,
+    /// The baseline marks of the two picks when the sides were last decided.
+    marks: Option<[bool; 2]>,
+    /// The run of this pair that was marked while it was picked.
+    marked_here: Option<RunKey>,
+    /// A mark that was just written for this run and has not been seen in the loaded runs yet.
+    just_marked: Option<RunKey>,
 }
 
 impl Picks {
     /// Toggles `key`.
     pub fn toggle(&mut self, key: RunKey) {
+        self.new_pair();
         if let Some(i) = self.keys.iter().position(|k| *k == key) {
             self.keys.remove(i);
+            self.as_candidate = false;
             return;
         }
         if self.keys.len() == 2 {
             self.keys.remove(0);
+            self.as_candidate = false;
         }
         self.keys.push(key);
     }
 
+    /// Forgets what was decided about the sides of the pair.
+    fn new_pair(&mut self) {
+        self.later_is_baseline = false;
+        self.swapped = false;
+        self.marks = None;
+        self.marked_here = None;
+        self.just_marked = None;
+    }
+
+    /// A baseline mark was written for `key`: it becomes the baseline of the pair, also when it had a mark before.
+    pub fn note_marked(&mut self, key: &RunKey) {
+        if self.keys.contains(key) {
+            self.just_marked = Some(key.clone());
+        }
+    }
+
+    /// Picks `key` alone, as the run to be compared with an earlier one.
+    pub fn pick_candidate(&mut self, key: RunKey) {
+        self.clear();
+        self.keys.push(key);
+        self.as_candidate = true;
+    }
+
+    /// Decides which side is which from what is known about each pick: its start time and whether it is
+    /// marked as a baseline. A marked run is the baseline; otherwise the older run is, and where both or
+    /// neither are marked and the times cannot tell, a run the user came to compare stays the candidate.
+    /// A change of the marks decides the sides anew: a Swap made before it is dropped, and a run marked while
+    /// it is picked is the baseline even when the other one was marked already. While a pick is not known
+    /// (the runs are being read again) nothing changes.
+    pub fn arrange(&mut self, facts: impl Fn(&RunKey) -> Option<(Option<i64>, bool)>) {
+        let [first, later] = self.keys.as_slice() else { return };
+        let (Some((a, a_marked)), Some((b, b_marked))) = (facts(first), facts(later)) else { return };
+        let marks = [a_marked, b_marked];
+        if let Some(before) = self.marks
+            && before != marks
+        {
+            self.swapped = false;
+            self.marked_here = match (before, marks) {
+                ([false, _], [true, true]) => Some(first.clone()),
+                ([_, false], [true, true]) => Some(later.clone()),
+                _ => None,
+            };
+        }
+        if self.just_marked.as_ref().is_some_and(|k| if k == first { a_marked } else { b_marked }) {
+            self.swapped = false;
+            self.marked_here = self.just_marked.take();
+        }
+        self.marks = Some(marks);
+        self.later_is_baseline = match marks {
+            [false, true] => true,
+            [true, false] => false,
+            _ => match (self.marked_here.as_ref(), a, b) {
+                (Some(k), ..) => k == later,
+                (None, Some(a), Some(b)) if a != b => b < a,
+                _ => self.as_candidate,
+            },
+        };
+    }
+
     /// Exchanges baseline and candidate.
     pub fn swap(&mut self) {
-        self.keys.reverse();
+        self.swapped = !self.swapped;
     }
 
     /// Unpicks everything.
     pub fn clear(&mut self) {
-        self.keys.clear();
+        *self = Self::default();
     }
 
-    /// Every picked run, baseline first.
+    /// Every picked run in the order of picking.
     #[must_use]
     pub fn keys(&self) -> &[RunKey] {
         &self.keys
     }
 
+    /// Every picked run, baseline first.
+    #[must_use]
+    pub fn ordered(&self) -> Vec<RunKey> {
+        match (self.baseline(), self.candidate()) {
+            (Some(b), Some(c)) => vec![b.clone(), c.clone()],
+            _ => self.keys.clone(),
+        }
+    }
+
+    fn side(&self, candidate: bool) -> Option<&RunKey> {
+        (self.keys.len() == 2).then(|| &self.keys[usize::from(candidate ^ self.later_is_baseline ^ self.swapped)])
+    }
+
     /// The reference side.
     #[must_use]
     pub fn baseline(&self) -> Option<&RunKey> {
-        (self.keys.len() == 2).then(|| &self.keys[0])
+        self.side(false)
     }
 
     /// The side under question.
     #[must_use]
     pub fn candidate(&self) -> Option<&RunKey> {
-        (self.keys.len() == 2).then(|| &self.keys[1])
+        self.side(true)
     }
 
     /// Both sides, if two rows are picked.
@@ -346,19 +445,27 @@ impl Picks {
         self.keys.is_empty()
     }
 
-    /// The role of a run: with a single pick it is the baseline-to-be.
+    /// The role of a run.
     #[must_use]
     pub fn role(&self, key: &RunKey) -> Role {
-        match self.keys.iter().position(|k| k == key) {
-            Some(0) => Role::Baseline,
-            Some(_) => Role::Candidate,
-            None => Role::None,
+        if !self.keys.contains(key) {
+            Role::None
+        } else if self.baseline() == Some(key) {
+            Role::Baseline
+        } else if self.candidate() == Some(key) || self.as_candidate {
+            Role::Candidate
+        } else {
+            Role::Picked
         }
     }
 
-    /// Drops picks that are no longer among `rows` (after a reload).
-    pub fn retain_in(&mut self, rows: &[ResultRow]) {
-        self.keys.retain(|k| rows.iter().any(|r| r.key == *k));
+    /// Drops picks that `keep` no longer knows (after a reload).
+    pub fn retain(&mut self, keep: impl Fn(&RunKey) -> bool) {
+        let n = self.keys.len();
+        self.keys.retain(|k| keep(k));
+        if self.keys.len() != n {
+            self.new_pair();
+        }
     }
 }
 
@@ -386,6 +493,24 @@ pub fn by_duration(a: &ResultRow, b: &ResultRow) -> Ordering {
     a.duration_ms.cmp(&b.duration_ms)
 }
 
+/// Why a run whose view was moved has no rankable score (the start of its hover text).
+pub const VIEW_MOVED_REASON: &str =
+    "The view was moved during this run, so its frame rates are not comparable with other runs.";
+
+/// The score column of a run: its text, its sort value and its hover text. A run whose view was moved keeps
+/// its figures, marked, but has no sort value, so it is not ranked.
+#[must_use]
+pub(super) fn score_cells(scores: &[Score], notes: &[String]) -> (Option<String>, Option<f64>, String) {
+    let first = scores.first();
+    let all = scores.iter().map(score_text).collect::<Vec<_>>().join("\n");
+    if view_was_moved(notes) {
+        let text = first.map(|s| format!("{} (view moved)", score_text(s)));
+        (text, None, format!("{VIEW_MOVED_REASON}\n{all}"))
+    } else {
+        (first.map(score_text), first.map(|s| s.value).filter(|v| v.is_finite()), all)
+    }
+}
+
 /// The session text of a run that no recording holds.
 pub const NOT_RECORDED: &str = "not recorded";
 
@@ -396,7 +521,7 @@ impl ResultRow {
     #[must_use]
     pub fn from_unrecorded(r: &hypsicare_core::TestResult) -> Self {
         let (test, preset) = split_name(&crate::widgets::sanitize_inline(&r.spec.name, 80));
-        let first = r.scores.first();
+        let (score, score_value, score_hover) = score_cells(&r.scores, &r.notes);
         let started = r.started.wall_ms;
         Self {
             key: RunKey { session: SessionId::new(0, 0), run: r.run.clone() },
@@ -407,12 +532,13 @@ impl ResultRow {
             preset: preset.unwrap_or("\u{2014}").to_string(),
             verdict: r.verdict.clone(),
             provisional: false,
-            score: first.map(score_text),
-            score_value: first.map(|s| s.value).filter(|v| v.is_finite()),
-            score_hover: r.scores.iter().map(score_text).collect::<Vec<_>>().join("\n"),
+            score,
+            score_value,
+            score_hover,
             duration_ms: Some(u64::try_from(r.ended.wall_ms.saturating_sub(started)).unwrap_or(0)),
             duration_open: false,
             session: NOT_RECORDED.to_string(),
+            view_moved: view_was_moved(&r.notes),
             tag: None,
             errors: match &r.verdict {
                 Verdict::VerifiedErrors { count } | Verdict::ProblemsDetected { count } => *count,
@@ -447,10 +573,41 @@ mod tests {
             duration_ms: Some(300_000),
             duration_open: false,
             session: format!("s{n}"),
+            view_moved: false,
             tag: None,
             errors: 0,
             role: Role::None,
         }
+    }
+
+    #[test]
+    fn a_saved_result_without_the_view_note_loads_and_ranks_as_before() {
+        use hypsicare_core::{TestResult, TestSpec, Timestamp};
+        let mut r = TestResult::with_verdict(
+            TestRunId("run-old".into()),
+            TestSpec::new(TestKind::GpuMooseBench, "Hypsi Bench: 1080p"),
+            Timestamp::new(1_000, 0),
+            Timestamp::new(61_000, 0),
+            Verdict::CompletedNoErrors,
+        );
+        r.scores = vec![Score { name: "Average FPS".into(), value: 120.0, unit: "fps".into(), higher_is_better: true }];
+        r.notes = vec!["Adapter: an older run".into()];
+        // As stored by the earlier version, without the newer optional field.
+        let mut json = serde_json::to_value(&r).expect("encode");
+        json.as_object_mut().expect("object").remove("findings");
+        let old: TestResult = serde_json::from_value(json).expect("decode");
+        let row = ResultRow::from_unrecorded(&old);
+        assert_eq!(row.score, Some(score_text(&old.scores[0])));
+        assert_eq!(row.score_value, Some(120.0));
+        assert_eq!(row.score_hover, score_text(&old.scores[0]));
+
+        let mut moved = old.clone();
+        moved.notes.push(format!("{}: 1 of 60 frames", hypsicare_core::VIEW_MOVED_NOTE));
+        let marked = ResultRow::from_unrecorded(&moved);
+        assert_eq!(marked.score, Some(format!("{} (view moved)", score_text(&old.scores[0]))));
+        assert_eq!(marked.score_value, None, "a moved run is not ranked");
+        assert!(marked.score_hover.starts_with(VIEW_MOVED_REASON), "{}", marked.score_hover);
+        assert_eq!(by_score(&marked, &row), Ordering::Less);
     }
 
     #[test]
@@ -506,7 +663,7 @@ mod tests {
         assert!(p.pair().is_none());
         p.toggle(key(1));
         assert!(p.pair().is_none(), "one pick is not a comparison");
-        assert_eq!(p.role(&key(1)), Role::Baseline);
+        assert_eq!(p.role(&key(1)), Role::Picked);
         p.toggle(key(2));
         assert_eq!(p.pair(), Some((key(1), key(2))));
         assert_eq!(p.role(&key(2)), Role::Candidate);
@@ -533,9 +690,33 @@ mod tests {
         let mut p = Picks::default();
         p.toggle(key(1));
         p.toggle(key(2));
-        p.retain_in(&[row(2, Verdict::CompletedNoErrors, TestKind::Ram)]);
+        p.retain(|k| *k == key(2));
         assert_eq!(p.len(), 1);
-        assert_eq!(p.role(&key(2)), Role::Baseline);
+        assert_eq!(p.role(&key(2)), Role::Picked);
+    }
+
+    #[test]
+    fn the_older_or_the_marked_run_is_the_baseline_whatever_was_picked_first() {
+        let facts =
+            |marked: u32| move |k: &RunKey| (1..=2).find(|n| *k == key(*n)).map(|n| (Some(i64::from(n)), n == marked));
+        let mut p = Picks::default();
+        p.toggle(key(2));
+        p.toggle(key(1));
+        p.arrange(facts(0));
+        assert_eq!(p.pair(), Some((key(1), key(2))), "older is the baseline");
+        p.swap();
+        p.arrange(facts(0));
+        assert_eq!(p.pair(), Some((key(2), key(1))), "Swap survives a reload");
+        p.clear();
+        p.toggle(key(1));
+        p.toggle(key(2));
+        p.arrange(facts(2));
+        assert_eq!(p.pair(), Some((key(2), key(1))), "the marked run is the baseline");
+        p.pick_candidate(key(2));
+        assert_eq!(p.role(&key(2)), Role::Candidate);
+        p.toggle(key(1));
+        p.arrange(facts(0));
+        assert_eq!(p.pair(), Some((key(1), key(2))));
     }
 
     #[test]
@@ -608,5 +789,95 @@ mod tests {
         a.duration_ms = None;
         assert_eq!(by_duration(&a, &b), Ordering::Less);
         assert_eq!(by_date(&a, &b), Ordering::Less);
+    }
+
+    fn named(n: &str) -> RunKey {
+        RunKey { session: SessionId::new(1, 1), run: TestRunId(n.to_string()) }
+    }
+
+    /// `facts` for two runs: `a` is the older one.
+    fn marked(a: bool, b: bool) -> impl Fn(&RunKey) -> Option<(Option<i64>, bool)> {
+        move |k| Some(if *k == named("a") { (Some(1), a) } else { (Some(2), b) })
+    }
+
+    #[test]
+    fn a_mark_made_after_a_swap_decides_the_sides_and_a_later_swap_still_works() {
+        for (first, second) in [("a", "b"), ("b", "a")] {
+            for newly in ["a", "b"] {
+                let mut p = Picks::default();
+                p.toggle(named(first));
+                p.toggle(named(second));
+                p.arrange(marked(false, false));
+                p.swap();
+                assert_eq!(p.baseline(), Some(&named("b")));
+                let after = marked(newly == "a", newly == "b");
+                p.arrange(&after);
+                assert_eq!(p.baseline(), Some(&named(newly)), "picked {first} then {second}, {newly} marked");
+                // a reload in between knows nothing and changes nothing
+                p.arrange(|_| None);
+                p.arrange(&after);
+                assert_eq!(p.baseline(), Some(&named(newly)));
+                p.swap();
+                p.arrange(&after);
+                assert_eq!(p.candidate(), Some(&named(newly)));
+            }
+        }
+    }
+
+    #[test]
+    fn marking_the_second_run_as_well_makes_it_the_baseline() {
+        for (old, new) in [("a", "b"), ("b", "a")] {
+            let mut p = Picks::default();
+            p.toggle(named("a"));
+            p.toggle(named("b"));
+            let one = marked(old == "a", old == "b");
+            p.arrange(&one);
+            p.swap();
+            let both = marked(true, true);
+            p.arrange(&both);
+            assert_eq!(p.baseline(), Some(&named(new)), "{old} was marked, then {new}");
+            p.arrange(&both);
+            assert_eq!(p.baseline(), Some(&named(new)), "and it stays so");
+        }
+    }
+
+    #[test]
+    fn a_run_opened_for_comparison_stays_the_candidate_when_times_cannot_tell() {
+        for time in [None, Some(5)] {
+            let mut p = Picks::default();
+            p.pick_candidate(named("a"));
+            p.toggle(named("b"));
+            p.arrange(|_| Some((time, false)));
+            assert_eq!(p.candidate(), Some(&named("a")), "{time:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod mark_again_tests {
+    use super::*;
+    fn key(n: &str) -> RunKey {
+        RunKey { session: SessionId::new(1, 1), run: TestRunId(n.to_string()) }
+    }
+    #[test]
+    fn marking_a_marked_run_again_after_a_swap_makes_it_the_baseline() {
+        let (a, b) = (key("a"), key("b"));
+        for marks in [[false, true], [true, true]] {
+            let facts = |k: &RunKey| Some((Some(if *k == a { 1 } else { 2 }), marks[usize::from(*k == b)]));
+            let mut p = Picks::default();
+            p.toggle(a.clone());
+            p.toggle(b.clone());
+            p.arrange(facts);
+            if p.baseline() == Some(&b) {
+                p.swap();
+            }
+            assert_eq!(p.baseline(), Some(&a));
+            p.note_marked(&b);
+            p.arrange(facts);
+            assert_eq!(p.baseline(), Some(&b));
+            p.swap();
+            p.arrange(facts);
+            assert_eq!(p.baseline(), Some(&a));
+        }
     }
 }

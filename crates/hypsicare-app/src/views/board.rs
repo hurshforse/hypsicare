@@ -13,8 +13,8 @@ use crate::theme::{self, SeriesKind, Tokens};
 use crate::units::{format_age_ms, format_utc_datetime};
 use crate::widgets::graph::{GraphSeries, TimeGraph, YAxis};
 use crate::widgets::{
-    StateHints, caption, chip, confidence_chip, describe_missing, page_title, reading_label, reading_value,
-    sanitize_inline, section_heading, severity_dot, state_label,
+    StateHints, caption, card_grid, chip, confidence_chip, describe_missing, page_header, prose, reading_label,
+    reading_value, sanitize_inline, section_heading, severity_dot, state_label, text_measure, text_width,
 };
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 use hypsicare_core::{Confidence, Finding, Missing, Novelty, Reading};
@@ -50,6 +50,19 @@ const REFRESH_SECS: f64 = 5.0;
 
 /// Width of a sensor sparkline.
 const SPARK_W: f32 = 120.0;
+
+/// Names up to this many characters share their line with the reading in a stacked sensor.
+const SHORT_NAME: usize = 14;
+/// Room for the longest mapping chip and the history line beside each other.
+const MAPPING_AND_SPARK: f32 = 380.0;
+
+/// The narrowest card that holds each table. Below it the same values are stacked, none is dropped.
+const EDAC_TABLE_MIN: f32 = 680.0;
+const AER_TABLE_MIN: f32 = 860.0;
+const MCE_TABLE_MIN: f32 = 520.0;
+/// From this page width the cards sit in two columns: each then has about 800 points inside, which holds a
+/// sensor table with the usual names. A card whose own table does not fit stacks its values.
+const TWO_COLUMNS_MIN: f32 = 1640.0;
 
 /// The Board view.
 #[derive(Default)]
@@ -114,27 +127,25 @@ impl BoardView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal(|ui| {
-            page_title(ui, "Board");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
-                    self.reload_wanted = true;
-                }
-                let synthetic = self.provider.as_ref().is_some_and(|p| p.synthetic());
-                let mut text = String::new();
-                if synthetic {
-                    text.push_str("Synthetic demo data \u{b7} ");
-                }
-                match self.data.value() {
-                    Some(b) => {
-                        text.push_str(&format!("read {}", format_age_ms(ctx.now_ms() - b.taken_ms)));
-                    }
-                    None if self.data.is_loading() => text.push_str("reading\u{2026}"),
-                    None => text.push_str("not read"),
-                }
-                ui.label(RichText::new(text).size(theme::SIZE_CAPTION).color(t.text_faint));
-            });
+        let synthetic = self.provider.as_ref().is_some_and(|p| p.synthetic());
+        let mut status = String::new();
+        if synthetic {
+            status.push_str("Synthetic demo data \u{b7} ");
+        }
+        match self.data.value() {
+            Some(b) => status.push_str(&format!("read {}", format_age_ms(ctx.now_ms() - b.taken_ms))),
+            None if self.data.is_loading() => status.push_str("reading\u{2026}"),
+            None => status.push_str("not read"),
+        }
+        status.push_str(" \u{b7} motherboard sensors and hardware error counters");
+        let mut refresh = false;
+        page_header(ui, &t, "Board", &status, |ui| {
+            refresh = ui
+                .button("Refresh")
+                .on_hover_text(format!("Reads again now. The page also reads every {REFRESH_SECS:.0} seconds."))
+                .clicked();
         });
+        self.reload_wanted |= refresh;
         ui.add_space(theme::SPACE);
         Frame::new()
             .fill(theme::Theme::alpha(t.accent, 18))
@@ -178,15 +189,19 @@ impl View for BoardView {
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
 
-        ui.add_space(theme::SPACE);
-        self.header(ui, ctx);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // the header scrolls with the page, so a short window is not all header
+        egui::ScrollArea::vertical().id_salt("board-page").auto_shrink([false, false]).show(ui, |ui| {
+            // room for the scroll bar
+            ui.set_width((ui.available_width() - 10.0).max(0.0));
+            ui.add_space(theme::SPACE);
+            self.header(ui, ctx);
             let Some(bundle) = self.data.value() else {
                 if let Some(e) = self.data.error() {
                     let t = ctx.tokens();
                     card(ui, &t, |ui| {
                         state_label(ui, &describe_missing(e, &StateHints::thing("board sensors")));
-                        caption(ui, sanitize_inline(&e.detail, 240));
+                        small_prose(ui, ctx.tokens().text_faint, sanitize_inline(&e.detail, 240));
+                        caption(ui, "Retry reads again. If it keeps failing, the reason is given above.");
                         if ui.button("Retry").clicked() {
                             self.reload_wanted = true;
                         }
@@ -220,8 +235,34 @@ pub(super) fn card(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) {
 
 pub(super) use crate::widgets::dim;
 
+/// [`prose`] at caption size: the same count of characters to a line, so a narrower cap.
+fn small_prose(ui: &mut Ui, color: egui::Color32, text: String) {
+    let w = (text_measure(ui) * theme::SIZE_CAPTION / theme::SIZE_BODY).min(ui.available_width());
+    ui.allocate_ui(vec2(w, 0.0), |ui| {
+        ui.set_max_width(w);
+        ui.add(egui::Label::new(RichText::new(text).size(theme::SIZE_CAPTION).color(color)).wrap());
+    });
+}
+
 fn head_cell(ui: &mut Ui, t: &Tokens, text: &str) {
-    ui.label(RichText::new(text).size(theme::SIZE_CAPTION).strong().color(t.text_dim));
+    let r = ui.label(RichText::new(text).size(theme::SIZE_CAPTION).strong().color(t.text_dim));
+    if let Some(help) = head_help(text) {
+        r.on_hover_text(help);
+    }
+}
+
+/// Plain words for the column headings that use jargon.
+fn head_help(head: &str) -> Option<&'static str> {
+    Some(match head {
+        "Limits" => "The lowest, highest and critical values the driver reports for the sensor",
+        "Mapping" => "Whether the name comes from the chip's driver or is only a numbered input",
+        "Corrected (CE)" => "Corrected errors: found and repaired by ECC",
+        "Uncorrected (UE)" => "Uncorrected errors: could not be repaired",
+        "Correctable" => "PCIe errors the link recovered from by itself",
+        "Non-fatal" => "Uncorrected PCIe errors that left the link usable",
+        "Fatal" => "Uncorrected PCIe errors that made the link unreliable",
+        _ => return None,
+    })
 }
 
 /// `1 error` / `7 errors`.
@@ -291,6 +332,7 @@ fn sparkline(ui: &mut Ui, ctx: &ViewCtx<'_>, ch: &SensorChannel) {
         w.points,
     )];
     ui.allocate_ui(vec2(SPARK_W, 26.0), |ui| {
+        ui.set_max_width(SPARK_W);
         TimeGraph::new(("board-spark", id), "sensor history", &series, (from as f64, to as f64))
             .height(24.0)
             .axes(false)
@@ -312,7 +354,7 @@ fn sensors(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                 section_heading(ui, "Sensors");
                 state_label(ui, &describe_missing(m, &StateHints::thing("hwmon sensor")));
                 if !m.detail.is_empty() {
-                    caption(ui, sanitize_inline(&m.detail, 240));
+                    small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 240));
                 }
             });
             return;
@@ -331,30 +373,132 @@ fn sensors(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         });
         return;
     }
-    for (kind, rows) in hw.grouped() {
-        card(ui, &t, |ui| {
-            ui.horizontal(|ui| {
-                section_heading(ui, kind.heading());
-                caption(ui, format!("{} reading{}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
-            });
-            ui.add_space(theme::SPACE);
-            egui::Grid::new(("board-sensors", kind.heading())).num_columns(5).striped(true).spacing([18.0, 6.0]).show(
-                ui,
-                |ui| {
-                    for h in ["Sensor", "Reading", "Limits", "History", "Mapping"] {
-                        head_cell(ui, &t, h);
-                    }
-                    ui.end_row();
-                    for (chip_info, ch) in rows {
-                        sensor_row(ui, ctx, chip_info, ch, prefs);
-                        ui.end_row();
-                    }
-                },
-            );
+    let groups = hw.grouped();
+    let columns = if ui.available_width() >= TWO_COLUMNS_MIN { 2 } else { 1 };
+    for pair in groups.chunks(columns) {
+        ui.columns(columns, |cols| {
+            for (col, (kind, rows)) in cols.iter_mut().zip(pair) {
+                // `columns` justifies its content, which would stretch the rows of a table
+                col.vertical(|ui| {
+                    card(ui, &t, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            section_heading(ui, kind.heading());
+                            caption(ui, format!("{} reading{}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
+                        });
+                        ui.add_space(theme::SPACE);
+                        // real sensor names and limits can be long: the table is used only when its widest row fits
+                        if ui.available_width() >= sensor_table_width(ui, rows, prefs) {
+                            egui::Grid::new(("board-sensors", kind.heading()))
+                                .num_columns(5)
+                                .striped(true)
+                                .spacing([18.0, 6.0])
+                                .show(ui, |ui| {
+                                    // a cell keeps its line: wrapped in a narrow column it would grow very tall
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    for h in ["Sensor", "Reading", "Limits", "History", "Mapping"] {
+                                        head_cell(ui, &t, h);
+                                    }
+                                    ui.end_row();
+                                    for (chip_info, ch) in rows {
+                                        sensor_row(ui, ctx, chip_info, ch, prefs);
+                                        ui.end_row();
+                                    }
+                                });
+                        } else {
+                            card_grid(ui, rows.len(), 270.0, 3, |ui, i| {
+                                let (chip_info, ch) = &rows[i];
+                                sensor_block(ui, ctx, chip_info, ch, prefs);
+                            });
+                        }
+                    })
+                });
+            }
         });
     }
 }
 
+/// The width the sensor table needs for its widest cells, each text measured at the size it is drawn at.
+/// It errs a little on the large side.
+fn sensor_table_width(ui: &Ui, rows: &[(&HwmonChip, &SensorChannel)], prefs: crate::units::UnitPrefs) -> f32 {
+    let measure = |text: &str, font: egui::FontId| {
+        ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x)
+    };
+    let body = |text: &str| text_width(ui, text, &egui::TextStyle::Body);
+    let small = |text: &str| measure(text, egui::FontId::proportional(theme::SIZE_CAPTION));
+    // a chip is its text a little over caption size, with a margin and a stroke
+    let chip_w = |text: &str| measure(text, egui::FontId::proportional(theme::SIZE_CAPTION + 0.5)) + 18.0;
+    let gap = ui.spacing().item_spacing.x;
+    // a value in the monospace face (a fixed stand-in, so the layout does not move with the reading), or a state
+    // glyph and the longest state words
+    let value = measure("00000.0 MHz", egui::FontId::monospace(theme::SIZE_BODY));
+    let state = body("needs permission") + theme::SIZE_BODY + gap;
+    let mut columns = ["Sensor", "Reading", "Limits", "History", "Mapping"].map(small);
+    for (chip_info, ch) in rows {
+        let source = format!("{} \u{b7} {}", sanitize_inline(&chip_info.name, 24), sanitize_inline(&chip_info.bus, 12));
+        let alarm = if ch.alarm.value() == Some(&true) { chip_w("driver alarm") + gap } else { 0.0 };
+        let limits = limits_text(ch, prefs).unwrap_or_else(|| "no limits reported".to_string());
+        let rail = if ch.rail_guess.is_some() { small("closest nominal rail: 12.0 V (guess)") } else { 0.0 };
+        let row = [
+            body(&sanitize_inline(&ch.display_name, 30)) + gap + small(&source),
+            if ch.value.is_unavailable() { state } else { value } + alarm,
+            small(&limits),
+            SPARK_W,
+            chip_w(mapping_chip_text(ch.mapping_confidence)).max(rail),
+        ];
+        for (c, w) in columns.iter_mut().zip(row) {
+            *c = c.max(w);
+        }
+    }
+    columns.iter().sum::<f32>() + 4.0 * 18.0
+}
+
+fn sensor_name(ui: &mut Ui, ch: &SensorChannel, strong: bool) {
+    let name = RichText::new(sanitize_inline(&ch.display_name, 30));
+    ui.label(if strong { name.strong() } else { name }).on_hover_text(sanitize_inline(&ch.display_name, 80));
+}
+
+fn sensor_source(ui: &mut Ui, t: &Tokens, chip_info: &HwmonChip) {
+    ui.label(
+        RichText::new(format!(
+            "{} \u{b7} {}",
+            sanitize_inline(&chip_info.name, 24),
+            sanitize_inline(&chip_info.bus, 12)
+        ))
+        .size(theme::SIZE_CAPTION)
+        .color(t.text_faint),
+    )
+    .on_hover_text(match &chip_info.driver {
+        Reading::Value(d) => format!("Driver chip and bus. Driver: {}", sanitize_inline(d, 40)),
+        Reading::Unavailable(_) => "Driver chip and bus. Driver unknown".to_string(),
+    });
+}
+
+fn sensor_reading(ui: &mut Ui, t: &Tokens, ch: &SensorChannel, prefs: crate::units::UnitPrefs) {
+    let hints = StateHints { thing: Some("this sensor"), source: Some(&ch.source), ..StateHints::default() };
+    reading_value(ui, &ch.value, ch.kind.unit(), prefs, &hints);
+    if ch.alarm.value() == Some(&true) {
+        chip(ui, "driver alarm", t.warn, false)
+            .on_hover_text("The driver raised this channel's alarm flag (a limit was crossed).");
+    }
+}
+
+fn sensor_limits(ui: &mut Ui, t: &Tokens, ch: &SensorChannel, prefs: crate::units::UnitPrefs) {
+    match limits_text(ch, prefs) {
+        Some(text) => dim(ui, t, text),
+        None => {
+            caption(ui, "no limits reported");
+        }
+    };
+}
+
+fn sensor_mapping(ui: &mut Ui, t: &Tokens, ch: &SensorChannel) {
+    mapping_chip(ui, t, ch);
+    if let Some(g) = &ch.rail_guess {
+        caption(ui, format!("closest nominal rail: {:.1} V (guess)", g.nominal_volts)).on_hover_text(&g.note);
+    }
+}
+
+/// One sensor as a table row.
 fn sensor_row(
     ui: &mut Ui,
     ctx: &ViewCtx<'_>,
@@ -364,43 +508,58 @@ fn sensor_row(
 ) {
     let t = ctx.tokens();
     ui.horizontal(|ui| {
-        ui.set_min_width(170.0);
-        ui.label(sanitize_inline(&ch.display_name, 40));
-        ui.label(
-            RichText::new(format!(
-                "{} \u{b7} {}",
-                sanitize_inline(&chip_info.name, 24),
-                sanitize_inline(&chip_info.bus, 12)
-            ))
-            .size(theme::SIZE_CAPTION)
-            .color(t.text_faint),
-        )
-        .on_hover_text(match &chip_info.driver {
-            Reading::Value(d) => format!("Driver: {}", sanitize_inline(d, 40)),
-            Reading::Unavailable(_) => "Driver unknown".to_string(),
-        });
+        sensor_name(ui, ch, false);
+        sensor_source(ui, &t, chip_info);
     });
-    ui.horizontal(|ui| {
-        let hints = StateHints { thing: Some("this sensor"), source: Some(&ch.source), ..StateHints::default() };
-        reading_value(ui, &ch.value, ch.kind.unit(), prefs, &hints);
-        if ch.alarm.value() == Some(&true) {
-            chip(ui, "driver alarm", t.warn, false)
-                .on_hover_text("The driver raised this channel's alarm flag (a limit was crossed).");
-        }
-    });
-    match limits_text(ch, prefs) {
-        Some(text) => dim(ui, &t, text),
-        None => {
-            caption(ui, "no limits reported");
-        }
-    }
+    ui.horizontal(|ui| sensor_reading(ui, &t, ch, prefs));
+    sensor_limits(ui, &t, ch, prefs);
     sparkline(ui, ctx, ch);
-    ui.vertical(|ui| {
-        mapping_chip(ui, &t, ch);
-        if let Some(g) = &ch.rail_guess {
-            caption(ui, format!("closest nominal rail: {:.1} V (guess)", g.nominal_volts)).on_hover_text(&g.note);
-        }
+    // a chip on its own is centred in the row like the texts beside it; only a second line needs a column
+    if ch.rail_guess.is_some() {
+        ui.vertical(|ui| sensor_mapping(ui, &t, ch));
+    } else {
+        sensor_mapping(ui, &t, ch);
+    }
+}
+
+/// One sensor stacked, for a card too narrow for the table.
+fn sensor_block(
+    ui: &mut Ui,
+    ctx: &ViewCtx<'_>,
+    chip_info: &HwmonChip,
+    ch: &SensorChannel,
+    prefs: crate::units::UnitPrefs,
+) {
+    let t = ctx.tokens();
+    ui.separator();
+    ui.spacing_mut().item_spacing.y = 2.0;
+    // in a wrapping row a chip moves to the next line whole; breaking its text would make a column of letters
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    // a chip is a frame and a wrapping row does not move a frame down: give long names a line of their own
+    if ch.display_name.chars().count() <= SHORT_NAME {
+        ui.horizontal_wrapped(|ui| {
+            sensor_name(ui, ch, true);
+            sensor_reading(ui, &t, ch, prefs);
+        });
+    } else {
+        let full = sanitize_inline(&ch.display_name, 80);
+        ui.add(egui::Label::new(RichText::new(full.clone()).strong()).truncate()).on_hover_text(full);
+        ui.horizontal_wrapped(|ui| sensor_reading(ui, &t, ch, prefs));
+    }
+    ui.horizontal_wrapped(|ui| {
+        sensor_source(ui, &t, chip_info);
+        sensor_limits(ui, &t, ch, prefs);
     });
+    if ui.available_width() >= MAPPING_AND_SPARK {
+        ui.horizontal_wrapped(|ui| {
+            sensor_mapping(ui, &t, ch);
+            sparkline(ui, ctx, ch);
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| sensor_mapping(ui, &t, ch));
+        sparkline(ui, ctx, ch);
+    }
+    ui.add_space(theme::SPACE);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -408,13 +567,32 @@ fn sensor_row(
 
 fn error_sources(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     let t = ctx.tokens();
-    ui.horizontal(|ui| {
-        section_heading(ui, "Hardware error sources");
-    });
+    section_heading(ui, "Hardware error sources");
+    caption(ui, "Error counters the hardware and the kernel keep.");
     ui.add_space(theme::SPACE);
-    card(ui, &t, |ui| edac_section(ui, ctx, b));
-    card(ui, &t, |ui| aer_section(ui, ctx, b));
-    card(ui, &t, |ui| mce_section(ui, ctx, b));
+    let width = ui.available_width();
+    let inside_half = (width - ui.spacing().item_spacing.x) / 2.0 - 2.0 * theme::CARD_PADDING - 2.0;
+    if width >= TWO_COLUMNS_MIN && inside_half < AER_TABLE_MIN {
+        // the PCIe table needs more than half the page: it gets all of it, under the other two
+        ui.columns(2, |cols| {
+            cols[0].vertical(|ui| card(ui, &t, |ui| edac_section(ui, ctx, b)));
+            cols[1].vertical(|ui| card(ui, &t, |ui| mce_section(ui, ctx, b)));
+        });
+        card(ui, &t, |ui| aer_section(ui, ctx, b));
+    } else if width >= TWO_COLUMNS_MIN {
+        ui.columns(2, |cols| {
+            // `columns` justifies its content, which would stretch the rows of a table
+            cols[0].vertical(|ui| {
+                card(ui, &t, |ui| edac_section(ui, ctx, b));
+                card(ui, &t, |ui| mce_section(ui, ctx, b));
+            });
+            cols[1].vertical(|ui| card(ui, &t, |ui| aer_section(ui, ctx, b)));
+        });
+    } else {
+        card(ui, &t, |ui| edac_section(ui, ctx, b));
+        card(ui, &t, |ui| aer_section(ui, ctx, b));
+        card(ui, &t, |ui| mce_section(ui, ctx, b));
+    }
 }
 
 /// The "last seen" cell: the time of the newest matching kernel event with a link to it, or why there is none.
@@ -451,17 +629,13 @@ fn count_cell(ui: &mut Ui, r: &Reading<u64>, noun: &str, hints: &StateHints<'_>)
 fn edac_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     let t = ctx.tokens();
     section_heading(ui, "Memory controller errors (EDAC)");
+    caption(ui, "EDAC is the Linux driver that counts memory errors, mostly on ECC memory.");
     ui.add_space(theme::SPACE);
     match &b.snapshot.edac {
         Reading::Unavailable(m) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("EDAC memory controller")));
             if !m.detail.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(sanitize_inline(&m.detail, 400)).size(theme::SIZE_CAPTION).color(t.text_faint),
-                    )
-                    .wrap(),
-                );
+                small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 400));
             }
         }
         Reading::Value(s) => {
@@ -477,7 +651,7 @@ fn edac_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
 
 fn edac_controller(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, c: &EdacController) {
     let t = ctx.tokens();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(sanitize_inline(&c.name, 20)).strong());
         reading_label(ui, &c.mc_name, &StateHints::thing("controller name"), |s| sanitize_inline(s, 60));
         reading_label(ui, &c.size_mb, &StateHints::thing("controller memory size"), |v| {
@@ -487,37 +661,73 @@ fn edac_controller(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, c: &Edac
             format!("counting for {}", crate::units::format_hms_short(*v))
         });
     });
-    egui::Grid::new(("edac", c.index)).num_columns(4).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-        for h in ["Counter", "Corrected (CE)", "Uncorrected (UE)", "Last seen"] {
-            head_cell(ui, &t, h);
-        }
-        ui.end_row();
-        ui.label("Controller total");
-        count_cell(ui, &c.ce_count, "error", &StateHints::thing("corrected error count"));
-        count_cell(ui, &c.ue_count, "error", &StateHints::thing("uncorrected error count"));
-        ui.vertical(|ui| {
-            dim(ui, &t, "CE");
-            last_seen_cell(ui, ctx, c.last_ce_seen.as_ref(), &b.events);
-            dim(ui, &t, "UE");
-            last_seen_cell(ui, ctx, c.last_ue_seen.as_ref(), &b.events);
+    let ce = StateHints::thing("corrected error count");
+    let ue = StateHints::thing("uncorrected error count");
+    let dimm_size = |ui: &mut Ui, size: &Reading<u64>, kind: &Reading<String>| {
+        reading_label(ui, size, &StateHints::thing("DIMM size"), |v| {
+            crate::units::format_bytes(*v as f64 * 1024.0 * 1024.0)
         });
-        ui.end_row();
-        for d in &c.dimms {
+        reading_label(ui, kind, &StateHints::thing("memory type"), |s| sanitize_inline(s, 12));
+    };
+    let dimm_label = |ui: &mut Ui, label: &Reading<String>| {
+        reading_label(ui, label, &StateHints::thing("DIMM label"), |s| sanitize_inline(s, 48));
+    };
+    if ui.available_width() >= EDAC_TABLE_MIN {
+        egui::Grid::new(("edac", c.index)).num_columns(4).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for h in ["Counter", "Corrected (CE)", "Uncorrected (UE)", "Last seen"] {
+                head_cell(ui, &t, h);
+            }
+            ui.end_row();
+            ui.label("Controller total");
+            count_cell(ui, &c.ce_count, "error", &ce);
+            count_cell(ui, &c.ue_count, "error", &ue);
             ui.vertical(|ui| {
-                ui.label(sanitize_inline(&d.name, 24));
-                reading_label(ui, &d.label, &StateHints::thing("DIMM label"), |s| sanitize_inline(s, 48));
-            });
-            count_cell(ui, &d.ce_count, "error", &StateHints::thing("corrected error count"));
-            count_cell(ui, &d.ue_count, "error", &StateHints::thing("uncorrected error count"));
-            ui.horizontal(|ui| {
-                reading_label(ui, &d.size_mb, &StateHints::thing("DIMM size"), |v| {
-                    crate::units::format_bytes(*v as f64 * 1024.0 * 1024.0)
-                });
-                reading_label(ui, &d.mem_type, &StateHints::thing("memory type"), |s| sanitize_inline(s, 12));
+                dim(ui, &t, "CE");
+                last_seen_cell(ui, ctx, c.last_ce_seen.as_ref(), &b.events);
+                dim(ui, &t, "UE");
+                last_seen_cell(ui, ctx, c.last_ue_seen.as_ref(), &b.events);
             });
             ui.end_row();
+            for d in &c.dimms {
+                ui.vertical(|ui| {
+                    ui.label(sanitize_inline(&d.name, 24));
+                    dimm_label(ui, &d.label);
+                });
+                count_cell(ui, &d.ce_count, "error", &ce);
+                count_cell(ui, &d.ue_count, "error", &ue);
+                ui.horizontal(|ui| dimm_size(ui, &d.size_mb, &d.mem_type));
+                ui.end_row();
+            }
+        });
+    } else {
+        let counts = |ui: &mut Ui, c_count: &Reading<u64>, u_count: &Reading<u64>| {
+            ui.horizontal_wrapped(|ui| {
+                head_cell(ui, &t, "Corrected (CE)");
+                count_cell(ui, c_count, "error", &ce);
+            });
+            ui.horizontal_wrapped(|ui| {
+                head_cell(ui, &t, "Uncorrected (UE)");
+                count_cell(ui, u_count, "error", &ue);
+            });
+        };
+        ui.separator();
+        ui.label("Controller total");
+        counts(ui, &c.ce_count, &c.ue_count);
+        dim(ui, &t, "Last seen, corrected");
+        last_seen_cell(ui, ctx, c.last_ce_seen.as_ref(), &b.events);
+        dim(ui, &t, "Last seen, uncorrected");
+        last_seen_cell(ui, ctx, c.last_ue_seen.as_ref(), &b.events);
+        for d in &c.dimms {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(sanitize_inline(&d.name, 24));
+                dimm_label(ui, &d.label);
+                dimm_size(ui, &d.size_mb, &d.mem_type);
+            });
+            counts(ui, &d.ce_count, &d.ue_count);
         }
-    });
+    }
     ui.add_space(theme::SPACE);
 }
 
@@ -553,15 +763,22 @@ fn aer_device_name(d: &AerDevice) -> String {
     }
 }
 
+fn aer_name_label(ui: &mut Ui, t: &Tokens, d: &AerDevice) {
+    let name = aer_device_name(d);
+    ui.add(egui::Label::new(RichText::new(name.clone()).size(theme::SIZE_CAPTION).color(t.text_dim)).truncate())
+        .on_hover_text(name);
+}
+
 fn aer_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     let t = ctx.tokens();
     section_heading(ui, "PCIe errors (AER)");
+    caption(ui, "AER is how PCIe devices report link errors.");
     ui.add_space(theme::SPACE);
     match &b.snapshot.aer {
         Reading::Unavailable(m) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("PCIe AER counter")));
             if !m.detail.is_empty() {
-                caption(ui, sanitize_inline(&m.detail, 300));
+                small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 300));
             }
         }
         Reading::Value(s) => {
@@ -574,32 +791,44 @@ fn aer_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                     ),
                 );
             } else {
-                egui::Grid::new("aer").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                    for h in ["Function", "Device", "Correctable", "Non-fatal", "Fatal", "Last seen"] {
-                        head_cell(ui, &t, h);
-                    }
-                    ui.end_row();
-                    for d in &s.devices {
-                        ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
-                        // truncated: a long controller name must not push the card past the window edge
-                        ui.scope(|ui| {
-                            ui.set_max_width(160.0);
-                            let name = aer_device_name(d);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(name.clone()).size(theme::SIZE_CAPTION).color(t.text_dim),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(name);
-                        });
-                        aer_counter_cell(ui, &t, &d.correctable);
-                        aer_counter_cell(ui, &t, &d.nonfatal);
-                        aer_counter_cell(ui, &t, &d.fatal);
-                        last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
+                if ui.available_width() >= AER_TABLE_MIN {
+                    egui::Grid::new("aer").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        for h in ["Function", "Device", "Correctable", "Non-fatal", "Fatal", "Last seen"] {
+                            head_cell(ui, &t, h);
+                        }
                         ui.end_row();
+                        for d in &s.devices {
+                            ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
+                            // truncated: a long controller name must not push the card past the window edge
+                            ui.scope(|ui| {
+                                ui.set_max_width(160.0);
+                                aer_name_label(ui, &t, d);
+                            });
+                            aer_counter_cell(ui, &t, &d.correctable);
+                            aer_counter_cell(ui, &t, &d.nonfatal);
+                            aer_counter_cell(ui, &t, &d.fatal);
+                            last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
+                            ui.end_row();
+                        }
+                    });
+                } else {
+                    for d in &s.devices {
+                        ui.separator();
+                        ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
+                        aer_name_label(ui, &t, d);
+                        for (head, counter) in
+                            [("Correctable", &d.correctable), ("Non-fatal", &d.nonfatal), ("Fatal", &d.fatal)]
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                head_cell(ui, &t, head);
+                                aer_counter_cell(ui, &t, counter);
+                            });
+                        }
+                        head_cell(ui, &t, "Last seen");
+                        last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
                     }
-                });
+                }
             }
             if s.devices_without_aer > 0 {
                 caption(ui, format!("{} other PCI functions do not report AER.", s.devices_without_aer));
@@ -612,38 +841,54 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     let t = ctx.tokens();
     let mc: &MachineCheckInfo = &b.snapshot.machine_check;
     section_heading(ui, "Machine checks");
+    caption(ui, "Hardware faults the processor reports to the kernel.");
     ui.add_space(theme::SPACE);
-    egui::Grid::new("mce").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-        let rows: [(&str, &Reading<u64>, &str); 6] = [
-            ("Machine-check exceptions", &mc.counts.exceptions, "exception"),
-            ("Corrected errors found by polling", &mc.counts.polls, "poll"),
-            ("Threshold interrupts", &mc.counts.threshold_interrupts, "interrupt"),
-            ("Deferred-error interrupts", &mc.counts.deferred_interrupts, "interrupt"),
-            ("Thermal events", &mc.counts.thermal_events, "event"),
-            ("Error banks", &mc.banks, "bank"),
-        ];
-        let all_missing = rows.iter().all(|r| r.1.is_unavailable()) && mc.check_interval_s.is_unavailable();
+    let table = ui.available_width() >= MCE_TABLE_MIN;
+    let rows: [(&str, &Reading<u64>, &str); 6] = [
+        ("Machine-check exceptions", &mc.counts.exceptions, "exception"),
+        ("Corrected errors found by polling", &mc.counts.polls, "poll"),
+        ("Threshold interrupts", &mc.counts.threshold_interrupts, "interrupt"),
+        ("Deferred-error interrupts", &mc.counts.deferred_interrupts, "interrupt"),
+        ("Thermal events", &mc.counts.thermal_events, "event"),
+        ("Error banks", &mc.banks, "bank"),
+    ];
+    let all_missing = rows.iter().all(|r| r.1.is_unavailable()) && mc.check_interval_s.is_unavailable();
+    let mut body = |ui: &mut Ui| {
+        // one label and its value: two cells of the table, or two lines
+        let end = |ui: &mut Ui| {
+            if table {
+                ui.end_row();
+            } else {
+                ui.add_space(theme::SPACE / 2.0);
+            }
+        };
+        let name_of = |ui: &mut Ui, name: &str| {
+            if table {
+                ui.label(name);
+            } else {
+                dim(ui, &t, name);
+            }
+        };
         for (name, r, noun) in rows.into_iter().take(if all_missing { 1 } else { 6 }) {
-            let name = if all_missing { "Machine-check counters" } else { name };
-            ui.label(name);
+            name_of(ui, if all_missing { "Machine-check counters" } else { name });
             if noun == "bank" {
                 reading_label(ui, r, &StateHints::thing("machine-check bank count"), |v| count_text(*v, noun));
             } else {
                 count_cell(ui, r, noun, &StateHints::thing("machine-check counter"));
             }
-            ui.end_row();
+            end(ui);
         }
         if !all_missing {
-            ui.label("Polling interval");
+            name_of(ui, "Polling interval");
             reading_label(ui, &mc.check_interval_s, &StateHints::thing("machine-check polling interval"), |v| {
                 crate::units::format_hms_short(*v)
             });
-            ui.end_row();
+            end(ui);
         }
-        ui.label("Last seen");
+        name_of(ui, "Last seen");
         last_seen_cell(ui, ctx, mc.last_seen.as_ref(), &b.events);
-        ui.end_row();
-        ui.label("Error-logging tools");
+        end(ui);
+        name_of(ui, "Error-logging tools");
         let tool = |name: &str, found: bool| if found { format!("{name} found") } else { format!("{name} not found") };
         dim(
             ui,
@@ -654,8 +899,13 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                 tool("mcelog", mc.tools.mcelog_installed)
             ),
         );
-        ui.end_row();
-    });
+        end(ui);
+    };
+    if table {
+        egui::Grid::new("mce").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, body);
+    } else {
+        body(ui);
+    }
     if let Reading::Value(per_cpu) = &mc.counts.exceptions_per_cpu {
         let hot: Vec<String> = per_cpu.iter().filter(|(_, n)| *n > 0).map(|(c, n)| format!("CPU {c}: {n}")).collect();
         if !hot.is_empty() {
@@ -683,12 +933,10 @@ fn findings(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         section_heading(ui, "Findings");
         ui.add_space(theme::SPACE);
         if b.findings.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    "Nothing in this snapshot is worth flagging. That is not a certification: a counter at zero does \
-                     not prove a component is healthy, and missing counters mean errors cannot be observed this way.",
-                )
-                .wrap(),
+            prose(
+                ui,
+                "Nothing in this snapshot is worth flagging. That is not a certification: a counter at zero does \
+                 not prove a component is healthy, and missing counters mean errors cannot be observed this way.",
             );
         }
         for (i, f) in b.findings.iter().enumerate() {
@@ -702,42 +950,33 @@ fn findings(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
 
 pub(super) fn finding(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
     let t = ctx.tokens();
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal_top(|ui| {
         severity_dot(ui, f.severity);
-        ui.label(RichText::new(sanitize_inline(&f.title, 140)).strong());
+        ui.add(egui::Label::new(RichText::new(sanitize_inline(&f.title, 140)).strong()).wrap());
+    });
+    // chips and links on their own row: after a long sentence they would be squeezed into a letter column
+    ui.horizontal_wrapped(|ui| {
         confidence_chip(ui, f.confidence);
         caption(ui, novelty_text(f.novelty));
     });
-    ui.add(egui::Label::new(sanitize_inline(&f.summary, 700)).wrap());
+    prose(ui, sanitize_inline(&f.summary, 700));
     for e in &f.evidence {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("Evidence: {}", sanitize_inline(&e.description, 300)))
-                    .size(theme::SIZE_CAPTION)
-                    .color(t.text_dim),
-            );
-            for o in &e.events {
-                ctx.evidence_link(ui, "Open event", &EvidenceTarget::Event(o.clone()));
-            }
-        });
+        small_prose(ui, t.text_dim, format!("Evidence: {}", sanitize_inline(&e.description, 300)));
+        if !e.events.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for o in &e.events {
+                    ctx.evidence_link(ui, "Open event", &EvidenceTarget::Event(o.clone()));
+                }
+            });
+        }
     }
     if !f.missing.is_empty() {
         let list: Vec<String> = f.missing.iter().map(|m| sanitize_inline(m, 160)).collect();
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("Not known: {}", list.join("; "))).size(theme::SIZE_CAPTION).color(t.text_faint),
-            )
-            .wrap(),
-        );
+        small_prose(ui, t.text_faint, format!("Not known: {}", list.join("; ")));
     }
     if !f.next_tests.is_empty() {
         let list: Vec<String> = f.next_tests.iter().map(|m| sanitize_inline(m, 160)).collect();
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("Next: {}", list.join("; "))).size(theme::SIZE_CAPTION).color(t.text_dim),
-            )
-            .wrap(),
-        );
+        small_prose(ui, t.text_dim, format!("Next: {}", list.join("; ")));
     }
 }
 
@@ -747,22 +986,22 @@ fn about(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         section_heading(ui, "What was checked");
         ui.add_space(theme::SPACE);
         for line in b.snapshot.coverage() {
-            dim(ui, &t, format!("\u{b7} {}", sanitize_inline(&line, 300)));
+            small_prose(ui, t.text_dim, format!("\u{b7} {}", sanitize_inline(&line, 300)));
         }
         match &b.events {
             Reading::Value(n) => {
-                dim(
+                small_prose(
                     ui,
-                    &t,
+                    t.text_dim,
                     format!(
                         "\u{b7} kernel log: {n} warning-or-worse kernel message(s) this boot used for last-seen times"
                     ),
                 );
             }
             Reading::Unavailable(m) => {
-                dim(
+                small_prose(
                     ui,
-                    &t,
+                    t.text_dim,
                     format!(
                         "\u{b7} kernel log: {} (last-seen times are unknown)",
                         sanitize_inline(&m.to_string(), 200)
@@ -771,7 +1010,7 @@ fn about(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
             }
         }
         ui.add_space(theme::SPACE);
-        ui.add(egui::Label::new(RichText::new(BOARD_DISCLAIMER).size(theme::SIZE_CAPTION).color(t.text_faint)).wrap());
+        small_prose(ui, t.text_faint, BOARD_DISCLAIMER.to_string());
     });
 }
 

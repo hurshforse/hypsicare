@@ -12,12 +12,14 @@ pub const RECORDING_CONTINUITY_WELCOME: &str = "Start recording before you test.
 
 /// The keyboard shortcuts that exist, as `(keys, what it does)`, in the order Settings lists them. The one
 /// place that says which shortcuts there are; `state::shortcut_action` implements them.
-pub const SHORTCUTS: [(&str, &str); 5] = [
+pub const SHORTCUTS: [(&str, &str); 7] = [
     ("Ctrl+1 to Ctrl+8", "go to a rail group; press again to step through its views"),
     ("Ctrl+R", "start or stop recording"),
     ("Ctrl+F", "search (the top-bar box, or the view's own search field)"),
     ("Ctrl+.", "stop all running tests"),
-    ("Esc", "close a dialog"),
+    ("Ctrl++ / Ctrl+-", "larger or smaller interface (Ctrl+= also enlarges)"),
+    ("Ctrl+0", "automatic interface size"),
+    ("Esc", "close a dialog or the menu, or go back to a list"),
 ];
 
 #[cfg(test)]

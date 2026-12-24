@@ -230,6 +230,13 @@ fn the_export_has_a_folder_chooser() {
     h.get_by_role_and_label(Role::Button, "Choose folder\u{2026}").click();
     h.run_steps(4);
     wait_until(&mut h, "the folder listing", |h| h.query_by_label_contains("Use this folder").is_some());
+    // the dialog is centred by its last size, so it still moves for a frame or two after the listing arrives;
+    // a click aimed before it stands still misses the button
+    let mut last = None;
+    wait_until(&mut h, "the dialog to stand still", |h| {
+        let now = h.query_by_role_and_label(Role::Button, "Cancel").map(|n| n.rect());
+        std::mem::replace(&mut last, now) == now && now.is_some()
+    });
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("Use this folder").is_none());
@@ -289,7 +296,7 @@ fn moose_bench_fits_its_column_at_the_minimum_window_size() {
     h.set_size(egui::vec2(1100.0, 700.0));
     h.run_steps(8);
     // the settings column starts at x = 772; nothing of the scene may reach under it
-    let caption = h.get_by_label_contains("Demo: a fixed still of the scene");
+    let caption = h.get_by_label_contains("Live rendering is off");
     let bb = caption.accesskit_node().bounding_box().expect("laid out");
     assert!(bb.x1 <= 766.0, "the scene caption runs under the settings column: {bb:?}");
     // every state label of the driver lines (API, update, last reset) stays inside the column too

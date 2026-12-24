@@ -33,7 +33,7 @@ impl RunRequest {
         let s = &self.config.settings;
         match self.mode {
             Mode::Benchmark => format!(
-                "hypsicare-gpu MooseBench benchmark: {}x{}, {} strands, {} frames, {} warm-up frames, integrity pass after timing, offscreen",
+                "hypsicare-gpu Hypsi Bench benchmark: {}x{}, {} strands, {} frames, {} warm-up frames, integrity pass after timing, offscreen",
                 s.width,
                 s.height,
                 s.density.name(),
@@ -43,7 +43,7 @@ impl RunRequest {
             Mode::Stress => {
                 let t = self.config.stress.and_then(|x| x.transitions);
                 format!(
-                    "hypsicare-gpu MooseBench stress: {}x{}, {} strands, until stopped (at most {} min, stops at {:.0} \u{b0}C){}, offscreen",
+                    "hypsicare-gpu Hypsi Bench stress: {}x{}, {} strands, until stopped (at most {} min, stops at {:.0} \u{b0}C){}, offscreen",
                     s.width,
                     s.height,
                     s.density.name(),

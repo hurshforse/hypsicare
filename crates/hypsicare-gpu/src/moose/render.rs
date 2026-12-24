@@ -7,16 +7,23 @@
 //! a surface.
 //!
 //! Frame order (see `docs/SHADERS.md`): simulation, shadow layers, planar reflection, main HDR pass
-//! (floor, body, antlers, hooves, eyes, strands), tonemap.
+//! (backdrop, body, antlers, hooves, eyes, strands, floor), tonemap.
 
-use super::coat::{CoatGenerator, CoatSpec, Root};
+use super::coat::{
+    BARB_ANGLE, BARB_SPACING, BARB_WOBBLE, CLUMP_PHASE, CLUMP_WOBBLE, CoatGenerator, CoatSpec, FRAY, FRAY_LIMIT,
+    MERGE_CREASE, MERGE_EDGE, MERGE_ROOT, MERGE_SHADE, MERGE_TIP, PLUME_REF_WIDTH, PLUME_SCALE_MIN, PLUME_WIDTH_UNIT,
+    Root, WEB_SLOPE,
+};
+use super::mascot::{FLOOR_OCCLUDERS, SPINE_CAPSULES};
 use super::mesh::{MeshQuality, MooseMeshes, Vertex};
+use super::profile::{FrameProfile, PassStatistics, ProfiledPass, Profiler, StatisticsRecorder};
 use super::scene::{
-    FRAMES_PER_REVOLUTION, FrameInputs, GlobalsU, PassKind, ReviewCamera, SIM_DT, build_globals, frame_time,
-    turntable_angle,
+    EDGE_FACING, EDGE_ROOT, FLOOR_Y, FRAMES_PER_REVOLUTION, FrameInputs, GlobalsU, MERGED_FACING, MERGED_FROM,
+    PassKind, REFLECTION_SQUASH, ReviewCamera, SIM_DT, build_globals, drawn_segments, frame_time, turntable_angle,
 };
 
 use super::settings::{QualitySettings, ReflectionMode, SimMode};
+use super::view::ViewOffset;
 use crate::device::GpuHandle;
 use crate::error::GpuError;
 use crate::util::{align_up, map_read, shader_module, wait_submission, with_error_scope};
@@ -28,6 +35,10 @@ const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MAX_ROOTS_PER_CHUNK: u64 = 1 << 20;
+/// Strands drawn by one instance.
+const STRAND_BATCH: u32 = 64;
+/// Vertex indices set aside for each strand of a batch: more than the two per row of the longest ribbon.
+const STRAND_STRIDE: u32 = 32;
 /// Roots generated between two cancellation polls.
 const ROOT_SLICE: u64 = 1 << 16;
 
@@ -198,6 +209,37 @@ struct StrandChunk {
     count: u32,
 }
 
+/// The triangle lists of a batch of strands, one for every drawn segment count from 2 up, in one buffer.
+struct StrandIndices {
+    buffer: wgpu::Buffer,
+    /// Index ranges, the first for 2 segments.
+    ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl StrandIndices {
+    fn range(&self, segments: u32) -> std::ops::Range<u32> {
+        self.ranges[(segments.max(2) - 2).min(self.ranges.len() as u32 - 1) as usize].clone()
+    }
+}
+
+/// The indices of [`STRAND_BATCH`] ribbons of each segment count up to `max`: two triangles per segment, in the
+/// order of the strands.
+fn strand_indices(max: u32) -> (Vec<u16>, Vec<std::ops::Range<u32>>) {
+    let mut indices = Vec::new();
+    let mut ranges = Vec::new();
+    for segments in 2..=max.max(2) {
+        let start = indices.len() as u32;
+        for strand in 0..STRAND_BATCH {
+            for k in 0..segments {
+                let v = strand * STRAND_STRIDE + 2 * k;
+                indices.extend([0, 1, 2, 2, 1, 3].map(|c| (v + c) as u16));
+            }
+        }
+        ranges.push(start..indices.len() as u32);
+    }
+    (indices, ranges)
+}
+
 struct Layouts {
     globals: wgpu::BindGroupLayout,
     tonemap: wgpu::BindGroupLayout,
@@ -209,8 +251,10 @@ struct Layouts {
 
 struct Pipelines {
     mesh_main: wgpu::RenderPipeline,
+    mesh_solid: wgpu::RenderPipeline,
     mesh_refl: wgpu::RenderPipeline,
     mesh_shadow: wgpu::RenderPipeline,
+    backdrop: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
     strand_main: wgpu::RenderPipeline,
     strand_refl: wgpu::RenderPipeline,
@@ -241,11 +285,55 @@ const STRANDS: &str = include_str!("../../shaders/strands.wgsl");
 const SURFACE: &str = include_str!("../../shaders/surface.wgsl");
 const SIM: &str = include_str!("../../shaders/sim.wgsl");
 
+/// Constants of the scene and the plumage that both render shader modules need.
+fn scene_constants_wgsl() -> String {
+    let [root, tip] = BARB_ANGLE;
+    format!(
+        "const FLOOR_Y: f32 = {FLOOR_Y:?};\nconst REFLECTION_SQUASH: f32 = {REFLECTION_SQUASH:?};\nconst EDGE_FACING: f32 = {EDGE_FACING:?};\nconst EDGE_ROOT: f32 = {EDGE_ROOT:?};\nconst MERGED_FACING: f32 = {MERGED_FACING:?};\nconst MERGED_FROM: f32 = {MERGED_FROM:?};\nconst STRAND_BATCH: u32 = {STRAND_BATCH}u;\nconst STRAND_STRIDE: u32 = {STRAND_STRIDE}u;\nconst BARB_ANGLE_ROOT: f32 = {root:?};\nconst BARB_ANGLE_TIP: f32 = {tip:?};\n{}",
+        plume_scale_wgsl()
+    )
+}
+
+/// The sizes of a feather's fringe, and `coat::plume_scale`.
+fn plume_scale_wgsl() -> String {
+    format!(
+        "const PLUME_WIDTH_UNIT: f32 = {PLUME_WIDTH_UNIT:?};\nconst BARB_SPACING: f32 = {BARB_SPACING:?};\nconst CLUMP_PHASE: f32 = {CLUMP_PHASE:?};\nconst FRAY: f32 = {FRAY:?};\nconst FRAY_LIMIT: f32 = {FRAY_LIMIT:?};\nconst BARB_WOBBLE: f32 = {BARB_WOBBLE:?};\nconst CLUMP_WOBBLE: f32 = {CLUMP_WOBBLE:?};\nfn plume_scale(half_width: f32) -> f32 {{ return clamp(half_width / {PLUME_REF_WIDTH:?}, {PLUME_SCALE_MIN:?}, 1.0); }}\n{}",
+        merge_wgsl()
+    )
+}
+
+/// The shading of a feather by its `merge` value.
+fn merge_wgsl() -> String {
+    let v = |[a, b]: [f32; 2]| format!("vec2<f32>({a:?}, {b:?})");
+    format!(
+        "const MERGE_ROOT = {};\nconst MERGE_TIP = {};\nconst MERGE_EDGE = {};\nconst MERGE_SHADE = {};\nconst MERGE_CREASE = {};\nconst WEB_SLOPE: f32 = {WEB_SLOPE:?};",
+        v(MERGE_ROOT),
+        v(MERGE_TIP),
+        v(MERGE_EDGE),
+        v(MERGE_SHADE),
+        v(MERGE_CREASE)
+    )
+}
+
+/// [`FLOOR_OCCLUDERS`] as a WGSL constant array, for `contact` in `surface.wgsl`.
+fn floor_occluders_wgsl() -> String {
+    let n = FLOOR_OCCLUDERS.len();
+    let v = |[x, y, z, w]: [f32; 4]| format!("vec4<f32>({x:?}, {y:?}, {z:?}, {w:?})");
+    let list: Vec<String> = FLOOR_OCCLUDERS.iter().flat_map(|&(a, b)| [v(a), v(b)]).collect();
+    format!(
+        "const FLOOR_OCCLUDER_COUNT: i32 = {n};\nconst FLOOR_OCCLUDERS = array<vec4<f32>, {}>({});",
+        2 * n,
+        list.join(", ")
+    )
+}
+
 /// The renderer. See the module documentation.
 pub struct MooseRenderer {
     gpu: GpuHandle,
     settings: QualitySettings,
     segments: u32,
+    /// Drawn `(guard, underfur)` segments of each pass of the frame being encoded, in `globals` order.
+    drawn: [(u32, u32); 5],
     msaa: u32,
     layers: u32,
     sim_active: bool,
@@ -261,6 +349,7 @@ pub struct MooseRenderer {
     meshes: [Option<MeshGpu>; 5],
     guard_chunks: Vec<StrandChunk>,
     under_chunks: Vec<StrandChunk>,
+    strand_indices: StrandIndices,
     sim_uniform_step: wgpu::Buffer,
     sim_bg_step: wgpu::BindGroup,
     sim_bg_reset: wgpu::BindGroup,
@@ -268,8 +357,16 @@ pub struct MooseRenderer {
     guide_count: u32,
     needs_reset: bool,
     review_camera: Option<ReviewCamera>,
+    /// Set only for comparisons; `None` keeps what [`build_globals`] chose.
+    facing_threshold: Option<f32>,
+    view: Option<ViewOffset>,
     info: RendererInfo,
     gpu_bytes: u64,
+    /// The token the renderer was built with: once cancelled, its submissions no longer wait at the gate.
+    cancel: Option<CancelToken>,
+    /// Measurement only (`examples/frame_profile.rs`); the application never enables either.
+    profiler: Option<Profiler>,
+    statistics: Option<StatisticsRecorder>,
 }
 
 impl std::fmt::Debug for MooseRenderer {
@@ -456,7 +553,8 @@ impl MooseRenderer {
         });
 
         // --- uniforms and bind groups ----------------------------------------------------------
-        let frame0 = FrameInputs { frame: 0, segments, sim_mask, alpha_to_coverage: msaa > 1, camera: None };
+        let frame0 =
+            FrameInputs { frame: 0, segments, sim_mask, alpha_to_coverage: msaa > 1, camera: None, view: None };
         let kinds =
             [PassKind::Main, PassKind::Reflection, PassKind::Shadow(0), PassKind::Shadow(1), PassKind::Shadow(2)];
         let globals: Vec<wgpu::Buffer> = kinds
@@ -508,7 +606,7 @@ impl MooseRenderer {
             MaterialU { kind: 0, rough: 0.8, f0: 0.03, pad: 0.0, base: [0.0; 4] },
             MaterialU { kind: 1, rough: 0.55, f0: 0.045, pad: 0.0, base: [0.0; 4] },
             MaterialU { kind: 2, rough: 0.35, f0: 0.04, pad: 0.0, base: [0.0; 4] },
-            MaterialU { kind: 3, rough: 0.04, f0: 0.05, pad: 0.0, base: [0.0; 4] },
+            MaterialU { kind: 3, rough: 0.16, f0: 0.08, pad: 0.0, base: [0.0; 4] },
             MaterialU { kind: 4, rough: 0.5, f0: 0.03, pad: 0.0, base: [0.0; 4] },
         ];
         let materials: Vec<wgpu::BindGroup> = material_defs
@@ -650,19 +748,27 @@ impl MooseRenderer {
         };
         let guard_chunks = make_chunks(true)?;
         let under_chunks = make_chunks(false)?;
+        // Zoom changes the drawn segments live, up to the simulated ones of the density.
+        let (indices, ranges) = strand_indices(segments);
+        gpu_bytes += (indices.len() * 2) as u64;
+        let (buffer, err) = with_error_scope(device, || {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("strand indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            })
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
+        let strand_indices = StrandIndices { buffer, ranges };
 
         // --- simulation ----------------------------------------------------------------------
         let groups = guide_count.div_ceil(64).max(1);
         let groups_x = groups.min(65_535);
         let mut colliders = [[0.0f32; 4]; 64];
-        // Conservative inner capsules along the torso, neck and tail.
-        let spine = [
-            ([0.04, 1.04, 0., 0.14], [0.99, 1.41, 0., 0.]),
-            ([1.26, 1.55, 0., 0.09], [1.30, 2.17, 0., 0.]),
-            ([-0.10, 0.98, 0., 0.06], [-1.29, 0.57, 0., 0.]),
-        ];
-        let ncolliders = spine.len();
-        for (i, (a, b)) in spine.into_iter().enumerate() {
+        let ncolliders = SPINE_CAPSULES.len();
+        for (i, (a, b)) in SPINE_CAPSULES.into_iter().enumerate() {
             colliders[i * 2] = a;
             colliders[i * 2 + 1] = b;
         }
@@ -734,6 +840,7 @@ impl MooseRenderer {
             gpu: gpu.clone(),
             settings: s,
             segments,
+            drawn: [(2, 2); 5],
             msaa,
             layers,
             sim_active,
@@ -749,6 +856,7 @@ impl MooseRenderer {
             meshes,
             guard_chunks,
             under_chunks,
+            strand_indices,
             sim_uniform_step,
             sim_bg_step,
             sim_bg_reset,
@@ -756,8 +864,13 @@ impl MooseRenderer {
             guide_count,
             needs_reset: true,
             review_camera: None,
+            facing_threshold: None,
+            view: None,
             info,
             gpu_bytes,
+            cancel: cancel.cloned(),
+            profiler: None,
+            statistics: None,
         };
         r.gpu_bytes = r.info.gpu_bytes;
         // Seed the dummy reflection texture with black (textures start zeroed, but make it explicit).
@@ -810,6 +923,51 @@ impl MooseRenderer {
         self.review_camera
     }
 
+    /// Replaces [`super::scene::FACING_THRESHOLD`] (and the zoomed view's -2) for subsequent frames; -2 draws every
+    /// strand. For comparisons only (tests and measurement tools): a benchmark never calls this.
+    #[doc(hidden)]
+    pub fn set_facing_threshold(&mut self, threshold: f32) {
+        self.facing_threshold = Some(threshold);
+    }
+
+    /// Draws subsequent frames from the user's view ([`super::view`]); `None` restores the fixed benchmark
+    /// view. Only the picture changes: the simulation is the same either way.
+    pub fn set_view(&mut self, view: Option<ViewOffset>) {
+        self.view = view;
+    }
+
+    /// Starts GPU timestamp profiling of the next `max_frames` calls of [`MooseRenderer::render_frame`],
+    /// replacing any earlier recording. Returns `false` (and profiles nothing) when the device has no
+    /// `TIMESTAMP_QUERY`. For measurement tools only: the application never enables it.
+    pub fn enable_profiler(&mut self, max_frames: u32) -> bool {
+        self.profiler = Profiler::new(&self.gpu.device, &self.gpu.queue, max_frames);
+        self.profiler.is_some()
+    }
+
+    /// Waits for the queue and reads back the timings of the profiled frames.
+    ///
+    /// # Errors
+    /// Allocation, mapping or device-loss errors.
+    pub fn read_profile(&self) -> Result<Vec<FrameProfile>, GpuError> {
+        self.profiler.as_ref().map_or_else(|| Ok(Vec::new()), |p| p.read(&self.gpu))
+    }
+
+    /// Counts vertex, primitive and fragment work of each render pass of the next
+    /// [`MooseRenderer::render_frame`] call. Returns `false` without `PIPELINE_STATISTICS_QUERY`.
+    pub fn enable_statistics(&mut self) -> bool {
+        self.statistics = StatisticsRecorder::new(&self.gpu.device);
+        self.statistics.is_some()
+    }
+
+    /// Waits for the queue and reads back the counts of the frame after
+    /// [`MooseRenderer::enable_statistics`]; empty when no such frame was rendered.
+    ///
+    /// # Errors
+    /// Allocation, mapping or device-loss errors.
+    pub fn read_statistics(&self) -> Result<Vec<(ProfiledPass, PassStatistics)>, GpuError> {
+        self.statistics.as_ref().map_or_else(|| Ok(Vec::new()), |p| p.read(&self.gpu))
+    }
+
     /// Restarts the fur simulation from the rest pose at the next frame.
     pub fn reset(&mut self) {
         self.needs_reset = true;
@@ -825,7 +983,7 @@ impl MooseRenderer {
         SimParams { time: frame_time(frame), angle: turntable_angle(frame), ..self.sim_params }
     }
 
-    fn encode_sim(&mut self, enc: &mut wgpu::CommandEncoder, frame: u32) {
+    fn encode_sim(&mut self, enc: &mut wgpu::CommandEncoder, frame: u32, profiler: Option<&Profiler>) {
         if !self.sim_active {
             return;
         }
@@ -841,8 +999,10 @@ impl MooseRenderer {
             self.needs_reset = false;
         }
         self.gpu.queue.write_buffer(&self.sim_uniform_step, 0, bytemuck::bytes_of(&self.sim_params_for(frame)));
-        let mut pass =
-            enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fur step"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fur step"),
+            timestamp_writes: profiler.and_then(|p| p.compute_writes(ProfiledPass::Sim)),
+        });
         pass.set_pipeline(&self.pipelines.sim);
         pass.set_bind_group(0, &self.sim_bg_step, &[]);
         pass.dispatch_workgroups(gx, gy, 1);
@@ -857,23 +1017,35 @@ impl MooseRenderer {
         for f in frames {
             let mut enc =
                 self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fur warm-up") });
-            self.encode_sim(&mut enc, f);
-            self.gpu.queue.submit([enc.finish()]);
+            self.encode_sim(&mut enc, f, None);
+            self.submit(enc);
         }
     }
 
-    fn write_globals(&self, frame: u32) {
+    /// Every submission of the renderer: it waits while the window's surface is being configured, unless the
+    /// run is cancelled.
+    fn submit(&self, enc: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let commands = enc.finish();
+        let cancelled = || self.cancel.as_ref().is_some_and(CancelToken::is_cancelled);
+        self.gpu.faults.gate().pass_unless(cancelled, || self.gpu.queue.submit([commands]))
+    }
+
+    fn write_globals(&mut self, frame: u32) {
         let inputs = FrameInputs {
             frame,
             segments: self.segments,
             sim_mask: self.sim_mask,
             alpha_to_coverage: self.msaa > 1,
             camera: self.review_camera,
+            view: self.view,
         };
         let kinds =
             [PassKind::Main, PassKind::Reflection, PassKind::Shadow(0), PassKind::Shadow(1), PassKind::Shadow(2)];
+        self.drawn = kinds.map(|kind| drawn_segments(&self.settings, &inputs, kind));
         for (buf, kind) in self.globals.iter().zip(kinds) {
-            self.gpu.queue.write_buffer(buf, 0, bytemuck::bytes_of(&build_globals(&self.settings, &inputs, kind)));
+            let mut g = build_globals(&self.settings, &inputs, kind);
+            g.frame[2] = self.facing_threshold.unwrap_or(g.frame[2]);
+            self.gpu.queue.write_buffer(buf, 0, bytemuck::bytes_of(&g));
         }
     }
 
@@ -881,28 +1053,48 @@ impl MooseRenderer {
     /// simulation step, shadows, reflection, the main pass and the tonemap. Returns the submission index
     /// so the caller can wait for real GPU completion.
     pub fn render_frame(&mut self, frame: u32) -> wgpu::SubmissionIndex {
-        // Surface::configure needs an empty queue. Leave a retry window for
-        // the compositor after a concurrent submission, never on normal frames.
-        if self.gpu.faults.take_surface_retry() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
         self.write_globals(frame);
         let mut enc =
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("moose frame") });
-        self.encode_sim(&mut enc, frame);
-        self.encode_shadows(&mut enc);
-        if self.settings.reflection != ReflectionMode::Off {
-            self.encode_reflection(&mut enc);
+        // Taken out for the frame so that encoding can borrow them next to `&mut self`.
+        let mut profiler = self.profiler.take();
+        let mut statistics = self.statistics.take();
+        let prof = profiler.as_ref().filter(|p| p.recording());
+        let stats = statistics.as_ref().filter(|s| s.pending());
+        self.encode_sim(&mut enc, frame, prof);
+        self.encode_shadows(&mut enc, prof, stats);
+        let reflection = self.settings.reflection != ReflectionMode::Off;
+        if reflection {
+            self.encode_reflection(&mut enc, prof, stats);
         }
-        self.encode_main(&mut enc);
-        self.encode_tonemap(&mut enc);
-        self.gpu.queue.submit([enc.finish()])
+        self.encode_main(&mut enc, prof, stats);
+        self.encode_tonemap(&mut enc, prof, stats);
+        let mut ran = vec![ProfiledPass::Main, ProfiledPass::Tonemap];
+        ran.extend_from_slice(&ProfiledPass::SHADOWS[..self.layers as usize]);
+        if reflection {
+            ran.push(ProfiledPass::Reflection);
+        }
+        if let Some(s) = statistics.as_mut() {
+            s.finish_frame(&mut enc, &ran);
+        }
+        if self.sim_active {
+            ran.push(ProfiledPass::Sim);
+        }
+        if let Some(p) = profiler.as_mut() {
+            p.finish_frame(&mut enc, &ran);
+        }
+        self.profiler = profiler;
+        self.statistics = statistics;
+        self.submit(enc)
     }
 
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, shadow: bool, with_materials: bool) {
-        let last = if shadow { 3 } else { 5 };
-        for (i, m) in self.meshes.iter().enumerate().take(last) {
-            let Some(m) = m else { continue };
+        self.draw_mesh_range(pass, 0..if shadow { 3 } else { 5 }, with_materials);
+    }
+
+    fn draw_mesh_range(&self, pass: &mut wgpu::RenderPass<'_>, which: std::ops::Range<usize>, with_materials: bool) {
+        for i in which {
+            let Some(m) = &self.meshes[i] else { continue };
             if with_materials {
                 pass.set_bind_group(3, &self.materials[i], &[]);
             }
@@ -912,22 +1104,30 @@ impl MooseRenderer {
         }
     }
 
-    fn draw_strands(&self, pass: &mut wgpu::RenderPass<'_>, guard_only: bool) {
-        let verts = 2 * (self.segments + 1);
+    /// `pass_index` is the pass's place in `globals`, whose drawn segment counts size the draw calls.
+    fn draw_strands(&self, pass: &mut wgpu::RenderPass<'_>, pass_index: usize, guard_only: bool) {
+        let (guard, under) = self.drawn[pass_index];
+        pass.set_index_buffer(self.strand_indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
         for c in &self.guard_chunks {
             pass.set_bind_group(2, &c.bind, &[]);
-            pass.draw(0..verts, 0..c.count);
+            pass.draw_indexed(self.strand_indices.range(guard), 0, 0..c.count.div_ceil(STRAND_BATCH));
         }
         if !guard_only {
             for c in &self.under_chunks {
                 pass.set_bind_group(2, &c.bind, &[]);
-                pass.draw(0..verts, 0..c.count);
+                pass.draw_indexed(self.strand_indices.range(under), 0, 0..c.count.div_ceil(STRAND_BATCH));
             }
         }
     }
 
-    fn encode_shadows(&self, enc: &mut wgpu::CommandEncoder) {
+    fn encode_shadows(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        profiler: Option<&Profiler>,
+        statistics: Option<&StatisticsRecorder>,
+    ) {
         for layer in 0..self.layers as usize {
+            let id = ProfiledPass::SHADOWS[layer];
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow layer"),
                 color_attachments: &[],
@@ -936,19 +1136,33 @@ impl MooseRenderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: profiler.and_then(|p| p.render_writes(id)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(s) = statistics {
+                s.begin(&mut pass, id);
+            }
             pass.set_bind_group(0, &self.globals_bg[2 + layer], &[]);
             pass.set_pipeline(&self.pipelines.mesh_shadow);
             self.draw_meshes(&mut pass, true, false);
-            pass.set_pipeline(&self.pipelines.strand_shadow);
-            self.draw_strands(&mut pass, true);
+            // The rim layers hold the meshes only: barbs add next to nothing to a silhouette's own shadow.
+            if layer == 0 {
+                pass.set_pipeline(&self.pipelines.strand_shadow);
+                self.draw_strands(&mut pass, 2, true);
+            }
+            if statistics.is_some() {
+                pass.end_pipeline_statistics_query();
+            }
         }
     }
 
-    fn encode_reflection(&self, enc: &mut wgpu::CommandEncoder) {
+    fn encode_reflection(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        profiler: Option<&Profiler>,
+        statistics: Option<&StatisticsRecorder>,
+    ) {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reflection"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -962,21 +1176,32 @@ impl MooseRenderer {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: profiler.and_then(|p| p.render_writes(ProfiledPass::Reflection)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(s) = statistics {
+            s.begin(&mut pass, ProfiledPass::Reflection);
+        }
         pass.set_bind_group(0, &self.globals_bg[1], &[]);
         pass.set_bind_group(1, &self.scene_bg_refl, &[]);
         pass.set_pipeline(&self.pipelines.mesh_refl);
         self.draw_meshes(&mut pass, false, true);
         if self.settings.reflection == ReflectionMode::BodyAndFur {
             pass.set_pipeline(&self.pipelines.strand_refl);
-            self.draw_strands(&mut pass, false);
+            self.draw_strands(&mut pass, 1, true);
+        }
+        if statistics.is_some() {
+            pass.end_pipeline_statistics_query();
         }
     }
 
-    fn encode_main(&self, enc: &mut wgpu::CommandEncoder) {
+    fn encode_main(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        profiler: Option<&Profiler>,
+        statistics: Option<&StatisticsRecorder>,
+    ) {
         let (view, resolve) = match &self.targets.msaa_color_view {
             Some(m) => (m, Some(&self.targets.hdr_view)),
             None => (&self.targets.hdr_view, None),
@@ -998,21 +1223,48 @@ impl MooseRenderer {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: profiler.and_then(|p| p.render_writes(ProfiledPass::Main)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(s) = statistics {
+            s.begin(&mut pass, ProfiledPass::Main);
+        }
         pass.set_bind_group(0, &self.globals_bg[0], &[]);
         pass.set_bind_group(1, &self.scene_bg_main, &[]);
+        pass.set_pipeline(&self.pipelines.backdrop);
+        pass.draw(0..3, 0..1);
+        // The plumage (mesh 0, material kind 0) alone frays its edges. The solid meshes go first, without
+        // alpha-to-coverage.
+        pass.set_pipeline(&self.pipelines.mesh_solid);
+        self.draw_mesh_range(&mut pass, 1..5, true);
+        pass.set_pipeline(&self.pipelines.mesh_main);
+        self.draw_mesh_range(&mut pass, 0..1, true);
+        if let Some(p) = profiler {
+            p.mark(&mut pass, 0);
+        }
+        pass.set_pipeline(&self.pipelines.strand_main);
+        self.draw_strands(&mut pass, 0, false);
+        if let Some(p) = profiler {
+            p.mark(&mut pass, 1);
+        }
+        // Last, so that its shader runs only where the animal does not cover it.
         pass.set_pipeline(&self.pipelines.floor);
         pass.draw(0..6, 0..1);
-        pass.set_pipeline(&self.pipelines.mesh_main);
-        self.draw_meshes(&mut pass, false, true);
-        pass.set_pipeline(&self.pipelines.strand_main);
-        self.draw_strands(&mut pass, false);
+        if let Some(p) = profiler {
+            p.mark(&mut pass, 2);
+        }
+        if statistics.is_some() {
+            pass.end_pipeline_statistics_query();
+        }
     }
 
-    fn encode_tonemap(&self, enc: &mut wgpu::CommandEncoder) {
+    fn encode_tonemap(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        profiler: Option<&Profiler>,
+        statistics: Option<&StatisticsRecorder>,
+    ) {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1022,13 +1274,19 @@ impl MooseRenderer {
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: profiler.and_then(|p| p.render_writes(ProfiledPass::Tonemap)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(s) = statistics {
+            s.begin(&mut pass, ProfiledPass::Tonemap);
+        }
         pass.set_pipeline(&self.pipelines.tonemap);
         pass.set_bind_group(0, &self.tonemap_bg, &[]);
         pass.draw(0..3, 0..1);
+        if statistics.is_some() {
+            pass.end_pipeline_statistics_query();
+        }
     }
 
     /// Renders `frame` and waits for the GPU to finish it.
@@ -1079,7 +1337,7 @@ impl MooseRenderer {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let idx = self.gpu.queue.submit([enc.finish()]);
+        let idx = self.submit(enc);
         wait_submission(device, Some(idx), cancel, Some(&self.gpu.faults))?;
         let raw = map_read(device, &staging, size, cancel, Some(&self.gpu.faults))?;
         let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
@@ -1128,9 +1386,10 @@ fn make_layouts(device: &wgpu::Device) -> Layouts {
     let scene = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("scene bgl"),
         entries: &[
+            // The strands are lit per vertex, which reads the shadow maps there.
             bgl_entry(
                 0,
-                S::FRAGMENT,
+                vf,
                 wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -1173,8 +1432,8 @@ fn make_layouts(device: &wgpu::Device) -> Layouts {
 }
 
 fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipelines, GpuError> {
-    let strand_src = concat(&[STRAND_REST, COMMON, STRANDS]);
-    let surface_src = concat(&[COMMON, SURFACE]);
+    let strand_src = concat(&[STRAND_REST, &scene_constants_wgsl(), COMMON, STRANDS]);
+    let surface_src = concat(&[COMMON, &scene_constants_wgsl(), &floor_occluders_wgsl(), SURFACE]);
     let sim_src = concat(&[STRAND_REST, SIM]);
     let strand_mod = shader_module(device, "moose strands", &strand_src)?;
     let surface_mod = shader_module(device, "moose surfaces", &surface_src)?;
@@ -1195,16 +1454,10 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
     let tonemap_layout = layout("tonemap pl", &[Some(&l.tonemap)]);
     let sim_layout = layout("sim pl", &[Some(&l.sim)]);
 
-    let vertex_attrs = [
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 12, shader_location: 1 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 2 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 3 },
-    ];
     let vbuf = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &vertex_attrs,
+        attributes: &Vertex::ATTRIBUTES,
     };
     let depth = |write: bool, bias: wgpu::DepthBiasState| wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
@@ -1227,7 +1480,6 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
     let no_bias = wgpu::DepthBiasState::default();
     let shadow_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
     let tri = wgpu::PrimitiveTopology::TriangleList;
-    let strip = wgpu::PrimitiveTopology::TriangleStrip;
     let ccw = wgpu::FrontFace::Ccw;
     let cw = wgpu::FrontFace::Cw;
     let opts = wgpu::PipelineCompilationOptions::default;
@@ -1240,6 +1492,7 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
                          front: wgpu::FrontFace,
                          cull: Option<wgpu::Face>,
                          samples: u32,
+                         a2c: bool,
                          bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
@@ -1252,7 +1505,8 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
             },
             primitive: prim(tri, front, cull),
             depth_stencil: Some(depth(true, bias)),
-            multisample: ms(samples, false),
+            // Alpha-to-coverage frays the vanes' edges (see `fs_mesh`); single-sample passes stay opaque.
+            multisample: ms(samples, a2c),
             fragment: fs.map(|f| wgpu::FragmentState {
                 module: &surface_mod,
                 entry_point: Some(f),
@@ -1265,7 +1519,8 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
     };
     let strand_pipeline = |label: &str,
                            lay: &wgpu::PipelineLayout,
-                           fs: bool,
+                           vs: &str,
+                           fs: Option<&str>,
                            targets: &[Option<wgpu::ColorTargetState>],
                            samples: u32,
                            a2c: bool,
@@ -1275,16 +1530,16 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
             layout: Some(lay),
             vertex: wgpu::VertexState {
                 module: &strand_mod,
-                entry_point: Some("vs_strand"),
+                entry_point: Some(vs),
                 compilation_options: opts(),
                 buffers: &[],
             },
-            primitive: prim(strip, ccw, None),
+            primitive: prim(tri, ccw, None),
             depth_stencil: Some(depth(true, bias)),
             multisample: ms(samples, a2c),
-            fragment: fs.then(|| wgpu::FragmentState {
+            fragment: fs.map(|f| wgpu::FragmentState {
                 module: &strand_mod,
-                entry_point: Some("fs_strand"),
+                entry_point: Some(f),
                 compilation_options: opts(),
                 targets,
             }),
@@ -1302,6 +1557,19 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
         ccw,
         Some(wgpu::Face::Back),
         msaa,
+        msaa > 1,
+        no_bias,
+    );
+    let mesh_solid = mesh_pipeline(
+        "mesh solid",
+        &mesh_layout,
+        "vs_mesh",
+        Some("fs_mesh"),
+        &hdr_target,
+        ccw,
+        Some(wgpu::Face::Back),
+        msaa,
+        false,
         no_bias,
     );
     let mesh_refl = mesh_pipeline(
@@ -1313,10 +1581,46 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
         cw,
         Some(wgpu::Face::Back),
         1,
+        false,
         no_bias,
     );
-    let mesh_shadow =
-        mesh_pipeline("mesh shadow", &mesh_shadow_layout, "vs_mesh_shadow", None, &[], ccw, None, 1, shadow_bias);
+    let mesh_shadow = mesh_pipeline(
+        "mesh shadow",
+        &mesh_shadow_layout,
+        "vs_mesh_shadow",
+        None,
+        &[],
+        ccw,
+        None,
+        1,
+        false,
+        shadow_bias,
+    );
+    let backdrop = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("backdrop"),
+        layout: Some(&floor_layout),
+        vertex: wgpu::VertexState {
+            module: &surface_mod,
+            entry_point: Some("vs_fullscreen"),
+            compilation_options: opts(),
+            buffers: &[],
+        },
+        primitive: prim(tri, ccw, None),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            ..depth(false, no_bias)
+        }),
+        multisample: ms(msaa, false),
+        fragment: Some(wgpu::FragmentState {
+            module: &surface_mod,
+            entry_point: Some("fs_backdrop"),
+            compilation_options: opts(),
+            targets: &hdr_target,
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
     let floor = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("floor"),
         layout: Some(&floor_layout),
@@ -1338,9 +1642,29 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
         multiview_mask: None,
         cache: None,
     });
-    let strand_main = strand_pipeline("strand main", &strand_layout, true, &hdr_target, msaa, msaa > 1, no_bias);
-    let strand_refl = strand_pipeline("strand reflection", &strand_layout, true, &hdr_target, 1, false, no_bias);
-    let strand_shadow = strand_pipeline("strand shadow", &strand_shadow_layout, false, &[], 1, false, shadow_bias);
+    let strand_fs = if msaa > 1 { "fs_strand_cov" } else { "fs_strand_dither" };
+    let strand_main = strand_pipeline(
+        "strand main",
+        &strand_layout,
+        "vs_strand",
+        Some(strand_fs),
+        &hdr_target,
+        msaa,
+        msaa > 1,
+        no_bias,
+    );
+    let strand_refl = strand_pipeline(
+        "strand reflection",
+        &strand_layout,
+        "vs_strand",
+        Some("fs_strand_dither"),
+        &hdr_target,
+        1,
+        false,
+        no_bias,
+    );
+    let strand_shadow =
+        strand_pipeline("strand shadow", &strand_shadow_layout, "vs_strand_shadow", None, &[], 1, false, shadow_bias);
     let tonemap = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("tonemap"),
         layout: Some(&tonemap_layout),
@@ -1370,5 +1694,65 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
         compilation_options: opts(),
         cache: None,
     });
-    Ok(Pipelines { mesh_main, mesh_refl, mesh_shadow, floor, strand_main, strand_refl, strand_shadow, tonemap, sim })
+    Ok(Pipelines {
+        mesh_main,
+        mesh_solid,
+        mesh_refl,
+        mesh_shadow,
+        backdrop,
+        floor,
+        strand_main,
+        strand_refl,
+        strand_shadow,
+        tonemap,
+        sim,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moose::coat::{DensityPreset, plume_scale};
+
+    #[test]
+    fn a_batch_of_strands_has_its_own_triangles_for_every_segment_count() {
+        let max = DensityPreset::Extreme.segments();
+        let (indices, ranges) = strand_indices(max);
+        assert_eq!(ranges.len() as u32, max - 1);
+        for (segments, range) in (2..).zip(&ranges) {
+            let list = &indices[range.start as usize..range.end as usize];
+            assert_eq!(list.len() as u32, STRAND_BATCH * segments * 6);
+            // Each strand stays within its own vertices, and uses all of them: two per row.
+            for (strand, own) in list.chunks(segments as usize * 6).enumerate() {
+                let first = strand as u32 * STRAND_STRIDE;
+                let mut used: Vec<u32> = own.iter().map(|&i| u32::from(i)).collect();
+                used.sort_unstable();
+                used.dedup();
+                assert_eq!(used, (first..first + 2 * (segments + 1)).collect::<Vec<_>>());
+            }
+        }
+        const { assert!(2 * (12 + 1) <= STRAND_STRIDE) };
+        assert_eq!(max, 12);
+    }
+
+    /// The plumage's sizes reach the shaders from here: the generated `plume_scale` has to be the CPU's.
+    #[test]
+    fn the_shaders_scale_plumes_as_the_coat_generator_does() {
+        let wgsl = scene_constants_wgsl();
+        let body = wgsl.split("return clamp(half_width / ").nth(1).expect("plume_scale");
+        let body = &body[..body.find(')').expect("end of the call")];
+        let numbers: Vec<f32> = body.split(", ").map(|n| n.parse().expect("a number")).collect();
+        for half_width in [0.0, 0.004, 0.016, 0.02, 0.032, 0.09] {
+            let shader = (half_width / numbers[0]).clamp(numbers[1], numbers[2]);
+            assert_eq!(shader, plume_scale(half_width), "{half_width}");
+        }
+        for name in
+            ["PLUME_WIDTH_UNIT", "BARB_SPACING", "CLUMP_PHASE", "FRAY", "FRAY_LIMIT", "BARB_WOBBLE", "CLUMP_WOBBLE"]
+        {
+            assert!(wgsl.contains(&format!("const {name}: f32 = ")), "{name}");
+        }
+        let surface = include_str!("../../shaders/surface.wgsl");
+        assert!(surface.contains("let scale = plume_scale(half_width);"));
+        assert!(!surface.contains("fn plume_scale("), "one definition");
+    }
 }

@@ -103,7 +103,7 @@ impl Forwarder {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(small(format!("Not recorded: {why}. The result is kept in Results only."), t.warn));
                     retry = ui
-                        .small_button("Try again")
+                        .button("Try again")
                         .on_hover_text("Queues the result again, for a recording that is running now")
                         .clicked();
                 });

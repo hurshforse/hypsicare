@@ -7,7 +7,7 @@
 use crate::app::{AppInit, HypsicareApp};
 use crate::nav::ViewId;
 use crate::services::SamplerState;
-use crate::theme::ThemeKind;
+use crate::theme::{ThemeKind, UiScale, limit_percent};
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
 use egui_kittest::Harness;
 use std::path::Path;
@@ -136,6 +136,16 @@ pub fn settle(h: &mut Harness<'static, Shell>, timeout: Duration) -> bool {
     ok
 }
 
+/// Gives the harness the size a real window of `native` points (at 100 %) has at the scale the application
+/// is using: the screen holds fewer points at a larger scale. Tests of sizes and scales use this.
+pub fn set_window_size(h: &mut Harness<'static, Shell>, native: (f32, f32)) {
+    for _ in 0..3 {
+        let percent = h.state().app.as_ref().map_or(100, |a| a.state.ui_percent);
+        h.set_size(egui::vec2(native.0, native.1) * (100.0 / f32::from(percent.max(1))));
+        h.run_steps(4);
+    }
+}
+
 /// Renders `view` of an application started with `init` to an image of `size` pixels.
 ///
 /// # Errors
@@ -152,8 +162,23 @@ pub fn render_view(
     if theme.is_some() {
         init.theme = theme;
     }
-    let mut h = harness_lenient(init, (size.0 as f32, size.1 as f32), true);
+    // a picture never depends on the desktop, and without `--scale` it is at 100 % whatever is saved
+    init.desktop = None;
+    let native = egui::vec2(size.0 as f32, size.1 as f32);
+    let asked = init.scale.unwrap_or(UiScale::Percent(100));
+    let percent = limit_percent(asked.percent(native, None), native);
+    init.scale = Some(UiScale::Percent(percent));
+    // the harness is sized in points: fewer of them at a larger scale, so the picture stays `size` pixels
+    let points = native * (100.0 / f32::from(percent));
+    let mut h = harness_lenient(init, (points.x, points.y), true);
     settle(&mut h, Duration::from_secs(8));
+    // Applying a zoom rescales the screen rectangle once; a real window then reports its size again, so do
+    // that. While the rectangle was stale the app may have limited the scale for a window it took to be
+    // smaller, so the scale is put back first.
+    h.ctx.set_zoom_factor(f32::from(percent) / 100.0);
+    h.run_steps(1);
+    h.set_size(points);
+    h.run_steps(4);
     let img = h.render().map_err(HeadlessError::Render);
     if let Some(app) = h.state_mut().app.as_mut() {
         app.shutdown();

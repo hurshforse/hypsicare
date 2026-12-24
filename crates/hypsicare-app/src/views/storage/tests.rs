@@ -433,3 +433,34 @@ fn the_description_column_takes_what_the_fixed_columns_leave() {
     assert_eq!(super::description_width(10.0), 90.0, "never below a readable minimum");
     assert_eq!(super::description_width(f32::NAN), 250.0);
 }
+
+#[test]
+fn a_long_mount_path_does_not_push_its_usage_out_of_the_narrow_tree() {
+    let row = TreeRow {
+        depth: 2,
+        kind: RowKind::Mount,
+        target: None,
+        name: "/run/media/somebody/a-removable-disk-with-a-long-label".to_string(),
+        class: None,
+        description: "exfat".to_string(),
+        size: Some(59 << 30),
+        usage: Some(Reading::Value(FsUsage {
+            total_bytes: 100 << 30,
+            free_bytes: 50 << 30,
+            available_bytes: 50 << 30,
+            inodes_total: 0,
+            inodes_free: 0,
+        })),
+        read_only: true,
+    };
+    for width in [600.0, 640.0, 760.0] {
+        let row = row.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(width, 200.0)).build_ui(move |ui| {
+            let t = theme::current(ui.ctx()).tokens;
+            tree_block(ui, &t, &row, None, &mut Vec::new());
+        });
+        h.run_steps(3);
+        let used = h.get_by_label_contains(" of 100.0 GiB").rect();
+        assert!(used.right() <= width, "{width}: the usage ends at {}", used.right());
+    }
+}

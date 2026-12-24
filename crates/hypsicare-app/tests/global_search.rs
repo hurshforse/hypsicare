@@ -102,9 +102,8 @@ fn the_box_forwards_to_every_view_that_accepts_it() {
                 >= 2,
             "{v:?}: the view's own field holds the text from the top-bar box as well"
         );
-        // and the view really filtered by it
-        let texts = all_texts(&h);
-        let filtered = match v {
+        // and the view really filtered by it, once it has read its rows (how long that takes depends on load)
+        let applied = |texts: &[String]| match v {
             ViewId::Devices => !texts.iter().any(|t| t.contains("Demo Wi-Fi 6E adapter")),
             ViewId::Results => texts.iter().any(|t| t.starts_with("0 of ")),
             ViewId::Processes => texts.iter().any(|t| t.contains("No processes match")),
@@ -112,6 +111,14 @@ fn the_box_forwards_to_every_view_that_accepts_it() {
             ViewId::Services => !texts.iter().any(|t| t == "ModemManager.service"),
             _ => unreachable!(),
         };
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut texts = all_texts(&h);
+        while !applied(&texts) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(30));
+            h.step();
+            texts = all_texts(&h);
+        }
+        let filtered = applied(&texts);
         assert!(filtered, "{v:?}: the top-bar text was applied as a filter: {texts:?}");
     }
 }
