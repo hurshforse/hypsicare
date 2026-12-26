@@ -1,6 +1,8 @@
 //! journald reader: `journalctl --output=json` through a [`CommandRunner`], argv only.
 //!
 //! * `--all` is always passed, otherwise fields over 4 KiB come back as `null`.
+//! * Only the fields an [`Event`] is made of are asked for (`JOURNAL_FIELDS`): a whole entry is more than twice as
+//!   long, which costs time on both sides of the pipe and fills the capture cap with text nobody reads.
 //! * A read without a cursor asks for the newest entries first (`--reverse`): the capture cap keeps the
 //!   beginning of the output, which in journal order would drop the most recent events.
 //! * Time ranges use `--since=@<unix seconds>` so locale and time zone never matter.
@@ -27,6 +29,22 @@ pub const MESSAGE_ID_RESTART_SCHEDULED: &str = "5eb03494b6584870a536b337290809b3
 pub const MESSAGE_ID_UNIT_FAILED: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 /// `MESSAGE_ID` of "A start job for unit has failed".
 pub const MESSAGE_ID_START_JOB_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
+
+/// The fields [`event_from_journal_json`] reads, besides the ones journalctl always prints (`__CURSOR`, the two
+/// time stamps and `_BOOT_ID`).
+const JOURNAL_FIELDS: [&str; 11] = [
+    "MESSAGE",
+    "PRIORITY",
+    "SYSLOG_IDENTIFIER",
+    "_COMM",
+    "_PID",
+    "_TRANSPORT",
+    "_SYSTEMD_UNIT",
+    "_SYSTEMD_USER_UNIT",
+    "UNIT",
+    "USER_UNIT",
+    "_KERNEL_SUBSYSTEM",
+];
 
 /// Reads events from the systemd journal.
 pub struct JournalReader {
@@ -119,6 +137,7 @@ impl JournalReader {
 pub fn journal_args(q: &EventQuery, user: bool) -> Result<Vec<String>, Missing> {
     let mut a: Vec<String> =
         ["--no-pager", "--quiet", "--output=json", "--all"].iter().map(|s| (*s).to_string()).collect();
+    a.push(format!("--output-fields={}", JOURNAL_FIELDS.join(",")));
     if user {
         a.push("--user".into());
     }
@@ -248,7 +267,8 @@ fn get(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// Converts one parsed journald JSON entry to an [`Event`]. `None` when the entry has no usable
-/// realtime timestamp or is not an object. The event is classified and tagged.
+/// realtime timestamp or is not an object. The event is classified and tagged. A field read here must be in
+/// `JOURNAL_FIELDS`, or journalctl does not print it.
 #[must_use]
 pub fn event_from_journal_json(v: &Value) -> Option<Event> {
     let obj = v.as_object()?;
@@ -434,6 +454,38 @@ mod tests {
         assert_eq!(e.boot_id.as_ref().map(BootId::as_str), Some("189bff635f8a467082e6b9d112526aff"));
     }
 
+    /// What journalctl prints with `--output-fields`: the listed fields and the four it always prints.
+    fn as_printed(v: &Value) -> Value {
+        const ALWAYS: [&str; 4] = ["__CURSOR", "__REALTIME_TIMESTAMP", "__MONOTONIC_TIMESTAMP", "_BOOT_ID"];
+        let obj = v.as_object().expect("an entry");
+        obj.iter()
+            .filter(|(k, _)| ALWAYS.contains(&k.as_str()) || JOURNAL_FIELDS.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    #[test]
+    fn the_fields_asked_for_are_all_an_event_is_made_of() {
+        let noise = json!({"_CMDLINE": "/usr/bin/foo --secret", "_EXE": "/usr/bin/foo", "CODE_FILE": "x.c", "_UID": "0",
+            "MESSAGE_ID": MESSAGE_ID_UNIT_FAILED, "SYSLOG_PID": "7", "_KERNEL_DEVICE": "+pci:0000:08:00.0"});
+        let shapes = [
+            json!({"_SYSTEMD_UNIT": "foo.service"}),
+            json!({"_SYSTEMD_USER_UNIT": "bar.service", "SYSLOG_IDENTIFIER": null, "_COMM": "bar"}),
+            json!({"_SYSTEMD_UNIT": "init.scope", "UNIT": "baz.service", "_PID": "1"}),
+            json!({"_SYSTEMD_UNIT": "user@1000.service", "USER_UNIT": "app.scope"}),
+            json!({"_TRANSPORT": "kernel", "_KERNEL_SUBSYSTEM": "pci", "PRIORITY": "3"}),
+        ];
+        for shape in shapes {
+            let mut full = entry(json!("foo.service: Failed with result 'exit-code'."), shape);
+            for (k, x) in noise.as_object().expect("an object") {
+                full.as_object_mut().expect("an object").insert(k.clone(), x.clone());
+            }
+            let e = event_from_journal_json(&full).expect("an event");
+            assert_eq!(event_from_journal_json(&as_printed(&full)), Some(e), "{full}");
+        }
+    }
+
     #[test]
     fn message_shapes_binary_array_null_and_invalid_utf8() {
         let bytes: Vec<u8> = b"bin\xff\xfeary\x1b[31m".to_vec();
@@ -514,6 +566,7 @@ mod tests {
         for want in [
             "--output=json",
             "--all",
+            &format!("--output-fields={}", JOURNAL_FIELDS.join(",")),
             "--boot=-2",
             "--since=@1",
             "--until=@10",

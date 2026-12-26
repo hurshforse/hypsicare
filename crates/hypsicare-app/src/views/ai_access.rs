@@ -42,6 +42,8 @@ use std::time::{Duration, Instant};
 const REFRESH: Duration = Duration::from_secs(2);
 /// Rows the audit table draws at most.
 const AUDIT_SHOWN: usize = 300;
+/// Audit calls the narrow list shows before "Show more", and how many more that adds.
+const BLOCKS_STEP: usize = 20;
 /// Widest the page gets; beyond it lines of text get too long to follow.
 const PAGE_MAX: f32 = 1200.0;
 /// From this width the cards above the audit trail stand in two columns, and the page may be this much wider.
@@ -187,6 +189,8 @@ pub struct AiAccessView {
     outcome_filter: Option<Outcome>,
     text_filter: String,
     notice: Option<Notice>,
+    /// Audit calls the narrow list shows.
+    blocks_shown: usize,
 }
 
 impl Default for AiAccessView {
@@ -215,6 +219,7 @@ impl AiAccessView {
             outcome_filter: None,
             text_filter: String::new(),
             notice: None,
+            blocks_shown: BLOCKS_STEP,
         }
     }
 
@@ -256,10 +261,11 @@ impl AiAccessView {
             if let Some(n) = self.act.take_value() {
                 if n.ok {
                     ctx.toast_ok(&n.text);
+                    self.notice = None;
                 } else {
                     ctx.toast_error(&n.text);
+                    self.notice = Some(n);
                 }
-                self.notice = Some(n);
             } else if let Some(e) = self.act.error() {
                 let text = format!(
                     "The change failed: {}",
@@ -292,8 +298,7 @@ impl AiAccessView {
                 Ok(g) => Notice {
                     ok: true,
                     text: format!(
-                        "Sharing started ({}): {described}, {}",
-                        g.id,
+                        "Sharing started: {described}, {}.",
                         g.expires_ms.map_or("until you revoke it".to_string(), |e| format!(
                             "until {} UTC",
                             format_utc_datetime(e)
@@ -310,13 +315,14 @@ impl AiAccessView {
         self.dry_scope = None;
     }
 
-    fn revoke(&mut self, ctx: &mut ViewCtx<'_>, id: String) {
+    /// Revokes the grant `id`, which the messages call `name` (its note, else what it covers).
+    fn revoke(&mut self, ctx: &mut ViewCtx<'_>, id: String, name: String) {
         let Some(files) = self.files.clone() else { return };
         self.act.start(&ctx.services.jobs, "ai-access-revoke", move |_| {
             Ok(match files.revoke(&id) {
-                Ok(true) => Notice { ok: true, text: format!("Revoked {id}: AI clients can no longer read it") },
-                Ok(false) => Notice { ok: true, text: format!("{id} was already revoked") },
-                Err(e) => Notice { ok: false, text: format!("Could not revoke {id}: {e}") },
+                Ok(true) => Notice { ok: true, text: format!("Revoked \"{name}\": AI clients can no longer read it.") },
+                Ok(false) => Notice { ok: true, text: format!("\"{name}\" was already revoked.") },
+                Err(e) => Notice { ok: false, text: format!("Could not revoke \"{name}\": {e}") },
             })
         });
     }
@@ -326,7 +332,10 @@ impl AiAccessView {
         let now = ctx.now_ms();
         self.act.start(&ctx.services.jobs, "ai-access-revoke-all", move |_| {
             Ok(match files.revoke_all(now) {
-                Ok(n) => Notice { ok: true, text: format!("Revoked {n} grant(s): sharing is off") },
+                Ok(n) => Notice {
+                    ok: true,
+                    text: format!("Revoked {}: sharing is off.", plural(n as u64, "grant", "grants")),
+                },
                 Err(e) => Notice { ok: false, text: format!("Could not revoke everything: {e}") },
             })
         });
@@ -337,7 +346,10 @@ impl AiAccessView {
         let now = ctx.now_ms();
         self.act.start(&ctx.services.jobs, "ai-access-prune", move |_| {
             Ok(match files.prune(now) {
-                Ok(n) => Notice { ok: true, text: format!("Removed {n} past grant(s) from the list") },
+                Ok(n) => Notice {
+                    ok: true,
+                    text: format!("Removed {} from the list.", plural(n as u64, "past grant", "past grants")),
+                },
                 Err(e) => Notice { ok: false, text: format!("Could not clean up: {e}") },
             })
         });
@@ -371,7 +383,7 @@ impl AiAccessView {
 
     fn status_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, snap: Option<&Snapshot>) {
         let t = ctx.tokens();
-        let mut revoke: Option<String> = None;
+        let mut revoke: Option<(String, String)> = None;
         let mut revoke_all = false;
         card(ui, &t, |ui| {
             let compact = WidthClass::of_ui(ui).is_compact();
@@ -401,20 +413,28 @@ impl AiAccessView {
                     ui.label("No AI client can read anything. Hypsicare listens on no network port.");
                 }
                 [g] => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(big(format!("Sharing: {} {}", grant_short(g), until_text(g)), t.warn));
-                        if ui.button("Revoke").on_hover_text("Stops this sharing at once").clicked() {
-                            revoke = Some(g.id.clone());
-                        }
-                    });
+                    let until = until_short(g, ctx.now_ms());
+                    let (covers, style) =
+                        (grant_short(g), if compact { theme::section_style() } else { egui::TextStyle::Heading });
+                    let mut headline = format!("Sharing: {covers} {until}");
+                    // where one line is too short, it breaks before "until" and never inside the date
+                    if crate::widgets::text_width(ui, &headline, &style) > ui.available_width() {
+                        headline = format!("Sharing: {covers}\n{until}");
+                    }
+                    ui.label(big(headline, t.warn));
+                    let note = sanitize_inline(&g.label, 80);
+                    let end = g.expires_ms.map(|e| format!("ends {} UTC", format_utc_datetime(e)));
+                    let more = [Some(note).filter(|n| !n.is_empty()), Some(scope_sentence(&g.scope)), end];
+                    dim(ui, &t, more.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "));
+                    if ui.button("Revoke").on_hover_text("Stops this sharing at once").clicked() {
+                        revoke = Some((g.id.clone(), grant_name(g)));
+                    }
                 }
                 many => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(big(format!("Sharing: {} grants active", many.len()), t.warn));
-                        if ui.button("Revoke all").on_hover_text("Stops all sharing at once").clicked() {
-                            revoke_all = true;
-                        }
-                    });
+                    ui.label(big(format!("Sharing: {} grants active", many.len()), t.warn));
+                    if ui.button("Revoke all").on_hover_text("Stops all sharing at once").clicked() {
+                        revoke_all = true;
+                    }
                 }
             }
             if let Ok(f) = &snap.grants
@@ -424,8 +444,8 @@ impl AiAccessView {
                     ui,
                     &t,
                     format!(
-                        "{} grant(s) in the sharing file could not be read (written by another version?) and are ignored.",
-                        f.rejected.len()
+                        "Ignored {} in the sharing file that could not be read (written by another version?).",
+                        plural(f.rejected.len() as u64, "grant", "grants")
                     ),
                 );
             }
@@ -433,8 +453,8 @@ impl AiAccessView {
                 ui.label(RichText::new(sanitize_inline(&n.text, 300)).color(if n.ok { t.text_dim } else { t.crit }));
             }
         });
-        if let Some(id) = revoke {
-            self.revoke(ctx, id);
+        if let Some((id, name)) = revoke {
+            self.revoke(ctx, id, name);
         }
         if revoke_all {
             self.revoke_all(ctx);
@@ -521,6 +541,7 @@ impl AiAccessView {
         if self.wizard.kind == Kind::View {
             ui.indent("scope-view", |ui| match &resolved {
                 Ok((Scope::CurrentView(v), basis)) => {
+                    self.session_combo(ui, collected);
                     for l in collected.lines(Some(&v.session), false) {
                         ui.label(l);
                     }
@@ -538,6 +559,7 @@ impl AiAccessView {
                 Ok(_) => {}
                 Err(why) => {
                     ui.label(RichText::new(why).color(t.warn));
+                    self.session_combo(ui, collected);
                 }
             });
         }
@@ -545,8 +567,8 @@ impl AiAccessView {
             self.reload_sessions(ctx);
         }
         ui.radio_value(&mut self.wizard.kind, Kind::Session, "One whole session");
-        if matches!(self.wizard.kind, Kind::View | Kind::Session) {
-            self.session_combo(ui, collected);
+        if self.wizard.kind == Kind::Session {
+            ui.indent("scope-session", |ui| self.session_combo(ui, collected));
         }
         ui.radio_value(&mut self.wizard.kind, Kind::All, "Everything retained");
         if self.wizard.kind == Kind::All {
@@ -633,7 +655,7 @@ impl AiAccessView {
     fn redaction_result(&mut self, ui: &mut Ui, t: &Tokens) -> bool {
         if self.dry.is_loading() && self.dry.value().is_none() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::widgets::spinner(ui);
                 ui.label("Running the redaction on a sample of the shared data\u{2026}");
             });
             return false;
@@ -762,20 +784,12 @@ impl AiAccessView {
         let Some(snap) = snap else { return };
         let active = snap.active();
         let past = snap.past();
-        let mut revoke: Option<String> = None;
+        let mut revoke: Option<(String, String)> = None;
         let mut revoke_all = false;
         let mut prune = false;
         card(ui, &t, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                section_heading(ui, "Active grants");
-                if active.len() > 1 {
-                    let r = ui.button("Revoke all");
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Revoke all active grants"));
-                    if r.clicked() {
-                        revoke_all = true;
-                    }
-                }
-            });
+            // not in a row with the button: a wrapping row is as tall as a button and would set the heading low
+            section_heading(ui, "Active grants");
             if active.is_empty() {
                 dim(ui, &t, "None. Nothing is shared.");
             }
@@ -789,26 +803,27 @@ impl AiAccessView {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Revoke grant {}", g.id))
                     });
                     if r.on_hover_text(format!("Revoke {}", g.id)).clicked() {
-                        revoke = Some(g.id.clone());
+                        revoke = Some((g.id.clone(), grant_name(g)));
                     }
                 });
-                dim(ui, &t, format!("{} \u{b7} {}", g.id, scope_sentence(&g.scope)));
+                ui.label(RichText::new(scope_sentence(&g.scope)).size(theme::SIZE_CAPTION).color(t.text_dim))
+                    .on_hover_text(format!("Grant {}", g.id));
+            }
+            if active.len() > 1 {
+                let r = ui.button("Revoke all");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Revoke all active grants"));
+                if r.clicked() {
+                    revoke_all = true;
+                }
             }
             if !past.is_empty() {
                 ui.add_space(theme::SPACE);
                 egui::CollapsingHeader::new(format!("Past grants ({})", past.len())).show(ui, |ui| {
                     for g in &past {
                         let why = if g.revoked { "revoked" } else { "expired" };
-                        dim(
-                            ui,
-                            &t,
-                            format!(
-                                "{} \u{b7} {} \u{b7} {why} \u{b7} {}",
-                                g.id,
-                                grant_title(g),
-                                scope_sentence(&g.scope)
-                            ),
-                        );
+                        let line = format!("{} \u{b7} {why} \u{b7} {}", grant_title(g), scope_sentence(&g.scope));
+                        ui.label(RichText::new(line).size(theme::SIZE_CAPTION).color(t.text_dim))
+                            .on_hover_text(format!("Grant {}", g.id));
                     }
                     if ui.button("Clear past grants").clicked() {
                         prune = true;
@@ -816,8 +831,8 @@ impl AiAccessView {
                 });
             }
         });
-        if let Some(id) = revoke {
-            self.revoke(ctx, id);
+        if let Some((id, name)) = revoke {
+            self.revoke(ctx, id, name);
         }
         if revoke_all {
             self.revoke_all(ctx);
@@ -960,7 +975,10 @@ impl AiAccessView {
                         Some(Outcome::Error),
                         Some(Outcome::Cancelled),
                     ] {
-                        crate::widgets::selectable_value(ui, &mut self.outcome_filter, o, outcome_label(o));
+                        if crate::widgets::selectable_value(ui, &mut self.outcome_filter, o, outcome_label(o)).changed()
+                        {
+                            self.blocks_shown = BLOCKS_STEP;
+                        }
                     }
                 });
                 let width = ui.available_width().min(180.0);
@@ -997,10 +1015,16 @@ impl AiAccessView {
                 ui.label("No call matches this filter.");
                 return;
             }
-            dim(ui, &t, format!("{} of {} calls shown", rows.len(), snap.audit.len()));
             let width = ui.available_width();
-            if width < AUDIT_TABLE_FROM {
-                audit_blocks(ui, &t, &rows, &labels);
+            let narrow = width < AUDIT_TABLE_FROM;
+            // the narrow list is part of the page, so it shows a page's worth at a time; the table scrolls itself
+            let shown = if narrow { rows.len().min(self.blocks_shown) } else { rows.len() };
+            dim(ui, &t, format!("{shown} of {} calls shown", snap.audit.len()));
+            if narrow {
+                audit_blocks(ui, &t, &rows[..shown], &labels);
+                if shown < rows.len() && ui.button("Show more").clicked() {
+                    self.blocks_shown += BLOCKS_STEP;
+                }
             } else {
                 let with_grant = width >= AUDIT_GRANT_FROM;
                 audit_table(ui, &t, &rows, &labels, with_grant);
@@ -1041,7 +1065,13 @@ fn audit_table(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &
             .header(22.0, |mut h| {
                 for title in titles {
                     h.col(|ui| {
-                        ui.label(RichText::new(*title).color(t.text_faint).size(theme::SIZE_CAPTION));
+                        let text = RichText::new(*title).color(t.text_faint).size(theme::SIZE_CAPTION);
+                        if *title == "Rows" {
+                            // over its numbers
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| ui.label(text));
+                        } else {
+                            ui.label(text);
+                        }
                     });
                 }
             })
@@ -1054,7 +1084,11 @@ fn audit_table(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &
                     if with_grant {
                         row.col(|ui| cell(ui, grant_column(e, labels)));
                     }
-                    row.col(|ui| cell(ui, e.rows.to_string()));
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            ui.label(RichText::new(e.rows.to_string()).monospace());
+                        });
+                    });
                     row.col(|ui| {
                         let (text, color) = outcome_text(e, t);
                         let tip = format!("{text}\nGrant: {}", grant_column(e, labels));
@@ -1067,8 +1101,14 @@ fn audit_table(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &
 
 /// The audit trail for a narrow window: every value of a call, on a few wrapped lines.
 fn audit_blocks(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, &str)]) {
-    egui::ScrollArea::vertical().id_salt("ai-audit-list").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-        for e in rows {
+    for (i, e) in rows.iter().enumerate() {
+        if i > 0 {
+            ui.separator();
+        }
+        ui.scope(|ui| {
+            // the lines of one call stand closer than the calls
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().interact_size.y = 0.0;
             let (text, color) = outcome_text(e, t);
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
             ui.horizontal_wrapped(|ui| {
@@ -1085,9 +1125,8 @@ fn audit_blocks(ui: &mut Ui, t: &Tokens, rows: &[&AuditEntry], labels: &[(&str, 
                     grant_column(e, labels)
                 ),
             );
-            ui.separator();
-        }
-    });
+        });
+    }
 }
 
 /// A command or configuration in a selectable monospace block with a Copy button.
@@ -1126,12 +1165,19 @@ fn detail(m: &Missing) -> String {
     sanitize_inline(if m.detail.is_empty() { m.kind.label() } else { m.detail.as_str() }, 300)
 }
 
-fn grant_short(g: &Grant) -> String {
+/// What a grant covers, short enough for a headline.
+fn grant_short(g: &Grant) -> &'static str {
     match &g.scope {
-        Scope::All => "everything retained".to_string(),
-        Scope::Session { id } => format!("session {id}"),
-        Scope::CurrentView(v) => format!("current view of session {}", v.session),
+        Scope::All => "everything retained",
+        Scope::Session { .. } => "one session",
+        Scope::CurrentView(_) => "current view",
     }
+}
+
+/// What a message calls a grant: its note, else what it covers. The id is in the tooltips.
+fn grant_name(g: &Grant) -> String {
+    let label = sanitize_inline(&g.label, 60);
+    if label.is_empty() { grant_short(g).to_string() } else { label }
 }
 
 fn until_text(g: &Grant) -> String {
@@ -1141,9 +1187,23 @@ fn until_text(g: &Grant) -> String {
     }
 }
 
+/// [`until_text`] for the headline: the time alone on the same day.
+fn until_short(g: &Grant, now_ms: i64) -> String {
+    let Some(e) = g.expires_ms else { return "until revoked".to_string() };
+    let (end, today) = (format_utc_datetime(e), format_utc_datetime(now_ms));
+    // "2026-12-25 21:25:00"
+    let clock = end.get(11..16).unwrap_or(&end);
+    if end.get(..10) == today.get(..10) {
+        format!("until {clock} UTC")
+    } else {
+        format!("until {} {clock} UTC", end.get(..10).unwrap_or_default())
+    }
+}
+
 fn grant_title(g: &Grant) -> String {
     let label = sanitize_inline(&g.label, 80);
-    if label.is_empty() { grant_short(g) } else { format!("{label} \u{b7} {}", grant_short(g)) }
+    let covers = grant_short(g);
+    if label.is_empty() { covers.to_string() } else { format!("{label} \u{b7} {covers}") }
 }
 
 fn client_text(e: &AuditEntry) -> String {
@@ -1247,10 +1307,11 @@ impl View for AiAccessView {
                 });
             } else {
                 if ui.available_width() >= SIDE_BY_SIDE_FROM {
-                    ui.columns(2, |cols| {
-                        let left = egui::Layout::top_down(egui::Align::Min);
-                        cols[0].with_layout(left, |ui| self.status_card(ui, ctx, snap.as_deref()));
-                        cols[1].with_layout(left, |ui| Self::never_card(ui, &t));
+                    crate::widgets::card_grid(ui, 2, 1.0, 2, |ui, i| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| match i {
+                            0 => self.status_card(ui, ctx, snap.as_deref()),
+                            _ => Self::never_card(ui, &t),
+                        });
                     });
                 } else {
                     self.status_card(ui, ctx, snap.as_deref());

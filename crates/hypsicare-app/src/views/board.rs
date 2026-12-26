@@ -8,13 +8,15 @@
 
 use super::{View, ViewCtx};
 use crate::nav::{EvidenceTarget, ViewId};
+use crate::services::history::Window;
 use crate::services::jobs::{Async, AsyncStatus};
 use crate::theme::{self, SeriesKind, Tokens};
 use crate::units::{format_age_ms, format_utc_datetime};
-use crate::widgets::graph::{GraphSeries, TimeGraph, YAxis};
+use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, YAxis};
 use crate::widgets::{
-    StateHints, caption, card_grid, chip, confidence_chip, describe_missing, page_header, prose, reading_label,
-    reading_value, sanitize_inline, section_heading, severity_dot, state_label, text_measure, text_width,
+    StateHints, caption, card_grid, chip, confidence_chip, count, describe_missing, loading, page_header, prose,
+    reading_label, reading_value, sanitize_inline, section_heading, severity_dot, state_label, text_measure,
+    text_width,
 };
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 use hypsicare_core::{Confidence, Finding, Missing, Novelty, Reading};
@@ -50,6 +52,12 @@ const REFRESH_SECS: f64 = 5.0;
 
 /// Width of a sensor sparkline.
 const SPARK_W: f32 = 120.0;
+/// Fewer measured points than this show no course: no history line is drawn.
+const SPARK_POINTS: usize = 5;
+/// Nor is a line drawn that would be shorter than this: just after the start it is only a dot.
+const SPARK_MIN_W: f32 = 8.0;
+/// Gap between two columns of a sensor table.
+const SENSOR_GAP: f32 = 18.0;
 
 /// Names up to this many characters share their line with the reading in a stacked sensor.
 const SHORT_NAME: usize = 14;
@@ -61,7 +69,7 @@ const EDAC_TABLE_MIN: f32 = 680.0;
 const AER_TABLE_MIN: f32 = 860.0;
 const MCE_TABLE_MIN: f32 = 520.0;
 /// From this page width the cards sit in two columns: each then has about 800 points inside, which holds a
-/// sensor table with the usual names. A card whose own table does not fit stacks its values.
+/// sensor table with the usual names.
 const TWO_COLUMNS_MIN: f32 = 1640.0;
 
 /// The Board view.
@@ -191,8 +199,6 @@ impl View for BoardView {
 
         // the header scrolls with the page, so a short window is not all header
         egui::ScrollArea::vertical().id_salt("board-page").auto_shrink([false, false]).show(ui, |ui| {
-            // room for the scroll bar
-            ui.set_width((ui.available_width() - 10.0).max(0.0));
             ui.add_space(theme::SPACE);
             self.header(ui, ctx);
             let Some(bundle) = self.data.value() else {
@@ -200,21 +206,13 @@ impl View for BoardView {
                     let t = ctx.tokens();
                     card(ui, &t, |ui| {
                         state_label(ui, &describe_missing(e, &StateHints::thing("board sensors")));
-                        small_prose(ui, ctx.tokens().text_faint, sanitize_inline(&e.detail, 240));
-                        caption(ui, "Retry reads again. If it keeps failing, the reason is given above.");
-                        if ui.button("Retry").clicked() {
+                        small_prose(ui, t.text_faint, sentence(&sanitize_inline(&e.detail, 240)));
+                        if ui.button("Try again").clicked() {
                             self.reload_wanted = true;
                         }
                     });
                 } else {
-                    state_label(
-                        ui,
-                        &crate::widgets::reading::describe_state(
-                            crate::widgets::DataState::Waiting,
-                            None,
-                            &StateHints::default(),
-                        ),
-                    );
+                    loading(ui, "Reading the sensors and the error counters\u{2026}");
                 }
                 return;
             };
@@ -234,6 +232,12 @@ pub(super) fn card(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) {
 }
 
 pub(super) use crate::widgets::dim;
+
+/// `text` with a capital at its start.
+pub(super) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
 
 /// [`prose`] at caption size: the same count of characters to a line, so a narrower cap.
 fn small_prose(ui: &mut Ui, color: egui::Color32, text: String) {
@@ -265,11 +269,6 @@ fn head_help(head: &str) -> Option<&'static str> {
     })
 }
 
-/// `1 error` / `7 errors`.
-fn count_text(n: u64, noun: &str) -> String {
-    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
-}
-
 fn series_kind(k: SensorKind) -> SeriesKind {
     match k {
         SensorKind::Temperature => SeriesKind::Temperature,
@@ -287,9 +286,9 @@ pub(crate) fn mapping_chip_text(c: Confidence) -> &'static str {
 }
 
 fn mapping_chip(ui: &mut Ui, t: &Tokens, ch: &SensorChannel) {
+    // how sure a chip's label is stands in the tooltip: two colours for the same words would say nothing
     let color = match ch.mapping_confidence {
-        Confidence::Verified => t.accent_2,
-        Confidence::Suspected => t.info,
+        Confidence::Verified | Confidence::Suspected => t.text_dim,
         Confidence::Uncertain | Confidence::Unknown => t.warn,
     };
     let tip = format!(
@@ -312,19 +311,40 @@ fn limits_text(ch: &SensorChannel, prefs: crate::units::UnitPrefs) -> Option<Str
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
-fn sparkline(ui: &mut Ui, ctx: &ViewCtx<'_>, ch: &SensorChannel) {
-    let t = ctx.tokens();
-    let h = &ctx.services.histories;
+/// The history of a channel in the window on screen, when it has enough points to show a course.
+fn history(ctx: &ViewCtx<'_>, ch: &SensorChannel) -> Option<Window> {
+    let (from, to) = ctx.window();
+    let w = ctx.services.histories.window_info(ch.metric.0.as_str(), from, to);
+    let mut measured = w.points.iter().filter(|p| p.v.is_some()).map(|p| p.t);
+    let (first, last) = (measured.next()?, measured.next_back()?);
+    let long = (last - first) / (to - from).max(1) as f64 >= f64::from(SPARK_MIN_W / SPARK_W);
+    (long && measured.count() + 2 >= SPARK_POINTS).then_some(w)
+}
+
+/// The values the height of a history line stands for: those of `points`, but never fewer than a change that
+/// matters for the kind of sensor, so that noise does not look like a swing. A flat line runs in the middle.
+fn spark_range(kind: SensorKind, points: &[GraphPoint]) -> (f64, f64) {
+    let values = || points.iter().filter_map(|p| p.v).filter(|v| v.is_finite());
+    let (lo, hi) = (values().fold(f64::INFINITY, f64::min), values().fold(f64::NEG_INFINITY, f64::max));
+    if lo > hi {
+        return (0.0, 1.0);
+    }
+    let middle = f64::midpoint(lo, hi);
+    let least = match kind {
+        SensorKind::Temperature => 5.0,
+        SensorKind::Fan => 200.0,
+        SensorKind::Voltage | SensorKind::Power | SensorKind::Current => (middle.abs() * 0.05).max(0.01),
+    };
+    let half = ((hi - lo) * 1.1).max(least) / 2.0;
+    (middle - half, middle + half)
+}
+
+fn sparkline(ui: &mut Ui, ctx: &ViewCtx<'_>, ch: &SensorChannel, w: Window) {
     let id = ch.metric.0.as_str();
     let (from, to) = ctx.window();
-    let w = h.window_info(id, from, to);
-    if !h.has(id) || w.points.is_empty() {
-        ui.label(RichText::new("no history").size(theme::SIZE_CAPTION).color(t.text_faint))
-            .on_hover_text(format!("The sampler has no series named {id}."));
-        return;
-    }
     let interval_ms = u64::try_from(ctx.state.interval.as_millis()).unwrap_or(1000) as f64;
     let gap = w.gap_ms((interval_ms * 3.0).max(2500.0));
+    let (lo, hi) = spark_range(ch.kind, &w.points);
     let series = [GraphSeries::new(
         ch.display_name.clone(),
         ctx.theme().series_color(series_kind(ch.kind)),
@@ -337,12 +357,15 @@ fn sparkline(ui: &mut Ui, ctx: &ViewCtx<'_>, ch: &SensorChannel) {
             .height(24.0)
             .axes(false)
             .interactive(false)
-            .y_axis(YAxis::Auto { zero_based: false })
+            .y_axis(YAxis::Fixed(lo, hi))
             .gap_threshold_ms(gap)
             .prefs(ctx.prefs())
             .show(ui);
     });
 }
+
+/// The sensors of one kind, each with the chip it belongs to.
+type SensorGroup<'a> = (SensorKind, Vec<(&'a HwmonChip, &'a SensorChannel)>);
 
 fn sensors(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     let t = ctx.tokens();
@@ -354,7 +377,7 @@ fn sensors(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                 section_heading(ui, "Sensors");
                 state_label(ui, &describe_missing(m, &StateHints::thing("hwmon sensor")));
                 if !m.detail.is_empty() {
-                    small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 240));
+                    small_prose(ui, t.text_faint, sentence(&sanitize_inline(&m.detail, 240)));
                 }
             });
             return;
@@ -373,53 +396,126 @@ fn sensors(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         });
         return;
     }
-    let groups = hw.grouped();
-    let columns = if ui.available_width() >= TWO_COLUMNS_MIN { 2 } else { 1 };
-    for pair in groups.chunks(columns) {
-        ui.columns(columns, |cols| {
-            for (col, (kind, rows)) in cols.iter_mut().zip(pair) {
-                // `columns` justifies its content, which would stretch the rows of a table
-                col.vertical(|ui| {
-                    card(ui, &t, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            section_heading(ui, kind.heading());
-                            caption(ui, format!("{} reading{}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
+    let groups: Vec<SensorGroup<'_>> = hw.grouped();
+    let channels = || groups.iter().flat_map(|(_, rows)| rows.iter().map(|(_, ch)| *ch));
+    let has_history = channels().any(|ch| ctx.services.histories.has(ch.metric.0.as_str()));
+    let mut lines: Vec<Vec<Option<Window>>> =
+        groups.iter().map(|(_, rows)| rows.iter().map(|(_, ch)| history(ctx, ch)).collect()).collect();
+    // the same columns in every card, and tables or stacked entries for the whole page
+    let mut columns = sensor_columns(ui, &groups, prefs, has_history);
+    let table_width = columns.iter().map(|c| c.1).sum::<f32>() + SENSOR_GAP * (columns.len() - 1) as f32;
+    let width = ui.available_width();
+    let inside = |cards: usize| {
+        let gaps = ui.spacing().item_spacing.x * (cards - 1) as f32;
+        (width - gaps) / cards as f32 - 2.0 * theme::CARD_PADDING - 2.0
+    };
+    let pairs = width >= TWO_COLUMNS_MIN && groups.len() > 1;
+    let beside = if pairs && (inside(2) >= table_width || inside(1) < table_width) { 2 } else { 1 };
+    let spare = inside(beside) - table_width;
+    let table = spare >= 0.0;
+    // what is left over goes to all columns alike, so that a table fills its card
+    let share = spare.max(0.0) / columns.len() as f32;
+    columns.iter_mut().for_each(|c| c.1 += share);
+    for (nth, pair) in groups.chunks(beside).enumerate() {
+        card_grid(ui, pair.len(), 1.0, beside, |ui, i| {
+            let (kind, rows) = &pair[i];
+            let lines = &mut lines[nth * beside + i];
+            // the columns of a grid justify their content, which would stretch the rows of a table
+            ui.vertical(|ui| {
+                crate::widgets::card(ui, &t, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        section_heading(ui, kind.heading());
+                        caption(ui, count(rows.len(), "reading", "readings"));
+                    });
+                    ui.add_space(theme::SPACE);
+                    if table {
+                        sensor_table(ui, ctx, (*kind, rows), &columns, lines, prefs);
+                    } else {
+                        card_grid(ui, rows.len(), 270.0, 3, |ui, i| {
+                            let (chip_info, ch) = &rows[i];
+                            sensor_block(ui, ctx, chip_info, ch, lines[i].take(), prefs);
                         });
-                        ui.add_space(theme::SPACE);
-                        // real sensor names and limits can be long: the table is used only when its widest row fits
-                        if ui.available_width() >= sensor_table_width(ui, rows, prefs) {
-                            egui::Grid::new(("board-sensors", kind.heading()))
-                                .num_columns(5)
-                                .striped(true)
-                                .spacing([18.0, 6.0])
-                                .show(ui, |ui| {
-                                    // a cell keeps its line: wrapped in a narrow column it would grow very tall
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                    for h in ["Sensor", "Reading", "Limits", "History", "Mapping"] {
-                                        head_cell(ui, &t, h);
-                                    }
-                                    ui.end_row();
-                                    for (chip_info, ch) in rows {
-                                        sensor_row(ui, ctx, chip_info, ch, prefs);
-                                        ui.end_row();
-                                    }
-                                });
-                        } else {
-                            card_grid(ui, rows.len(), 270.0, 3, |ui, i| {
-                                let (chip_info, ch) = &rows[i];
-                                sensor_block(ui, ctx, chip_info, ch, prefs);
-                            });
-                        }
-                    })
+                    }
                 });
-            }
+            });
         });
+        ui.add_space(theme::SPACE * 2.0);
     }
 }
 
-/// The width the sensor table needs for its widest cells, each text measured at the size it is drawn at.
-/// It errs a little on the large side.
-fn sensor_table_width(ui: &Ui, rows: &[(&HwmonChip, &SensorChannel)], prefs: crate::units::UnitPrefs) -> f32 {
+/// The sensors of one kind as a table with the page's `columns` (heading and width).
+fn sensor_table(
+    ui: &mut Ui,
+    ctx: &ViewCtx<'_>,
+    (kind, rows): (SensorKind, &[(&HwmonChip, &SensorChannel)]),
+    columns: &[(&'static str, f32)],
+    lines: &mut [Option<Window>],
+    prefs: crate::units::UnitPrefs,
+) {
+    let t = ctx.tokens();
+    let has_history = columns.iter().any(|c| c.0 == HISTORY);
+    egui::Grid::new(("board-sensors", kind.heading()))
+        .num_columns(columns.len())
+        .striped(true)
+        .min_col_width(0.0)
+        .spacing([SENSOR_GAP, 6.0])
+        .show(ui, |ui| {
+            // a cell keeps its line: wrapped in a narrow column it would grow very tall
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for (head, width) in columns {
+                ui.horizontal(|ui| {
+                    ui.set_min_width(*width);
+                    head_cell(ui, &t, head);
+                });
+            }
+            ui.end_row();
+            for ((chip_info, ch), line) in rows.iter().zip(lines) {
+                ui.horizontal(|ui| {
+                    sensor_name(ui, ch, false);
+                    sensor_source(ui, &t, chip_info);
+                });
+                ui.horizontal(|ui| sensor_reading(ui, &t, ch, prefs));
+                sensor_limits(ui, &t, ch, prefs);
+                if has_history {
+                    history_cell(ui, ctx, ch, line.take());
+                }
+                // the chip has the height of a line of its own, whether a second line follows or not
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal(|ui| mapping_chip(ui, &t, ch));
+                    rail_guess(ui, ch);
+                });
+                ui.end_row();
+            }
+        });
+}
+
+/// The history line of a sensor, or a dash where the program keeps none.
+fn history_cell(ui: &mut Ui, ctx: &ViewCtx<'_>, ch: &SensorChannel, line: Option<Window>) {
+    match line {
+        Some(w) => sparkline(ui, ctx, ch, w),
+        None => {
+            let why = if ctx.services.histories.has(ch.metric.0.as_str()) {
+                "Too short a history for this time range"
+            } else {
+                "The program keeps no history of this sensor"
+            };
+            caption(ui, "\u{2014}").on_hover_text(why);
+        }
+    }
+}
+
+/// Heading of the column with the history lines.
+const HISTORY: &str = "History";
+
+/// The columns of the sensor tables with the width of their widest cell in any of `groups`, each text measured at
+/// the size it is drawn at. It errs a little on the large side.
+fn sensor_columns(
+    ui: &Ui,
+    groups: &[SensorGroup<'_>],
+    prefs: crate::units::UnitPrefs,
+    has_history: bool,
+) -> Vec<(&'static str, f32)> {
     let measure = |text: &str, font: egui::FontId| {
         ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x)
     };
@@ -432,11 +528,11 @@ fn sensor_table_width(ui: &Ui, rows: &[(&HwmonChip, &SensorChannel)], prefs: cra
     // glyph and the longest state words
     let value = measure("00000.0 MHz", egui::FontId::monospace(theme::SIZE_BODY));
     let state = body("needs permission") + theme::SIZE_BODY + gap;
-    let mut columns = ["Sensor", "Reading", "Limits", "History", "Mapping"].map(small);
-    for (chip_info, ch) in rows {
+    let mut columns = ["Sensor", "Reading", "Limits", HISTORY, "Mapping"].map(|head| (head, small(head)));
+    for (chip_info, ch) in groups.iter().flat_map(|(_, rows)| rows) {
         let source = format!("{} \u{b7} {}", sanitize_inline(&chip_info.name, 24), sanitize_inline(&chip_info.bus, 12));
         let alarm = if ch.alarm.value() == Some(&true) { chip_w("driver alarm") + gap } else { 0.0 };
-        let limits = limits_text(ch, prefs).unwrap_or_else(|| "no limits reported".to_string());
+        let limits = limits_text(ch, prefs).unwrap_or_else(|| NO_LIMITS.to_string());
         let rail = if ch.rail_guess.is_some() { small("closest nominal rail: 12.0 V (guess)") } else { 0.0 };
         let row = [
             body(&sanitize_inline(&ch.display_name, 30)) + gap + small(&source),
@@ -446,10 +542,10 @@ fn sensor_table_width(ui: &Ui, rows: &[(&HwmonChip, &SensorChannel)], prefs: cra
             chip_w(mapping_chip_text(ch.mapping_confidence)).max(rail),
         ];
         for (c, w) in columns.iter_mut().zip(row) {
-            *c = c.max(w);
+            c.1 = c.1.max(w);
         }
     }
-    columns.iter().sum::<f32>() + 4.0 * 18.0
+    columns.into_iter().filter(|c| has_history || c.0 != HISTORY).collect()
 }
 
 fn sensor_name(ui: &mut Ui, ch: &SensorChannel, strong: bool) {
@@ -482,43 +578,22 @@ fn sensor_reading(ui: &mut Ui, t: &Tokens, ch: &SensorChannel, prefs: crate::uni
     }
 }
 
+/// Said where the driver gives no limits.
+const NO_LIMITS: &str = "no limits reported";
+
 fn sensor_limits(ui: &mut Ui, t: &Tokens, ch: &SensorChannel, prefs: crate::units::UnitPrefs) {
     match limits_text(ch, prefs) {
         Some(text) => dim(ui, t, text),
         None => {
-            caption(ui, "no limits reported");
+            caption(ui, NO_LIMITS);
         }
     };
 }
 
-fn sensor_mapping(ui: &mut Ui, t: &Tokens, ch: &SensorChannel) {
-    mapping_chip(ui, t, ch);
+/// The standard supply voltage a reading is closest to, which is only a guess.
+fn rail_guess(ui: &mut Ui, ch: &SensorChannel) {
     if let Some(g) = &ch.rail_guess {
         caption(ui, format!("closest nominal rail: {:.1} V (guess)", g.nominal_volts)).on_hover_text(&g.note);
-    }
-}
-
-/// One sensor as a table row.
-fn sensor_row(
-    ui: &mut Ui,
-    ctx: &ViewCtx<'_>,
-    chip_info: &HwmonChip,
-    ch: &SensorChannel,
-    prefs: crate::units::UnitPrefs,
-) {
-    let t = ctx.tokens();
-    ui.horizontal(|ui| {
-        sensor_name(ui, ch, false);
-        sensor_source(ui, &t, chip_info);
-    });
-    ui.horizontal(|ui| sensor_reading(ui, &t, ch, prefs));
-    sensor_limits(ui, &t, ch, prefs);
-    sparkline(ui, ctx, ch);
-    // a chip on its own is centred in the row like the texts beside it; only a second line needs a column
-    if ch.rail_guess.is_some() {
-        ui.vertical(|ui| sensor_mapping(ui, &t, ch));
-    } else {
-        sensor_mapping(ui, &t, ch);
     }
 }
 
@@ -528,6 +603,7 @@ fn sensor_block(
     ctx: &ViewCtx<'_>,
     chip_info: &HwmonChip,
     ch: &SensorChannel,
+    line: Option<Window>,
     prefs: crate::units::UnitPrefs,
 ) {
     let t = ctx.tokens();
@@ -550,14 +626,17 @@ fn sensor_block(
         sensor_source(ui, &t, chip_info);
         sensor_limits(ui, &t, ch, prefs);
     });
-    if ui.available_width() >= MAPPING_AND_SPARK {
-        ui.horizontal_wrapped(|ui| {
-            sensor_mapping(ui, &t, ch);
-            sparkline(ui, ctx, ch);
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| sensor_mapping(ui, &t, ch));
-        sparkline(ui, ctx, ch);
+    let beside = ui.available_width() >= MAPPING_AND_SPARK;
+    let mut line = line;
+    ui.horizontal_wrapped(|ui| {
+        mapping_chip(ui, &t, ch);
+        rail_guess(ui, ch);
+        if beside && let Some(w) = line.take() {
+            sparkline(ui, ctx, ch, w);
+        }
+    });
+    if let Some(w) = line {
+        sparkline(ui, ctx, ch, w);
     }
     ui.add_space(theme::SPACE);
 }
@@ -570,29 +649,20 @@ fn error_sources(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     section_heading(ui, "Hardware error sources");
     caption(ui, "Error counters the hardware and the kernel keep.");
     ui.add_space(theme::SPACE);
-    let width = ui.available_width();
-    let inside_half = (width - ui.spacing().item_spacing.x) / 2.0 - 2.0 * theme::CARD_PADDING - 2.0;
-    if width >= TWO_COLUMNS_MIN && inside_half < AER_TABLE_MIN {
-        // the PCIe table needs more than half the page: it gets all of it, under the other two
-        ui.columns(2, |cols| {
-            cols[0].vertical(|ui| card(ui, &t, |ui| edac_section(ui, ctx, b)));
-            cols[1].vertical(|ui| card(ui, &t, |ui| mce_section(ui, ctx, b)));
-        });
-        card(ui, &t, |ui| aer_section(ui, ctx, b));
-    } else if width >= TWO_COLUMNS_MIN {
-        ui.columns(2, |cols| {
-            // `columns` justifies its content, which would stretch the rows of a table
-            cols[0].vertical(|ui| {
-                card(ui, &t, |ui| edac_section(ui, ctx, b));
-                card(ui, &t, |ui| mce_section(ui, ctx, b));
+    let beside = if ui.available_width() >= TWO_COLUMNS_MIN { 2 } else { 1 };
+    for nth in (0..2).step_by(beside) {
+        card_grid(ui, beside, 1.0, beside, |ui, i| {
+            // the columns of a grid justify their content, which would stretch the rows of a table
+            ui.vertical(|ui| {
+                crate::widgets::card(ui, &t, |ui| match nth + i {
+                    0 => edac_section(ui, ctx, b),
+                    _ => mce_section(ui, ctx, b),
+                });
             });
-            cols[1].vertical(|ui| card(ui, &t, |ui| aer_section(ui, ctx, b)));
         });
-    } else {
-        card(ui, &t, |ui| edac_section(ui, ctx, b));
-        card(ui, &t, |ui| aer_section(ui, ctx, b));
-        card(ui, &t, |ui| mce_section(ui, ctx, b));
+        ui.add_space(theme::SPACE * 2.0);
     }
+    card(ui, &t, |ui| aer_section(ui, ctx, b));
 }
 
 /// The "last seen" cell: the time of the newest matching kernel event with a link to it, or why there is none.
@@ -622,8 +692,18 @@ fn last_seen_cell(ui: &mut Ui, ctx: &mut ViewCtx<'_>, last: Option<&LastSeen>, e
     }
 }
 
-fn count_cell(ui: &mut Ui, r: &Reading<u64>, noun: &str, hints: &StateHints<'_>) {
-    reading_label(ui, r, hints, |v| count_text(*v, noun));
+/// An error counter: a quiet zero, or the count in words in the colour of a warning.
+fn count_cell(ui: &mut Ui, r: &Reading<u64>, one: &str, many: &str, hints: &StateHints<'_>) {
+    match r {
+        Reading::Value(n) => error_count(ui, *n, one, many),
+        Reading::Unavailable(m) => state_label(ui, &describe_missing(m, hints)),
+    };
+}
+
+fn error_count(ui: &mut Ui, n: u64, one: &str, many: &str) -> egui::Response {
+    let t = theme::current(ui.ctx()).tokens;
+    let (text, color) = if n == 0 { ("0".to_string(), t.text_dim) } else { (count(n, one, many), t.warn) };
+    ui.label(RichText::new(text).monospace().color(color))
 }
 
 fn edac_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
@@ -635,7 +715,7 @@ fn edac_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         Reading::Unavailable(m) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("EDAC memory controller")));
             if !m.detail.is_empty() {
-                small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 400));
+                small_prose(ui, t.text_faint, sentence(&sanitize_inline(&m.detail, 400)));
             }
         }
         Reading::Value(s) => {
@@ -649,54 +729,70 @@ fn edac_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     }
 }
 
+/// What is known about a part, in quiet words, or the state of the reading.
+fn fact<T>(ui: &mut Ui, r: &Reading<T>, thing: &str, text: impl FnOnce(&T) -> String) {
+    let t = theme::current(ui.ctx()).tokens;
+    match r {
+        Reading::Value(v) => dim(ui, &t, text(v)),
+        Reading::Unavailable(m) => {
+            state_label(ui, &describe_missing(m, &StateHints::thing(thing)));
+        }
+    }
+}
+
+fn mib_text(mib: u64) -> String {
+    crate::units::format_bytes(mib as f64 * 1024.0 * 1024.0)
+}
+
 fn edac_controller(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, c: &EdacController) {
     let t = ctx.tokens();
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(sanitize_inline(&c.name, 20)).strong());
-        reading_label(ui, &c.mc_name, &StateHints::thing("controller name"), |s| sanitize_inline(s, 60));
-        reading_label(ui, &c.size_mb, &StateHints::thing("controller memory size"), |v| {
-            crate::units::format_bytes(*v as f64 * 1024.0 * 1024.0)
-        });
-        reading_label(ui, &c.seconds_since_reset, &StateHints::thing("controller uptime"), |v| {
+        fact(ui, &c.mc_name, "controller name", |s| sanitize_inline(s, 60));
+        fact(ui, &c.size_mb, "controller memory size", |v| mib_text(*v));
+        fact(ui, &c.seconds_since_reset, "controller uptime", |v| {
             format!("counting for {}", crate::units::format_hms_short(*v))
         });
     });
     let ce = StateHints::thing("corrected error count");
     let ue = StateHints::thing("uncorrected error count");
     let dimm_size = |ui: &mut Ui, size: &Reading<u64>, kind: &Reading<String>| {
-        reading_label(ui, size, &StateHints::thing("DIMM size"), |v| {
-            crate::units::format_bytes(*v as f64 * 1024.0 * 1024.0)
-        });
-        reading_label(ui, kind, &StateHints::thing("memory type"), |s| sanitize_inline(s, 12));
+        fact(ui, size, "DIMM size", |v| mib_text(*v));
+        fact(ui, kind, "memory type", |s| sanitize_inline(s, 12));
     };
     let dimm_label = |ui: &mut Ui, label: &Reading<String>| {
-        reading_label(ui, label, &StateHints::thing("DIMM label"), |s| sanitize_inline(s, 48));
+        fact(ui, label, "DIMM label", |s| sanitize_inline(s, 48));
     };
     if ui.available_width() >= EDAC_TABLE_MIN {
-        egui::Grid::new(("edac", c.index)).num_columns(4).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+        egui::Grid::new(("edac", c.index)).num_columns(4).striped(true).spacing([SENSOR_GAP, 8.0]).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for h in ["Counter", "Corrected (CE)", "Uncorrected (UE)", "Last seen"] {
                 head_cell(ui, &t, h);
             }
             ui.end_row();
             ui.label("Controller total");
-            count_cell(ui, &c.ce_count, "error", &ce);
-            count_cell(ui, &c.ue_count, "error", &ue);
+            count_cell(ui, &c.ce_count, "error", "errors", &ce);
+            count_cell(ui, &c.ue_count, "error", "errors", &ue);
             ui.vertical(|ui| {
-                dim(ui, &t, "CE");
-                last_seen_cell(ui, ctx, c.last_ce_seen.as_ref(), &b.events);
-                dim(ui, &t, "UE");
-                last_seen_cell(ui, ctx, c.last_ue_seen.as_ref(), &b.events);
+                for (kind, seen) in [("CE", &c.last_ce_seen), ("UE", &c.last_ue_seen)] {
+                    ui.horizontal_top(|ui| {
+                        dim(ui, &t, kind);
+                        last_seen_cell(ui, ctx, seen.as_ref(), &b.events);
+                    });
+                }
             });
             ui.end_row();
             for d in &c.dimms {
                 ui.vertical(|ui| {
-                    ui.label(sanitize_inline(&d.name, 24));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal(|ui| {
+                        ui.label(sanitize_inline(&d.name, 24));
+                        dimm_size(ui, &d.size_mb, &d.mem_type);
+                    });
                     dimm_label(ui, &d.label);
                 });
-                count_cell(ui, &d.ce_count, "error", &ce);
-                count_cell(ui, &d.ue_count, "error", &ue);
-                ui.horizontal(|ui| dimm_size(ui, &d.size_mb, &d.mem_type));
+                count_cell(ui, &d.ce_count, "error", "errors", &ce);
+                count_cell(ui, &d.ue_count, "error", "errors", &ue);
                 ui.end_row();
             }
         });
@@ -704,11 +800,11 @@ fn edac_controller(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, c: &Edac
         let counts = |ui: &mut Ui, c_count: &Reading<u64>, u_count: &Reading<u64>| {
             ui.horizontal_wrapped(|ui| {
                 head_cell(ui, &t, "Corrected (CE)");
-                count_cell(ui, c_count, "error", &ce);
+                count_cell(ui, c_count, "error", "errors", &ce);
             });
             ui.horizontal_wrapped(|ui| {
                 head_cell(ui, &t, "Uncorrected (UE)");
-                count_cell(ui, u_count, "error", &ue);
+                count_cell(ui, u_count, "error", "errors", &ue);
             });
         };
         ui.separator();
@@ -731,28 +827,37 @@ fn edac_controller(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, c: &Edac
     ui.add_space(theme::SPACE);
 }
 
-fn aer_totals(c: &AerCounters) -> u64 {
-    c.effective_total()
-}
-
-fn aer_counter_cell(ui: &mut Ui, t: &Tokens, r: &Reading<AerCounters>) {
+fn aer_counter_cell(ui: &mut Ui, r: &Reading<AerCounters>) {
     match r {
         Reading::Value(c) => {
-            let total = aer_totals(c);
-            let text = count_text(total, "error");
             let non_zero = c.non_zero();
             let tip = if non_zero.is_empty() {
                 "No error type has a non-zero count.".to_string()
             } else {
                 non_zero.iter().map(|(n, v)| format!("{}: {v}", sanitize_inline(n, 24))).collect::<Vec<_>>().join("\n")
             };
-            let color = if total > 0 { t.warn } else { t.text };
-            ui.label(RichText::new(text).monospace().color(color)).on_hover_text(tip);
+            error_count(ui, c.effective_total(), "error", "errors").on_hover_text(tip);
         }
         Reading::Unavailable(m) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("AER counter")));
         }
     }
+}
+
+/// The three error counters of a function.
+fn aer_counters(d: &AerDevice) -> [&Reading<AerCounters>; 3] {
+    [&d.correctable, &d.nonfatal, &d.fatal]
+}
+
+/// Whether a function has counted an error.
+fn aer_counted(d: &AerDevice) -> bool {
+    aer_counters(d).into_iter().any(|r| r.value().is_some_and(|c| c.effective_total() > 0))
+}
+
+/// Whether a function certainly has nothing to show: all its counters were read and are zero, and no error of it
+/// is known from the kernel log (which may not have been readable).
+fn aer_quiet(d: &AerDevice) -> bool {
+    aer_counters(d).into_iter().all(Reading::is_value) && !aer_counted(d) && d.last_seen.is_none()
 }
 
 fn aer_device_name(d: &AerDevice) -> String {
@@ -778,7 +883,7 @@ fn aer_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
         Reading::Unavailable(m) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("PCIe AER counter")));
             if !m.detail.is_empty() {
-                small_prose(ui, t.text_faint, sanitize_inline(&m.detail, 300));
+                small_prose(ui, t.text_faint, sentence(&sanitize_inline(&m.detail, 300)));
             }
         }
         Reading::Value(s) => {
@@ -791,50 +896,89 @@ fn aer_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                     ),
                 );
             } else {
-                if ui.available_width() >= AER_TABLE_MIN {
-                    egui::Grid::new("aer").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        for h in ["Function", "Device", "Correctable", "Non-fatal", "Fatal", "Last seen"] {
-                            head_cell(ui, &t, h);
-                        }
-                        ui.end_row();
-                        for d in &s.devices {
-                            ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
-                            // truncated: a long controller name must not push the card past the window edge
-                            ui.scope(|ui| {
-                                ui.set_max_width(160.0);
-                                aer_name_label(ui, &t, d);
-                            });
-                            aer_counter_cell(ui, &t, &d.correctable);
-                            aer_counter_cell(ui, &t, &d.nonfatal);
-                            aer_counter_cell(ui, &t, &d.fatal);
-                            last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
-                            ui.end_row();
-                        }
-                    });
-                } else {
-                    for d in &s.devices {
-                        ui.separator();
-                        ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
-                        aer_name_label(ui, &t, d);
-                        for (head, counter) in
-                            [("Correctable", &d.correctable), ("Non-fatal", &d.nonfatal), ("Fatal", &d.fatal)]
-                        {
-                            ui.horizontal_wrapped(|ui| {
-                                head_cell(ui, &t, head);
-                                aer_counter_cell(ui, &t, counter);
-                            });
-                        }
-                        head_cell(ui, &t, "Last seen");
-                        last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
-                    }
+                // what has counted something comes first; all the zeros are folded away below it
+                let (quiet, mut shown): (Vec<&AerDevice>, Vec<&AerDevice>) =
+                    s.devices.iter().partition(|d| aer_quiet(d));
+                shown.sort_by_key(|d| !aer_counted(d));
+                aer_functions(ui, ctx, b, &shown);
+                if !quiet.is_empty() {
+                    aer_without_errors(ui, &t, &quiet, b.events.is_value());
                 }
             }
             if s.devices_without_aer > 0 {
-                caption(ui, format!("{} other PCI functions do not report AER.", s.devices_without_aer));
+                caption(
+                    ui,
+                    count(s.devices_without_aer, "other PCI function does", "other PCI functions do")
+                        + " not report AER.",
+                );
             }
         }
     }
+}
+
+/// The functions that counted an error or could not be read.
+fn aer_functions(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle, functions: &[&AerDevice]) {
+    let t = ctx.tokens();
+    if functions.is_empty() {
+        ui.label("No PCIe function has counted an error.");
+    } else if ui.available_width() >= AER_TABLE_MIN {
+        egui::Grid::new("aer").num_columns(6).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for h in ["Function", "Device", "Correctable", "Non-fatal", "Fatal", "Last seen"] {
+                head_cell(ui, &t, h);
+            }
+            ui.end_row();
+            for d in functions {
+                ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
+                // truncated: a long controller name must not push the card past the window edge
+                ui.scope(|ui| {
+                    ui.set_max_width(260.0);
+                    aer_name_label(ui, &t, d);
+                });
+                aer_counter_cell(ui, &d.correctable);
+                aer_counter_cell(ui, &d.nonfatal);
+                aer_counter_cell(ui, &d.fatal);
+                last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
+                ui.end_row();
+            }
+        });
+    } else {
+        for d in functions {
+            ui.separator();
+            ui.label(RichText::new(sanitize_inline(&d.address, 16)).monospace());
+            aer_name_label(ui, &t, d);
+            for (head, counter) in [("Correctable", &d.correctable), ("Non-fatal", &d.nonfatal), ("Fatal", &d.fatal)] {
+                ui.horizontal_wrapped(|ui| {
+                    head_cell(ui, &t, head);
+                    aer_counter_cell(ui, counter);
+                });
+            }
+            head_cell(ui, &t, "Last seen");
+            last_seen_cell(ui, ctx, d.last_seen.as_ref(), &b.events);
+        }
+    }
+}
+
+/// The functions whose counters are all zero: a closed section that only names them. `log_read`: the kernel log
+/// could be searched for errors of them.
+fn aer_without_errors(ui: &mut Ui, t: &Tokens, functions: &[&AerDevice], log_read: bool) {
+    let title = count(functions.len(), "function", "functions") + " without errors";
+    egui::CollapsingHeader::new(RichText::new(title).color(t.text)).id_salt("aer-quiet").show(ui, |ui| {
+        caption(
+            ui,
+            if log_read {
+                "All three counters of these read 0, and the kernel log names none of them."
+            } else {
+                "All three counters of these read 0. The kernel log could not be read."
+            },
+        );
+        card_grid(ui, functions.len(), 300.0, 3, |ui, i| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(sanitize_inline(&functions[i].address, 16)).monospace());
+                aer_name_label(ui, t, functions[i]);
+            });
+        });
+    });
 }
 
 fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
@@ -844,13 +988,13 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     caption(ui, "Hardware faults the processor reports to the kernel.");
     ui.add_space(theme::SPACE);
     let table = ui.available_width() >= MCE_TABLE_MIN;
-    let rows: [(&str, &Reading<u64>, &str); 6] = [
-        ("Machine-check exceptions", &mc.counts.exceptions, "exception"),
-        ("Corrected errors found by polling", &mc.counts.polls, "poll"),
-        ("Threshold interrupts", &mc.counts.threshold_interrupts, "interrupt"),
-        ("Deferred-error interrupts", &mc.counts.deferred_interrupts, "interrupt"),
-        ("Thermal events", &mc.counts.thermal_events, "event"),
-        ("Error banks", &mc.banks, "bank"),
+    let rows: [(&str, &Reading<u64>, &str, &str); 6] = [
+        ("Machine-check exceptions", &mc.counts.exceptions, "exception", "exceptions"),
+        ("Polls for corrected errors", &mc.counts.polls, "poll", "polls"),
+        ("Threshold interrupts", &mc.counts.threshold_interrupts, "interrupt", "interrupts"),
+        ("Deferred-error interrupts", &mc.counts.deferred_interrupts, "interrupt", "interrupts"),
+        ("Thermal events", &mc.counts.thermal_events, "event", "events"),
+        ("Error banks", &mc.banks, "bank", "banks"),
     ];
     let all_missing = rows.iter().all(|r| r.1.is_unavailable()) && mc.check_interval_s.is_unavailable();
     let mut body = |ui: &mut Ui| {
@@ -859,7 +1003,7 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
             if table {
                 ui.end_row();
             } else {
-                ui.add_space(theme::SPACE / 2.0);
+                ui.add_space(theme::SPACE * 2.0);
             }
         };
         let name_of = |ui: &mut Ui, name: &str| {
@@ -869,12 +1013,13 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
                 dim(ui, &t, name);
             }
         };
-        for (name, r, noun) in rows.into_iter().take(if all_missing { 1 } else { 6 }) {
+        for (name, r, one, many) in rows.into_iter().take(if all_missing { 1 } else { 6 }) {
             name_of(ui, if all_missing { "Machine-check counters" } else { name });
-            if noun == "bank" {
-                reading_label(ui, r, &StateHints::thing("machine-check bank count"), |v| count_text(*v, noun));
+            // the kernel looks for errors at fixed times, and the banks are what it looks at: neither counts errors
+            if matches!(one, "bank" | "poll") {
+                reading_label(ui, r, &StateHints::thing("machine-check count"), |v| count(*v, one, many));
             } else {
-                count_cell(ui, r, noun, &StateHints::thing("machine-check counter"));
+                count_cell(ui, r, one, many, &StateHints::thing("machine-check counter"));
             }
             end(ui);
         }
@@ -904,7 +1049,11 @@ fn mce_section(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     if table {
         egui::Grid::new("mce").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, body);
     } else {
-        body(ui);
+        ui.scope(|ui| {
+            // a value stands close under the label it belongs to
+            ui.spacing_mut().item_spacing.y = 2.0;
+            body(ui);
+        });
     }
     if let Reading::Value(per_cpu) = &mc.counts.exceptions_per_cpu {
         let hot: Vec<String> = per_cpu.iter().filter(|(_, n)| *n > 0).map(|(c, n)| format!("CPU {c}: {n}")).collect();
@@ -970,13 +1119,11 @@ pub(super) fn finding(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
             });
         }
     }
-    if !f.missing.is_empty() {
-        let list: Vec<String> = f.missing.iter().map(|m| sanitize_inline(m, 160)).collect();
-        small_prose(ui, t.text_faint, format!("Not known: {}", list.join("; ")));
+    for m in &f.missing {
+        small_prose(ui, t.text_faint, format!("Not known: {}", sanitize_inline(m, 160)));
     }
-    if !f.next_tests.is_empty() {
-        let list: Vec<String> = f.next_tests.iter().map(|m| sanitize_inline(m, 160)).collect();
-        small_prose(ui, t.text_dim, format!("Next: {}", list.join("; ")));
+    for next in &f.next_tests {
+        small_prose(ui, t.text_dim, format!("Next: {}", sanitize_inline(next, 160)));
     }
 }
 
@@ -985,29 +1132,17 @@ fn about(ui: &mut Ui, ctx: &mut ViewCtx<'_>, b: &BoardBundle) {
     card(ui, &t, |ui| {
         section_heading(ui, "What was checked");
         ui.add_space(theme::SPACE);
-        for line in b.snapshot.coverage() {
-            small_prose(ui, t.text_dim, format!("\u{b7} {}", sanitize_inline(&line, 300)));
-        }
-        match &b.events {
+        let kernel_log = match &b.events {
             Reading::Value(n) => {
-                small_prose(
-                    ui,
-                    t.text_dim,
-                    format!(
-                        "\u{b7} kernel log: {n} warning-or-worse kernel message(s) this boot used for last-seen times"
-                    ),
-                );
+                let messages = count(*n, "message", "messages");
+                format!("Kernel log: {messages} of level warning or worse in this boot, searched for last-seen times")
             }
             Reading::Unavailable(m) => {
-                small_prose(
-                    ui,
-                    t.text_dim,
-                    format!(
-                        "\u{b7} kernel log: {} (last-seen times are unknown)",
-                        sanitize_inline(&m.to_string(), 200)
-                    ),
-                );
+                format!("Kernel log: {} (last-seen times are unknown)", sanitize_inline(&m.to_string(), 200))
             }
+        };
+        for line in b.snapshot.coverage().iter().map(|l| sentence(&sanitize_inline(l, 300))).chain([kernel_log]) {
+            small_prose(ui, t.text_dim, format!("\u{b7} {line}"));
         }
         ui.add_space(theme::SPACE);
         small_prose(ui, t.text_faint, BOARD_DISCLAIMER.to_string());

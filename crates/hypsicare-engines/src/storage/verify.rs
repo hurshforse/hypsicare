@@ -265,8 +265,9 @@ impl Compare<'_> {
             let ndiff = c1.iter().zip(c2).filter(|(a, b)| a != b).count();
             let unit_off = self.off + (pos + u * DIFF_UNIT) as u64;
             let mut detail = format!(
-                "first differing byte at offset {:#x}; {ndiff} byte(s) differ in this 4 KiB unit between read 1 and read 2",
-                unit_off + first as u64
+                "first differing byte at offset {:#x}; {} in this 4 KiB unit between read 1 and read 2",
+                unit_off + first as u64,
+                crate::common::counted(ndiff, "byte differs", "bytes differ")
             );
             if *itemised < 32 {
                 *itemised += 1;

@@ -137,7 +137,8 @@ fn a_drive_that_reports_problems_is_described_as_evidence_with_events_linked() {
 
 #[test]
 fn the_attribute_table_filters_and_sorts() {
-    let (mut h, _home) = open_storage();
+    // tall enough that the table at the end of the page is inside the viewport
+    let (mut h, _home) = open_storage_sized((1280.0, 4000.0), false, None);
     click(&mut h, "sdb");
     assert!(wait_for(&mut h, "Reallocated_Sector_Ct"));
     assert!(has(&h, "11 of 11 shown"));
@@ -152,6 +153,25 @@ fn the_attribute_table_filters_and_sorts() {
     assert!(has(&h, "11 of 11 shown"));
     click(&mut h, "Attribute");
     assert!(has(&h, "Attribute (asc)"), "a click on a header sorts by it");
+}
+
+#[test]
+fn the_attribute_table_shows_every_row_without_scrolling() {
+    for (device, last, width) in [
+        ("nvme0n1", "Temperature sensor 2", 1280.0),
+        ("sdb", "UDMA_CRC_Error_Count", 1280.0),
+        ("sdb", "UDMA_CRC_Error_Count", 480.0),
+    ] {
+        let (mut h, _home) = open_storage_sized((width, 6000.0), false, None);
+        pick(&mut h, device);
+        assert!(wait_for(&mut h, last), "{device} at {width}");
+        h.run_steps(3);
+        let row = h.get_by_label(last).rect();
+        let next = h.get_by_label("Self-test").rect();
+        // the padding of both cards and the gap between them, and no hole
+        let below = next.top() - row.bottom();
+        assert!((40.0..56.0).contains(&below), "{device} at {width}: {below} below the last row");
+    }
 }
 
 #[test]
@@ -239,6 +259,22 @@ fn a_drive_with_findings_says_so_on_the_first_screen_and_leads_to_them() {
     }
 }
 
+/// A long finding title wraps: it must not make the drive's cards wider than the page.
+#[test]
+fn the_panels_of_a_drive_with_findings_fit_a_narrow_page() {
+    for width in [360.0, 480.0, 640.0] {
+        let (mut h, _home) = open_storage_sized((width, 3000.0), false, None);
+        pick(&mut h, "sdb");
+        assert!(wait_for(&mut h, "findings, most serious:"), "{width}");
+        h.run_steps(6);
+        for label in ["findings, most serious:", "Firmware", "the drive's own self-assessment"] {
+            for n in h.query_all_by_label_contains(label) {
+                assert!(n.rect().right() <= width, "{width}: {label:?} ends at {}", n.rect().right());
+            }
+        }
+    }
+}
+
 #[test]
 fn a_short_list_layout_names_the_selected_drive_above_the_list() {
     let (mut h, _home) = open_storage_sized((800.0, 600.0), false, None);
@@ -248,7 +284,7 @@ fn a_short_list_layout_names_the_selected_drive_above_the_list() {
     }
     click(&mut h, "Show details");
     h.run_steps(8);
-    assert!(in_view(&h, "Class from:", 600.0), "Show details did not scroll to the drive's panels");
+    assert!(in_view(&h, "Firmware", 600.0), "Show details did not scroll to the drive's panels");
 }
 
 #[test]
@@ -269,7 +305,7 @@ fn screenshots_when_asked() {
     let Some(dir) = std::env::var_os("HYPSICARE_SHOT_DIR") else { return };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for (theme, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+    for (theme, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light"), (ThemeKind::Black, "black")] {
         for (device, size) in [
             ("sdb", (1280.0, 2400.0)),
             ("sdb", (1280.0, 800.0)),

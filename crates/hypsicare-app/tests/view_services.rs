@@ -25,8 +25,8 @@ fn open_services() -> (Harness<'static, Shell>, Home) {
     h.run_steps(3);
     assert_eq!(h.state().app.as_ref().expect("app").current_view(), ViewId::Services);
     let end = Instant::now() + Duration::from_secs(8);
-    // a row at the top of the list: the table draws only the rows that are in sight
-    while !all_texts(&h).iter().any(|t| t.contains("ModemManager.service")) {
+    // a row near the top of the list: the table draws only the rows that are in sight
+    while !all_texts(&h).iter().any(|t| t.contains("avahi-daemon.service")) {
         assert!(Instant::now() < end, "the unit list did not arrive");
         h.step();
         std::thread::sleep(Duration::from_millis(10));
@@ -36,6 +36,9 @@ fn open_services() -> (Harness<'static, Shell>, Home) {
     }
     (h, home)
 }
+
+/// Words that only the details of a unit have.
+const DETAILS: &str = "Each action asks for confirmation";
 
 fn has(h: &Harness<'static, Shell>, needle: &str) -> bool {
     all_texts(h).iter().any(|t| t.contains(needle))
@@ -57,7 +60,7 @@ fn the_services_view_renders_demo_units_with_the_exact_vocabulary() {
 fn unavailable_readings_are_never_shown_as_zero() {
     let (h, _home) = open_services();
     let texts = all_texts(&h);
-    // (the empty strings in the tree are the values of the two empty search boxes)
+    // (an empty string in the tree is the value of the empty search box)
     let bad: Vec<_> = texts.iter().filter(|t| matches!(t.as_str(), "0 B" | "0 s" | "n/a" | "-")).collect();
     assert!(bad.is_empty(), "a made-up reading is shown: {bad:?}");
 }
@@ -84,17 +87,18 @@ fn a_narrow_window_opens_the_details_and_goes_back() {
     for (w, height) in [(480.0, 480.0), (800.0, 600.0), (480.0, 1400.0)] {
         hypsicare_app::headless::set_window_size(&mut h, (w, height));
         h.run_steps(6);
-        assert!(!has(&h, "Greyed out"), "an automatic selection does not open the details");
+        assert!(!has(&h, DETAILS), "an automatic selection does not open the details");
         let bar = h.get_by_label("Show details: demo-indexer.service");
         bar.scroll_to_me();
         h.run_steps(3);
         h.get_by_label("Show details: demo-indexer.service").click();
         h.run_steps(6);
-        assert!(has(&h, "Greyed out: Stop: the unit is not running"), "{w}: the details are open");
+        assert!(has(&h, DETAILS), "{w}: the details are open");
         if let Some(dir) = &shots {
             let theme = [
                 (hypsicare_app::theme::ThemePreference::Dark, "dark"),
                 (hypsicare_app::theme::ThemePreference::Light, "light"),
+                (hypsicare_app::theme::ThemePreference::Black, "black"),
             ];
             for (pref, name) in theme {
                 let state = &mut h.state_mut().app.as_mut().expect("app").state;
@@ -109,12 +113,12 @@ fn a_narrow_window_opens_the_details_and_goes_back() {
         }
         h.get_by_label("Back to the list").click();
         h.run_steps(6);
-        assert!(!has(&h, "Greyed out"), "{w}: back on the list");
+        assert!(!has(&h, DETAILS), "{w}: back on the list");
         h.get_by_label("Show details: demo-indexer.service").click();
         h.run_steps(6);
         h.key_press(egui::Key::Escape);
         h.run_steps(6);
-        assert!(!has(&h, "Greyed out"), "{w}: Esc goes back too");
+        assert!(!has(&h, DETAILS), "{w}: Esc goes back too");
     }
 }
 
@@ -125,8 +129,8 @@ fn a_filter_pressed_over_the_narrow_details_shows_the_filtered_list() {
     h.run_steps(6);
     h.get_by_label("Show details: demo-indexer.service").click();
     h.run_steps(6);
-    assert!(has(&h, "Greyed out"), "the details are open");
+    assert!(has(&h, DETAILS), "the details are open");
     h.get_by_label_contains("Failed (").click();
     h.run_steps(8);
-    assert!(!has(&h, "Greyed out"), "the filter changes the list, so the list is shown");
+    assert!(!has(&h, DETAILS), "the filter changes the list, so the list is shown");
 }

@@ -50,6 +50,7 @@ impl SettingsView {
                         ThemePreference::System => "System \u{2014} follow the desktop",
                         ThemePreference::Light => "Light \u{2014} Eggshell",
                         ThemePreference::Dark => "Dark \u{2014} Night plumage",
+                        ThemePreference::Black => "Black \u{2014} Deep night",
                     };
                     if crate::widgets::selectable_label(ui, chosen == p, label).clicked() {
                         ctx.request(AppAction::SetTheme(p));
@@ -63,7 +64,7 @@ impl SettingsView {
                     line.on_hover_text(why.clone());
                 }
             }
-            caption(ui, "Light and dark are complete themes, not inversions of each other.");
+            caption(ui, "Light and dark are complete themes, not inversions of each other. Black is darker than dark.");
         });
         ui.add_space(8.0);
         card(ui, t, |ui| {

@@ -7,6 +7,7 @@
 use super::health::{CriticalWarningBit, DriveHealth, DriveProtocol, SelfTestResult, SmartAssessment};
 use super::nvme::NvmeHwmonTemps;
 use crate::HEALTH_DISCLAIMER;
+use crate::util::counted;
 use hypsicare_core::{Confidence, Evidence, Finding, Novelty, Reading, Severity};
 use std::collections::HashSet;
 
@@ -148,11 +149,15 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         let rising = prev.and_then(|p| count(&p.pending_sectors)).is_some_and(|pn| n > pn);
         b.push(
             "pending_sectors",
-            format!("{m}: {n} current pending sector(s) reported (evidence worth investigating)"),
+            format!(
+                "{m}: {} reported (evidence worth investigating)",
+                counted(n, "current pending sector", "current pending sectors")
+            ),
             Severity::Warning,
             Confidence::Suspected,
             format!(
-                "The drive reports {n} sector(s) it could not read reliably and is waiting to remap or rewrite.{}",
+                "The drive reports {} it could not read reliably and is waiting to remap or rewrite.{}",
+                counted(n, "sector", "sectors"),
                 if rising { " The count is higher than in the previous reading." } else { "" }
             ),
             format!("ATA attribute 197 Current_Pending_Sector raw = {n}"),
@@ -163,10 +168,13 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
     if let Some(n) = count(&h.offline_uncorrectable).filter(|n| *n > 0) {
         b.push(
             "offline_uncorrectable",
-            format!("{m}: {n} offline uncorrectable sector(s) reported (evidence worth investigating)"),
+            format!(
+                "{m}: {} reported (evidence worth investigating)",
+                counted(n, "offline uncorrectable sector", "offline uncorrectable sectors")
+            ),
             Severity::Warning,
             Confidence::Suspected,
-            format!("The drive reports {n} sector(s) that its offline scan could not correct."),
+            format!("The drive reports {} that its offline scan could not correct.", counted(n, "sector", "sectors")),
             format!("ATA attribute 198 Offline_Uncorrectable raw = {n}"),
             Vec::new(),
             &[BACKUP_HINT, SCAN_HINT],
@@ -176,11 +184,12 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         let grew = prev.and_then(|p| count(&p.reallocated_sectors)).is_some_and(|pn| n > pn);
         b.push(
             "reallocated_sectors",
-            format!("{m}: {n} reallocated sector(s) reported{}", if grew { ", increased since the previous reading" } else { "" }),
+            format!("{m}: {} reported{}", counted(n, "reallocated sector", "reallocated sectors"), if grew { ", increased since the previous reading" } else { "" }),
             if grew { Severity::Warning } else { Severity::Notice },
             Confidence::Suspected,
             format!(
-                "The drive has remapped {n} sector(s) to spare area. A small stable number is common; a growing one is more worth investigating."
+                "The drive has remapped {} to spare area. A small stable number is common; a growing one is more worth investigating.",
+                counted(n, "sector", "sectors")
             ),
             format!("ATA attribute 5 Reallocated_Sector_Ct raw = {n}"),
             if prev.is_none() { no_baseline() } else { Vec::new() },
@@ -221,10 +230,16 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
     if let Some(n) = count(&h.media_errors).filter(|n| *n > 0) {
         b.push(
             "media_errors",
-            format!("{m}: {n} media and data integrity error(s) reported (evidence worth investigating)"),
+            format!(
+                "{m}: {} reported (evidence worth investigating)",
+                counted(n, "media and data integrity error", "media and data integrity errors")
+            ),
             Severity::Warning,
             Confidence::Suspected,
-            format!("The NVMe controller reports {n} unrecovered data-integrity or media error(s)."),
+            format!(
+                "The NVMe controller reports {}.",
+                counted(n, "unrecovered data-integrity or media error", "unrecovered data-integrity or media errors")
+            ),
             format!("NVMe SMART log media_errors = {n}"),
             if prev.is_none() { no_baseline() } else { Vec::new() },
             &[BACKUP_HINT, SCAN_HINT, SNAPSHOT_HINT],
@@ -235,10 +250,10 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
     if let Some(p) = h.wear.percentage_used.value().copied().filter(|p| *p >= 90.0) {
         b.push(
             "wear",
-            format!("{m}: drive reports {p:.0}% of its rated endurance used"),
+            format!("{m}: drive reports {p:.0} % of its rated endurance used"),
             Severity::Warning,
             Confidence::Suspected,
-            "The drive's own endurance estimate is near or past its rated limit. Many drives keep working beyond 100%, but the margin is gone.".into(),
+            "The drive's own endurance estimate is near or past its rated limit. Many drives keep working beyond 100 %, but the margin is gone.".into(),
             format!("NVMe SMART log percentage_used = {p:.0}"),
             Vec::new(),
             &[BACKUP_HINT, "Plan a replacement before relying on it for important data"],
@@ -247,7 +262,7 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         let attr = h.wear.ata_wear_attribute.value().cloned().unwrap_or_default();
         b.push(
             "wear",
-            format!("{m}: wear attribute {attr} reports {r:.0}% life remaining"),
+            format!("{m}: wear attribute {attr} reports {r:.0} % life remaining"),
             Severity::Warning,
             Confidence::Suspected,
             "The SSD's own wear indicator is near its end.".into(),
@@ -261,7 +276,7 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
     {
         b.push(
             "spare_low",
-            format!("{m}: available spare {s:.0}% is below the drive's threshold {t:.0}%"),
+            format!("{m}: available spare {s:.0} % is below the drive's threshold {t:.0} %"),
             Severity::Warning,
             Confidence::Suspected,
             "The controller reports that spare blocks have dropped under the level the manufacturer set for a warning."
@@ -280,7 +295,10 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         let list: Vec<&str> = bits.iter().map(|x| x.describe()).collect();
         b.push(
             "critical_warning",
-            format!("{m}: NVMe critical warning flag(s) set (evidence worth investigating)"),
+            format!(
+                "{m}: NVMe critical {} set (evidence worth investigating)",
+                if bits.len() == 1 { "warning flag" } else { "warning flags" }
+            ),
             if serious { Severity::Error } else { Severity::Warning },
             Confidence::Suspected,
             format!("The controller sets critical-warning bits: {}.", list.join("; ")),
@@ -326,11 +344,11 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         {
             b.push(
                 "temperature_over_limit",
-                format!("{m}: {t:.0} C is at or above the drive-reported {label} ({lim:.0} C)"),
+                format!("{m}: {t:.0} \u{b0}C is at or above the drive-reported {label} ({lim:.0} \u{b0}C)"),
                 if crit { Severity::Error } else { Severity::Warning },
                 Confidence::Suspected,
                 "The drive's temperature reached a limit that the drive itself reports. Check airflow, heatsink contact and ambient temperature.".into(),
-                format!("current {t:.1} C >= {label} {lim:.1} C"),
+                format!("current {t:.1} \u{b0}C >= {label} {lim:.1} \u{b0}C"),
                 Vec::new(),
                 &["Check airflow/heatsink and read the temperature again under idle conditions"],
             );
@@ -356,7 +374,7 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         if let Some(n) = r.as_ref().and_then(count).filter(|n| *n > 0) {
             b.push(
                 name,
-                format!("{m}: the drive recorded {n} minute(s) above its {} composite temperature", if name.starts_with("warning") { "warning" } else { "critical" }),
+                format!("{m}: the drive recorded {} above its {} composite temperature", counted(n, "minute", "minutes"), if name.starts_with("warning") { "warning" } else { "critical" }),
                 if name.starts_with("critical") { Severity::Warning } else { Severity::Notice },
                 Confidence::Suspected,
                 "This is a lifetime counter kept by the drive; it says the drive ran hot at some point, not that it is hot now.".into(),
@@ -372,7 +390,7 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
         let nvme = h.nvme_log.is_value();
         b.push(
             "error_log",
-            format!("{m}: the drive's error log has {n} entr{}", if n == 1 { "y" } else { "ies" }),
+            format!("{m}: the drive's error log has {}", counted(n, "entry", "entries")),
             if nvme { Severity::Info } else { Severity::Notice },
             if nvme { Confidence::Uncertain } else { Confidence::Suspected },
             if nvme {
@@ -402,9 +420,8 @@ fn run_rules(h: &DriveHealth, ctx: &FindingContext<'_>, b: &mut Builder<'_>) {
             b.push(
                 "self_test_failed",
                 format!(
-                    "{m}: {} self-test log entr{} report a failure (evidence worth investigating)",
-                    failed.len(),
-                    if failed.len() == 1 { "y" } else { "ies" }
+                    "{m}: {} a failure (evidence worth investigating)",
+                    counted(failed.len() as u64, "self-test log entry reports", "self-test log entries report")
                 ),
                 Severity::Warning,
                 Confidence::Suspected,

@@ -288,3 +288,24 @@ fn memtotal_jitter_is_not_a_module_change() {
     b.sections.memory.total_bytes = hypsicare_core::Reading::Value(total + (8u64 << 30));
     assert!(diff(&a, &b).iter().any(|x| x.path == "memory.total_bytes" && x.notable));
 }
+
+#[test]
+fn an_added_item_is_summarised_by_what_identifies_it() {
+    let a = snapshot("amd-desktop-nvidia");
+    let mut b = a.clone();
+    let missing = || hypsicare_core::Reading::missing_with(hypsicare_core::Unavailable::NotPresent, "none");
+    let hypsicare_core::Reading::Value(usb) = &mut b.sections.usb else { panic!("usb") };
+    let mut unknown = usb[0].clone();
+    unknown.bus_id = "9-9".into();
+    (unknown.product, unknown.manufacturer) = (missing(), missing());
+    unknown.vendor_id = hypsicare_core::Reading::Value("1a86".into());
+    unknown.product_id = hypsicare_core::Reading::Value("7523".into());
+    usb.push(unknown);
+    b.sections.kernel.taint_flags = b.sections.kernel.taint_flags.map(|mut f| {
+        f.push(hypsicare_inventory::kernel::decode_taint(1 << 14).remove(0));
+        f
+    });
+    let c = diff(&a, &b);
+    assert_eq!(find(&c, "usb[9-9]").new.as_deref(), Some("vendor_id=1a86 product_id=7523"));
+    assert_eq!(find(&c, "kernel.taint_flags[L]").new.as_deref(), Some("description=soft lockup occurred"));
+}

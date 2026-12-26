@@ -2,18 +2,35 @@
 //! `drm-usage-stats`).
 //!
 //! Finding which processes hold a DRM file descriptor means listing every `/proc/<pid>/fd`, which costs tens of
-//! thousands of `readlink`s on a busy desktop. The scanner therefore does a *full scan* at most every
-//! [`FULL_SCAN_INTERVAL`] and, in between, only re-reads the `fdinfo` files it already knows. Processes of
-//! other users are invisible without privileges; their number is reported in [`FdinfoScanner::denied`].
+//! thousands of `readlink`s on a busy desktop. The scanner therefore looks for clients only every
+//! [`SCAN_INTERVAL`] and, in between, re-reads the `fdinfo` files it already knows. A scan looks at the descriptors
+//! of new processes and of those whose number of open files changed, plus a share of the others so that each gets
+//! its turn every [`TURNS`] scans. How long a new client can go unseen:
+//!
+//! * at most 10 s when its process is new or has more or fewer files open than at the last scan;
+//! * at most 60 s when the process closed exactly as many files as it opened, or when it could not be read before;
+//! * where the kernel does not tell the number of open files (before Linux 6.2), always at most 10 s.
+//!
+//! Drivers without usage statistics (NVIDIA's writes none) make every scan useless. When all GPUs belong to such a
+//! driver and a scan has confirmed it, the next one is only [`SILENT_SCAN_INTERVAL`] later.
+//!
+//! Processes of other users are invisible without privileges; their number is in [`FdinfoScanner::denied`].
 
 use crate::delta::DeltaTracker;
+use crate::procfs::ProcFs;
 use hypsicare_core::{Missing, Reading, SysRoot, Timestamp, Unavailable};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// Minimum time between two full `/proc/*/fd` scans.
-pub(crate) const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+/// Time between two scans for new DRM clients.
+pub(crate) const SCAN_INTERVAL: Duration = Duration::from_secs(10);
+/// A process whose number of open files stays the same is looked at every this many scans.
+const TURNS: u32 = 6;
+/// Time between two scans when the drivers of all GPUs are known to write no usage statistics.
+const SILENT_SCAN_INTERVAL: Duration = Duration::from_secs(300);
 const MAX_PIDS: usize = 8192;
+/// Where the device files of DRM clients are.
+const DRM_DEVICES: &str = "/dev/dri/";
 
 /// Parsed contents of one DRM `fdinfo` file.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -126,53 +143,118 @@ pub(crate) struct FdUsage {
     pub(crate) gpu_percent: Reading<f64>,
 }
 
-type FdKey = (u32, u32); // (pid, fd)
+/// An open DRM file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DrmFile {
+    pid: u32,
+    fd: u32,
+    /// The client it belonged to when it was last read; several descriptors can share one.
+    client: Option<u64>,
+}
+
+/// What the last look at the descriptors of a process found.
+#[derive(Debug, Clone, Copy)]
+struct Looked {
+    open_files: Option<u64>,
+    denied: bool,
+}
 
 /// Incremental scanner. Owns the per-client engine-time trackers.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FdinfoScanner {
-    known: Vec<FdKey>,
-    last_full: Option<Instant>,
+    fs: Option<ProcFs>,
+    /// Open DRM files, by pid and descriptor.
+    known: Vec<DrmFile>,
+    looked: HashMap<u32, Looked>,
+    last_scan: Option<Instant>,
+    scans: u32,
+    /// Every GPU belongs to a driver that is not expected to write usage statistics.
+    all_expected_silent: bool,
+    /// The DRM files read last had no usage statistics, none of them.
+    silent: bool,
     trackers: HashMap<(u32, u64, String), DeltaTracker<1>>,
     cycle_trackers: HashMap<(u32, u64, String), DeltaTracker<2>>,
-    /// Processes whose fd directory could not be listed in the last full scan.
+    /// Processes whose fd directory could not be listed.
     pub(crate) denied: usize,
+    devices: String,
+}
+
+impl Default for FdinfoScanner {
+    fn default() -> Self {
+        Self {
+            fs: None,
+            known: Vec::new(),
+            looked: HashMap::new(),
+            last_scan: None,
+            scans: 0,
+            all_expected_silent: false,
+            silent: false,
+            trackers: HashMap::new(),
+            cycle_trackers: HashMap::new(),
+            denied: 0,
+            devices: DRM_DEVICES.to_string(),
+        }
+    }
 }
 
 impl FdinfoScanner {
-    /// Reads the current usage of every known DRM client. `force_full` triggers a full scan regardless of age.
+    /// Says whether every GPU belongs to a driver that is not expected to write usage statistics.
+    pub(crate) fn expect_silence(&mut self, all: bool) {
+        self.all_expected_silent = all;
+    }
+
+    /// The GPUs or their drivers changed: what was learned about them no longer counts.
+    pub(crate) fn devices_changed(&mut self) {
+        self.silent = false;
+    }
+
+    fn scan_interval(&self) -> Duration {
+        if self.all_expected_silent && self.silent { SILENT_SCAN_INTERVAL } else { SCAN_INTERVAL }
+    }
+
+    /// Reads the current usage of every known DRM client. `force_full` looks at every process, whatever is known.
     ///
-    /// Every counter is stamped immediately before its own `fdinfo` file is read, so neither the (slow) full
-    /// `/proc/*/fd` scan nor the other files widen or shrink the interval a rate is divided by.
+    /// Every counter is stamped immediately before its own `fdinfo` file is read, so neither the (slow) scan of
+    /// `/proc/*/fd` nor the other files widen or shrink the interval a rate is divided by.
     pub(crate) fn scan(&mut self, root: &SysRoot, force_full: bool) -> Vec<FdUsage> {
-        if force_full || self.last_full.is_none_or(|t| t.elapsed() >= FULL_SCAN_INTERVAL) {
-            self.full_scan(root);
-            self.last_full = Some(Instant::now());
+        let mut fs = self.fs.take().unwrap_or_else(|| ProcFs::new(root));
+        if force_full || self.last_scan.is_none_or(|t| t.elapsed() >= self.scan_interval()) {
+            self.find_clients(&mut fs, force_full || self.silent);
+            self.last_scan = Some(Instant::now());
         }
-        let mut per_client: Vec<(FdKey, FdInfo, Timestamp)> = Vec::new();
-        let mut gone: Vec<FdKey> = Vec::new();
-        for &(pid, fd) in &self.known {
-            let read_ts = crate::util::now();
-            match root.read_to_string(format!("/proc/{pid}/fdinfo/{fd}")) {
-                Reading::Value(t) => match parse_fdinfo(&t) {
-                    Some(i) => per_client.push(((pid, fd), i, read_ts)),
-                    None => gone.push((pid, fd)),
-                },
-                Reading::Unavailable(_) => gone.push((pid, fd)),
-            }
-        }
-        self.known.retain(|k| !gone.contains(k));
-        // one client may be reachable through several (dup'd) fds: keep the first per (pid, client id)
+        // one client may be reachable through several (dup'd) fds: read only the first per (pid, client id)
         let mut seen: HashSet<(u32, u64)> = HashSet::new();
+        let mut per_client: Vec<(u32, u64, FdInfo, Timestamp)> = Vec::new();
+        let mut without_stats = false;
+        self.known.retain_mut(|f| {
+            if f.client.is_some_and(|c| seen.contains(&(f.pid, c))) {
+                return true;
+            }
+            let read_ts = crate::util::now();
+            let Ok(text) = fs.read(f.pid, &format!("fdinfo/{}", f.fd)) else {
+                self.looked.remove(&f.pid); // closed, or the process is gone: look at it again next time
+                return false;
+            };
+            let Some(info) = parse_fdinfo(&String::from_utf8_lossy(text)) else {
+                without_stats = true;
+                return false;
+            };
+            f.client = info.client_id;
+            let client = info.client_id.unwrap_or(u64::from(f.fd) | (1 << 63));
+            if seen.insert((f.pid, client)) {
+                per_client.push((f.pid, client, info, read_ts));
+            }
+            true
+        });
+        self.fs = Some(fs);
+        if without_stats || !per_client.is_empty() {
+            self.silent = per_client.is_empty();
+        }
         let mut engine_pct: HashMap<(u32, Option<String>), HashMap<String, f64>> = HashMap::new();
         let mut vram: HashMap<(u32, Option<String>), Option<u64>> = HashMap::new();
         let mut live_keys: HashSet<(u32, u64, String)> = HashSet::new();
         let mut live_cycle_keys: HashSet<(u32, u64, String)> = HashSet::new();
-        for ((pid, fd), info, ts) in per_client {
-            let client = info.client_id.unwrap_or(u64::from(fd) | (1 << 63));
-            if !seen.insert((pid, client)) {
-                continue;
-            }
+        for (pid, client, info, ts) in per_client {
             let who = (pid, info.pdev.clone());
             let v = vram.entry(who.clone()).or_insert(None);
             if let Some(b) = info.vram_bytes {
@@ -218,26 +300,31 @@ impl FdinfoScanner {
         out
     }
 
-    fn full_scan(&mut self, root: &SysRoot) {
-        self.known.clear();
-        self.denied = 0;
-        let Some(pids) = root.list_dir("/proc").into_value() else { return };
-        for p in pids.iter().filter_map(|n| n.parse::<u32>().ok()).take(MAX_PIDS) {
-            match root.list_dir(format!("/proc/{p}/fd")) {
-                Reading::Value(fds) => {
-                    for fd in fds {
-                        let Ok(n) = fd.parse::<u32>() else { continue };
-                        if let Some(target) = root.read_link(format!("/proc/{p}/fd/{fd}")).into_value()
-                            && target.starts_with("/dev/dri/")
-                        {
-                            self.known.push((p, n));
-                        }
-                    }
-                }
-                Reading::Unavailable(m) if m.kind == Unavailable::PermissionDenied => self.denied += 1,
-                Reading::Unavailable(_) => {}
+    /// Brings `known` up to date. `everyone`: look at every process, else only where something may have changed.
+    fn find_clients(&mut self, fs: &mut ProcFs, everyone: bool) {
+        self.scans = self.scans.wrapping_add(1);
+        let old = std::mem::take(&mut self.known);
+        let mut looked = HashMap::with_capacity(self.looked.len());
+        for pid in fs.list_pids().unwrap_or_default().into_iter().take(MAX_PIDS) {
+            let open_files = fs.open_files(pid);
+            let turn = everyone || pid % TURNS == self.scans % TURNS;
+            let unchanged = |l: &&Looked| l.open_files == open_files && (open_files.is_some() || l.denied);
+            if let Some(l) = self.looked.get(&pid).filter(unchanged).filter(|_| !turn) {
+                looked.insert(pid, *l);
+                let first = old.partition_point(|f| f.pid < pid);
+                let same = old[first..].iter().take_while(|f| f.pid == pid);
+                self.known.extend(same.map(|f| DrmFile { client: None, ..*f }));
+                continue;
             }
+            let (fds, denied) = match fs.fds_below(pid, &self.devices) {
+                Ok(fds) => (fds, false),
+                Err(m) => (Vec::new(), m.kind == Unavailable::PermissionDenied),
+            };
+            looked.insert(pid, Looked { open_files, denied });
+            self.known.extend(fds.into_iter().map(|fd| DrmFile { pid, fd, client: None }));
         }
+        self.denied = looked.values().filter(|l| l.denied).count();
+        self.looked = looked;
     }
 }
 
@@ -328,6 +415,112 @@ mod tests {
         // process exits
         std::fs::remove_file(f.root().path("/proc/100/fdinfo/7")).expect("rm");
         assert!(s.scan(&f.root(), false).is_empty());
+    }
+
+    #[test]
+    fn a_client_behind_several_descriptors_is_counted_once_and_survives_the_first() {
+        let f = Fixture::empty();
+        for fd in [7, 9] {
+            f.symlink(&format!("/proc/100/fd/{fd}"), "/dev/dri/renderD128");
+            f.put(&format!("/proc/100/fdinfo/{fd}"), AMD);
+        }
+        let mut s = FdinfoScanner::default();
+        assert_eq!(s.scan(&f.root(), true)[0].vram_bytes, Some(2 << 20));
+        assert_eq!(s.known.len(), 2);
+        // the first descriptor is closed: the second one stands in at once
+        f.remove("/proc/100/fdinfo/7");
+        assert_eq!(s.scan(&f.root(), false)[0].vram_bytes, Some(2 << 20));
+    }
+
+    #[test]
+    fn scans_pause_only_while_every_driver_is_silent() {
+        let f = Fixture::empty();
+        f.symlink("/proc/5/fd/3", "/dev/dri/card1");
+        f.put("/proc/5/fdinfo/3", "pos:\t0\nflags:\t02100002\nmnt_id:\t34\n");
+        let mut s = FdinfoScanner::default();
+        s.expect_silence(true);
+        assert_eq!(s.scan_interval(), SCAN_INTERVAL, "nothing is known yet");
+        assert!(s.scan(&f.root(), false).is_empty());
+        assert_eq!(s.scan_interval(), SILENT_SCAN_INTERVAL);
+        s.expect_silence(false);
+        assert_eq!(s.scan_interval(), SCAN_INTERVAL, "another GPU may have clients");
+        s.expect_silence(true);
+        s.devices_changed();
+        assert_eq!(s.scan_interval(), SCAN_INTERVAL, "a new driver may write statistics");
+        // the driver learned to write statistics: noticed by the next scan
+        assert!(s.scan(&f.root(), true).is_empty());
+        assert_eq!(s.scan_interval(), SILENT_SCAN_INTERVAL);
+        f.put("/proc/5/fdinfo/3", AMD);
+        assert_eq!(s.scan(&f.root(), true).len(), 1);
+        assert_eq!(s.scan_interval(), SCAN_INTERVAL);
+    }
+
+    #[test]
+    fn a_process_that_becomes_readable_gets_its_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::empty();
+        f.symlink("/proc/100/fd/7", "/dev/dri/renderD128");
+        f.put("/proc/100/fdinfo/7", AMD);
+        let dir = f.root().path("/proc/100/fd");
+        let allow = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        allow(0o000);
+        if std::fs::read_dir(&dir).is_ok() {
+            return; // running as root: nothing is refused
+        }
+        let (mut s, mut fs) = (FdinfoScanner::default(), ProcFs::new(&f.root()));
+        s.find_clients(&mut fs, true);
+        assert_eq!((s.known.len(), s.denied), (0, 1));
+        allow(0o755);
+        let found = (1..=TURNS).find(|_| {
+            s.find_clients(&mut fs, false);
+            !s.known.is_empty()
+        });
+        assert!(found.is_some(), "within {TURNS} scans");
+        assert_eq!(s.denied, 0);
+    }
+
+    #[test]
+    fn real_processes_that_open_the_gpu_are_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().canonicalize().expect("path");
+        for name in ["a", "b", "other"] {
+            std::fs::write(path.join(name), "").expect("write");
+        }
+        std::fs::create_dir(path.join("dri")).expect("mkdir");
+        std::fs::write(path.join("dri/card1"), "").expect("write");
+        let mut fs = ProcFs::new(&SysRoot::real());
+        let mut s = FdinfoScanner { devices: format!("{}/dri/", path.display()), ..FdinfoScanner::default() };
+        let fds =
+            |s: &FdinfoScanner, pid| -> Vec<u32> { s.known.iter().filter(|f| f.pid == pid).map(|f| f.fd).collect() };
+        // scans in which it is not the turn of `pid`
+        let not_its_turn = |s: &mut FdinfoScanner, pid: u32| s.scans = pid.wrapping_add(1);
+        let mut old = crate::testutil::Child::sleeping();
+        old.run(&format!("exec 3<{}/other", path.display()));
+        s.find_clients(&mut fs, true);
+        assert!(fds(&s, old.pid()).is_empty());
+        // a new process
+        let mut new = crate::testutil::Child::sleeping();
+        new.run(&format!("exec 5<{}/dri/card1", path.display()));
+        not_its_turn(&mut s, new.pid());
+        s.find_clients(&mut fs, false);
+        assert_eq!(fds(&s, new.pid()), [5]);
+        // a process known before that opens it (the kernel tells the number of open files, or every one is looked at)
+        old.run(&format!("exec 4<{}/dri/card1", path.display()));
+        not_its_turn(&mut s, old.pid());
+        s.find_clients(&mut fs, false);
+        assert_eq!(fds(&s, old.pid()), [4]);
+        assert_eq!(fds(&s, new.pid()), [5], "an unchanged process keeps its entry");
+        // one file closed for one opened: seen when its turn comes
+        new.run(&format!("exec 5<&- 6<{}/dri/card1 5<{}/other 6<&-", path.display(), path.display()));
+        old.run(&format!("exec 3<&- 6<{}/dri/card1", path.display()));
+        for _ in 0..TURNS {
+            s.find_clients(&mut fs, false);
+        }
+        assert_eq!((fds(&s, new.pid()), fds(&s, old.pid())), (Vec::new(), vec![4, 6]));
+        // and a process that ends takes its entries with it
+        old.end();
+        s.find_clients(&mut fs, false);
+        assert!(fds(&s, old.pid()).is_empty());
     }
 }
 

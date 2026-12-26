@@ -47,15 +47,6 @@ pub enum ViewId {
 }
 
 impl ViewId {
-    /// Whether the view has a search or filter field of its own that takes `Ctrl+F` (Processes, Services, Devices,
-    /// Events, Results, AI access). Elsewhere `Ctrl+F` goes to the top-bar box, if the view has one (see
-    /// [`crate::views::View::accepts_global_search`]). The top-bar box and the field of the view hold the
-    /// same text.
-    #[must_use]
-    pub fn has_own_search_field(self) -> bool {
-        matches!(self, Self::Processes | Self::Services | Self::Devices | Self::Events | Self::Results | Self::AiAccess)
-    }
-
     /// Whether the view shows the time range of the top bar; elsewhere the range selector is left out.
     #[must_use]
     pub fn follows_range(self) -> bool {
@@ -313,7 +304,7 @@ pub enum ShortcutAction {
     ToggleRecording,
     /// `Esc`: close dialogs.
     CloseDialogs,
-    /// `Ctrl+F`: focus the search box.
+    /// `Ctrl+F`: focus the view's search field.
     FocusSearch,
     /// `Ctrl+.`: stop all tests.
     StopAllTests,

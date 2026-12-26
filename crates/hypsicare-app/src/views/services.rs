@@ -14,14 +14,15 @@ use super::{View, ViewCtx};
 use crate::nav::{Badge, EvidenceTarget, ViewId};
 use crate::services::jobs::Async;
 use crate::theme::{self, Tokens};
-use crate::units::{format_bytes, format_seconds, format_utc_clock};
+use crate::units::{format_bytes, format_seconds};
 use crate::widgets::glyph::{Glyph, glyph};
+use crate::widgets::reading::StateText;
 use crate::widgets::{
     Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
     describe_missing, master_detail, open_details, page_header, page_scroll, reading_label, sanitize_inline,
-    section_heading, severity_dot, state_label,
+    section_heading, state_label,
 };
-use egui::{RichText, Ui};
+use egui::{RichText, Role, Ui, WidgetInfo};
 use hypsicare_core::{CancelToken, Event, Missing, Reading, RealCommandRunner, SysRoot};
 use hypsicare_sysmgmt::services::{
     ActionOutcome, ActiveState, InitSystem, LoadState, ResourceUse, RestartHistory, ServiceAction, ServiceError,
@@ -30,7 +31,7 @@ use hypsicare_sysmgmt::services::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use ui::{count_word, kv, kv_text, notice, toggle_chip};
+use ui::{count_word, event_line, hidden_note, kv, kv_text, notice, refresh_spinner, toggle_button};
 
 /// Units whose resource use and restart counter are read in the background (active or failed services).
 const EXTRAS_RESTART_CAP: usize = 80;
@@ -85,6 +86,10 @@ pub(crate) trait ServicesBackend: Send + Sync {
     fn init_system(&self) -> InitSystem;
     /// Units of `scope`.
     fn list(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>>;
+    /// The failed ones among [`Self::list`], which is much less work for the service manager to say.
+    fn failed(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>>;
+    /// Makes the next [`Self::list`] read everything anew. May wait for a listing that is running: for jobs.
+    fn forget(&self);
     /// Resource use of many units.
     fn resources(&self, scope: ServiceScope, names: &[String]) -> Reading<Vec<(String, ResourceUse)>>;
     /// Details of one unit.
@@ -157,6 +162,12 @@ impl ServicesBackend for ManagerBackend {
     }
     fn list(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>> {
         self.mgr.list_units(scope)
+    }
+    fn failed(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>> {
+        self.mgr.failed_units(scope)
+    }
+    fn forget(&self) {
+        self.mgr.forget();
     }
     fn resources(&self, scope: ServiceScope, names: &[String]) -> Reading<Vec<(String, ResourceUse)>> {
         self.mgr.resource_use(scope, names)
@@ -253,6 +264,10 @@ fn is_running(u: &ServiceUnit) -> bool {
     matches!(u.active.value(), Some(ActiveState::Active)) && u.sub.value().is_some_and(|s| s == "running")
 }
 
+fn badge_for(failed: usize) -> Option<Badge> {
+    u32::try_from(failed).ok().filter(|n| *n > 0).map(Badge::Count)
+}
+
 fn is_failed(u: &ServiceUnit) -> bool {
     matches!(u.active.value(), Some(ActiveState::Failed))
 }
@@ -305,7 +320,10 @@ fn row_tooltip(r: &Row) -> String {
             Reading::Unavailable(m) => Err(m),
         }
     }
-    let restarts = r.restarts.as_ref().map_or_else(|| "not read".into(), |x| word(read(x, u64::to_string)));
+    let restarts = match &r.restarts {
+        Some(x) => word(read(x, u64::to_string)),
+        None => format!("{} ({RESTARTS_READ_FOR})", state(&Missing::not_sampled())),
+    };
     format!(
         "{}\n{}\nActive: {} \u{b7} Startup: {}\nMemory: {} \u{b7} CPU time: {} \u{b7} Restarts: {restarts}",
         sanitize_inline(&r.unit.name, 100),
@@ -317,46 +335,56 @@ fn row_tooltip(r: &Row) -> String {
     )
 }
 
-fn memory_cell(ui: &mut Ui, r: &Row) {
+/// Which units the list reads a restart counter for.
+const RESTARTS_READ_FOR: &str = "read for active and failed services only";
+
+/// A cell of a number column: the value, or the sign of the data state alone. Most units are not running, and the
+/// words in every row would drown the numbers; they are in the tooltip and in the accessible name.
+fn number_cell<T>(ui: &mut Ui, r: &Reading<T>, thing: &str, fmt: impl FnOnce(&T) -> String) {
     cut(ui);
-    reading_label(ui, &r.memory, &StateHints::thing("running processes for this unit"), |v| format_bytes(*v as f64));
+    let hints = StateHints::thing(thing);
+    match r {
+        Reading::Value(_) => {
+            reading_label(ui, r, &hints, fmt);
+        }
+        Reading::Unavailable(m) => {
+            let st = describe_missing(m, &hints);
+            sign_only(ui, &st, &st.tooltip);
+        }
+    }
+}
+
+fn sign_only(ui: &mut Ui, st: &StateText, tooltip: &str) {
+    let color = st.state.color(&theme::current(ui.ctx()).tokens);
+    let sign = glyph(ui, st.state.glyph(), color, 12.0);
+    let enabled = ui.is_enabled();
+    sign.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, &st.words));
+    sign.on_hover_text(format!("{}\n{tooltip}", st.words));
+}
+
+fn memory_cell(ui: &mut Ui, r: &Row) {
+    number_cell(ui, &r.memory, "running processes for this unit", |v| format_bytes(*v as f64));
 }
 
 fn cpu_cell(ui: &mut Ui, r: &Row) {
-    cut(ui);
-    reading_label(ui, &r.cpu_ns, &StateHints::thing("running processes for this unit"), |v| {
-        format_seconds(*v as f64 / 1e9)
-    });
+    number_cell(ui, &r.cpu_ns, "running processes for this unit", |v| format_seconds(*v as f64 / 1e9));
 }
 
 fn restarts_cell(ui: &mut Ui, r: &Row) {
-    cut(ui);
-    let t = theme::current(ui.ctx()).tokens;
     match &r.restarts {
-        Some(rd) => {
-            let hints = StateHints::thing("restart counter");
-            match rd {
-                Reading::Value(_) => {
-                    reading_label(ui, rd, &hints, |v| v.to_string());
-                }
-                // the vocabulary's glyph, colour and tooltip at caption size: the full size is cut off in a
-                // column that is meant for counts
-                Reading::Unavailable(m) => {
-                    let st = describe_missing(m, &hints);
-                    let color = st.state.color(&t);
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    glyph(ui, st.state.glyph(), color, theme::SIZE_CAPTION).on_hover_text(&st.tooltip);
-                    ui.label(RichText::new(&st.words).color(color).size(theme::SIZE_CAPTION))
-                        .on_hover_text(&st.tooltip);
-                }
-            }
-        }
-        None => {
-            ui.label(RichText::new("not read").color(t.text_faint).size(theme::SIZE_CAPTION)).on_hover_text(
-                "Restart counters are read for active and failed services. Select the unit to read its own.",
-            );
-        }
+        Some(rd) => number_cell(ui, rd, "restart counter", |v| v.to_string()),
+        None => sign_only(
+            ui,
+            &describe_missing(&Missing::not_sampled(), &StateHints::default()),
+            &format!("Restart counters are {RESTARTS_READ_FOR}. Select the unit to read its own."),
+        ),
     }
+}
+
+/// Orders two units by name as a reader looks for them: upper and lower case together.
+fn by_name(a: &ServiceUnit, b: &ServiceUnit) -> std::cmp::Ordering {
+    let lower = |u: &'_ ServiceUnit| u.name.to_lowercase();
+    lower(a).cmp(&lower(b)).then_with(|| a.name.cmp(&b.name))
 }
 
 fn columns() -> Vec<Column<Row>> {
@@ -366,8 +394,8 @@ fn columns() -> Vec<Column<Row>> {
     vec![
         Column {
             title: "Unit",
-            width: 190.0,
-            cmp: Some(|a: &Row, b: &Row| a.unit.name.cmp(&b.unit.name)),
+            width: 200.0,
+            cmp: Some(|a: &Row, b: &Row| by_name(&a.unit, &b.unit)),
             cell: |ui: &mut Ui, r: &Row| {
                 let t = theme::current(ui.ctx()).tokens;
                 ui.add(egui::Label::new(RichText::new(sanitize_inline(&r.unit.name, 60)).color(t.text)).truncate())
@@ -414,21 +442,21 @@ fn columns() -> Vec<Column<Row>> {
         },
         Column {
             title: "Memory",
-            width: 112.0,
+            width: 88.0,
             cmp: Some(|a: &Row, b: &Row| cmp_reading(&a.memory, &b.memory)),
             cell: memory_cell,
             right: true,
         },
         Column {
             title: "CPU time",
-            width: 112.0,
+            width: 92.0,
             cmp: Some(|a: &Row, b: &Row| cmp_reading(&a.cpu_ns, &b.cpu_ns)),
             cell: cpu_cell,
             right: true,
         },
         Column {
             title: "Restarts",
-            width: 96.0,
+            width: 80.0,
             cmp: Some(|a: &Row, b: &Row| {
                 let v = |r: &Row| r.restarts.as_ref().and_then(|x| x.value().copied());
                 v(a).cmp(&v(b))
@@ -468,11 +496,17 @@ pub struct ServicesView {
     units: Vec<ServiceUnit>,
     init: Option<InitSystem>,
     list_error: Option<Missing>,
+    /// `units` is a list that was read (for `scope`): only then do its counts mean anything.
+    listed: bool,
     table: VirtualTable<Row>,
     tstate: TableState,
     rows_dirty: bool,
     shown_count: usize,
+    /// The first unit to look at was chosen, once for each scope that is opened.
     auto_selected: bool,
+    /// The view chose the selected unit itself, or none: scroll the list to it, or to its top, once its rows are
+    /// there.
+    reveal_wanted: bool,
     /// An evidence link asked for one unit: show its details in the narrow layout too.
     open_wanted: bool,
     /// The user changed the search or a filter: the narrow layout goes back to the list, which is what
@@ -513,14 +547,16 @@ impl Default for ServicesView {
             units: Vec::new(),
             init: None,
             list_error: None,
+            listed: false,
             table: VirtualTable::new(columns(), |r: &Row| String::new() + &r.unit.name)
                 .with_row_name(|r: &Row| r.unit.name.clone())
                 .with_priorities(&[u8::MAX, u8::MAX, 4, 3, 1, 5, 2])
-                .with_max_widths(&[320.0, 140.0, 160.0, 130.0, 130.0, 90.0, 900.0]),
+                .with_max_widths(&[340.0, 130.0, 140.0, 110.0, 110.0, 90.0, 900.0]),
             tstate: TableState::default(),
             rows_dirty: false,
             shown_count: 0,
             auto_selected: false,
+            reveal_wanted: false,
             open_wanted: false,
             to_list: false,
             selected: None,
@@ -596,9 +632,26 @@ impl ServicesView {
     }
 
     fn start_list(&mut self, ctx: &mut ViewCtx<'_>) {
+        self.start_list_anew(ctx, false);
+    }
+
+    /// The user asks for the list: one that could not be read makes room for the word that it is read again.
+    fn retry(&mut self, ctx: &mut ViewCtx<'_>) {
+        if !self.listed {
+            self.list_error = None;
+        }
+        self.start_list_anew(ctx, true);
+    }
+
+    /// Reads the unit list; `anew` also what the service manager is otherwise asked for less often.
+    fn start_list_anew(&mut self, ctx: &mut ViewCtx<'_>, anew: bool) {
         let be = self.backend(ctx);
         let scope = self.scope;
+        self.badge_probe.yield_to_view();
         self.list.start(&ctx.services.jobs, "services-list", move |_| {
+            if anew {
+                be.forget();
+            }
             Ok(ListResult { scope, init: be.init_system(), units: be.list(scope) })
         });
     }
@@ -703,15 +756,19 @@ impl ServicesView {
         self.table.set_rows(rows);
         self.rows_dirty = false;
         self.sync_selection_index();
+        if !self.table.is_empty() && std::mem::take(&mut self.reveal_wanted) {
+            self.table.reveal(self.tstate.selected.unwrap_or(0));
+        }
     }
 
-    fn badge(&self, ctx: &mut ViewCtx<'_>) {
-        if self.scope != ServiceScope::System || self.init.is_none() {
+    fn badge(&mut self, ctx: &mut ViewCtx<'_>) {
+        // a list that could not be read says nothing about failed units: the badge stays as it was
+        if self.scope != ServiceScope::System || self.init.is_none() || self.list_error.is_some() {
             return;
         }
         let failed = self.units.iter().filter(|u| is_failed(u)).count();
-        let badge = u32::try_from(failed).ok().filter(|n| *n > 0).map(Badge::Count);
-        ctx.state.set_badge(ViewId::Services, badge);
+        ctx.state.set_badge(ViewId::Services, badge_for(failed));
+        self.badge_probe.answered(super::BADGE_SERVICES);
     }
 
     fn poll(&mut self, ctx: &mut ViewCtx<'_>) {
@@ -721,24 +778,25 @@ impl ServicesView {
                     self.init = Some(r.init);
                     match r.units {
                         Reading::Value(mut v) => {
-                            v.sort_by(|a, b| a.name.cmp(&b.name));
+                            v.sort_by(by_name);
                             self.units = v;
+                            self.listed = true;
                             self.list_error = None;
                         }
                         Reading::Unavailable(m) => {
                             self.units.clear();
+                            self.listed = false;
                             self.list_error = Some(m);
                         }
                     }
                     self.rows_dirty = true;
                     self.badge(ctx);
-                    if !self.auto_selected && self.selected.is_none() {
-                        // land on the problem: the first failed unit, if there is one
+                    if self.listed && !self.auto_selected && self.selected.is_none() {
+                        // land on the problem: the first failed unit, or else the top of the list
                         self.auto_selected = true;
+                        self.reveal_wanted = true;
                         let first_failed = self.units.iter().find(|u| is_failed(u)).map(|u| u.name.clone());
-                        if first_failed.is_some() {
-                            self.select(ctx, first_failed);
-                        }
+                        self.select(ctx, first_failed);
                     }
                     if self.list_error.is_none() && r.init == InitSystem::Systemd {
                         self.start_extras(ctx);
@@ -748,6 +806,7 @@ impl ServicesView {
             }
             if let Some(e) = self.list.error() {
                 self.list_error = Some(e.clone());
+                self.listed = false;
             }
         }
         if self.extras.poll() {
@@ -808,11 +867,7 @@ impl ServicesView {
         match be.plan(&req) {
             Ok(action) => {
                 let (title, label) = op_texts(op, unit, now);
-                let sys = self.scope == ServiceScope::System;
                 let mut summary = action.proposed.description.clone();
-                if sys {
-                    summary.push_str(" Your system password may be needed.");
-                }
                 if op == ServiceOp::Stop || op == ServiceOp::Disable {
                     summary.push_str(" Anything that depends on this unit may stop working.");
                 }
@@ -839,19 +894,19 @@ impl ServicesView {
 
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        let counts = match self.init {
-            Some(i) => format!(
-                "{} \u{b7} {}{}",
-                i.name(),
-                count_word(self.units.len(), "unit", "units"),
-                match self.units.iter().filter(|u| is_failed(u)).count() {
+        let found = match self.init {
+            Some(i) if self.listed => {
+                let failed = match self.units.iter().filter(|u| is_failed(u)).count() {
                     0 => String::new(),
                     n => format!(" \u{b7} {n} failed"),
-                }
-            ),
+                };
+                format!("{} \u{b7} {}{failed}", i.name(), count_word(self.units.len(), "unit", "units"))
+            }
+            Some(i) => i.name().to_string(),
+            None if self.list_error.is_some() => "the service manager could not be asked".into(),
             None => "looking for the service manager\u{2026}".into(),
         };
-        let sub = format!("Programs that run in the background \u{b7} {counts}");
+        let sub = format!("Programs that run in the background \u{b7} {found}");
         page_header(ui, &t, "Services", &sub, |ui| {
             ui.label(RichText::new("Scope").color(t.text_dim).size(theme::SIZE_CAPTION));
             for (s, name, tip) in [
@@ -863,29 +918,28 @@ impl ServicesView {
                 {
                     self.scope = s;
                     self.units.clear();
+                    self.listed = false;
+                    self.list_error = None;
                     self.extras.clear();
+                    self.auto_selected = false;
                     self.selected = None;
                     self.detail.clear();
                     self.rows_dirty = true;
                     self.start_list(ctx);
                 }
             }
-            // the space is always taken, so that the header does not move when a refresh starts
-            let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-            if self.list.is_loading() || self.extras.is_loading() {
-                ui.put(r, egui::Spinner::new().size(14.0));
-            }
+            refresh_spinner(ui, self.listed && (self.list.is_loading() || self.extras.is_loading()));
             if ui.button("Refresh").on_hover_text("Reads the unit list again").clicked() {
-                self.start_list(ctx);
+                self.retry(ctx);
             }
         });
     }
 
     fn filters(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
         let t = ctx.tokens();
-        let n_failed = self.units.iter().filter(|u| is_failed(u)).count();
-        let n_running = self.units.iter().filter(|u| is_running(u)).count();
-        let n_enabled = self.units.iter().filter(|u| is_enabled(u)).count();
+        let listed = self.listed;
+        let count = |f: fn(&ServiceUnit) -> bool| listed.then(|| self.units.iter().filter(|u| f(u)).count());
+        let (n_failed, n_running, n_enabled) = (count(is_failed), count(is_running), count(is_enabled));
         ui.horizontal_wrapped(|ui| {
             let width = ui.available_width().min(200.0);
             let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search units").desired_width(width));
@@ -902,24 +956,32 @@ impl ServicesView {
                 ("Running", &mut self.only_running, n_running, "Show only units that are running now"),
                 ("Enabled", &mut self.only_enabled, n_enabled, "Show only units that start at boot"),
             ] {
-                if toggle_chip(ui, &t, label, *on, Some(count)).on_hover_text(tip).clicked() {
+                let r = ui.add_enabled(listed, toggle_button(&t, label, *on, count));
+                if r.on_hover_text(tip).on_disabled_hover_text("The unit list has not been read").clicked() {
                     *on = !*on;
                     self.rows_dirty = true;
                     self.to_list = true;
                 }
             }
             if self.only_failed || self.only_running || self.only_enabled || !self.search.is_empty() {
-                if ui.button("Clear filters").clicked() {
-                    self.only_failed = false;
-                    self.only_running = false;
-                    self.only_enabled = false;
-                    self.search.clear();
-                    self.rows_dirty = true;
-                    self.to_list = true;
+                // a list without a match has the same button under its sentence
+                if !(listed && self.table.is_empty()) && ui.button("Clear filters").clicked() {
+                    self.clear_filters();
                 }
-                caption(ui, format!("showing {} of {}", self.shown_count, self.units.len()));
+                if listed {
+                    caption(ui, format!("showing {} of {}", self.shown_count, self.units.len()));
+                }
             }
         });
+    }
+
+    fn clear_filters(&mut self) {
+        self.only_failed = false;
+        self.only_running = false;
+        self.only_enabled = false;
+        self.search.clear();
+        self.rows_dirty = true;
+        self.to_list = true;
     }
 
     fn explanation(&self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
@@ -962,13 +1024,13 @@ impl ServicesView {
 
     /// Draws the list. Returns `true` when the user clicked a row.
     fn table_area(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
-        if self.units.is_empty() && self.list.is_loading() && self.init.is_none() {
+        if !self.listed && self.list_error.is_none() {
             ui.add_space(16.0);
             crate::widgets::loading(ui, "Reading the unit list\u{2026}");
             return false;
         }
         if let Some(m) = &self.list_error
-            && self.init == Some(InitSystem::Systemd)
+            && self.init.is_none_or(|i| i == InitSystem::Systemd)
         {
             ui.add_space(8.0);
             state_label(
@@ -986,8 +1048,12 @@ impl ServicesView {
                 caption(ui, sanitize_inline(&m.detail, 240));
             }
             if ui.button("Try again").clicked() {
-                self.start_list(ctx);
+                self.retry(ctx);
             }
+            return false;
+        }
+        if !self.listed {
+            // the explanation above the list says why there is none
             return false;
         }
         if self.units.is_empty() {
@@ -998,8 +1064,10 @@ impl ServicesView {
         }
         if self.table.is_empty() {
             ui.add_space(8.0);
-            caption(ui, "No unit matches the filters.");
-            caption(ui, "Press Clear filters to see every unit again.");
+            ui.label("No unit matches the search and filters.");
+            if ui.button("Clear search and filters").clicked() {
+                self.clear_filters();
+            }
             return false;
         }
         if let Some(ex) = self.extras.value()
@@ -1040,29 +1108,18 @@ impl ServicesView {
         };
         let unit = self.units.iter().find(|u| u.name == name).cloned();
         let control = self.init == Some(InitSystem::Systemd);
+        let hidden = unit.is_some() && self.tstate.selected.is_none();
         egui::ScrollArea::vertical().id_salt("services-detail").auto_shrink([false, false]).show(ui, |ui| {
+            if hidden {
+                hidden_note(ui);
+            }
             ui.add(
                 egui::Label::new(RichText::new(sanitize_inline(&name, 80)).text_style(theme::section_style())).wrap(),
             );
             if let Some(u) = &unit {
                 ui.add(egui::Label::new(RichText::new(sanitize_inline(&u.description, 160)).color(t.text_dim)).wrap());
                 ui.add_space(theme::SPACE);
-                ui.horizontal_wrapped(|ui| {
-                    state_cell(ui, &u.active, "unit state", active_name, active_color, true);
-                    ui.label(RichText::new("\u{b7}").color(t.text_faint));
-                    state_cell(ui, &u.sub, "sub-state", |s| sanitize_inline(s, 24), |_, _| t.text_dim, false);
-                    ui.label(RichText::new("\u{b7}").color(t.text_faint));
-                    state_cell(ui, &u.startup, "startup state", startup_name, |_, _| t.text_dim, false);
-                    ui.label(RichText::new("\u{b7}").color(t.text_faint));
-                    state_cell(
-                        ui,
-                        &u.load,
-                        "load state",
-                        load_name,
-                        |l, t| if matches!(l, LoadState::Loaded) { t.text_dim } else { t.warn },
-                        false,
-                    );
-                });
+                unit_facts(ui, &t, u);
             }
             ui.add_space(theme::SPACE * 2.0);
             self.action_buttons(ui, ctx, &name, unit.as_ref(), control);
@@ -1099,7 +1156,6 @@ impl ServicesView {
         let masked = unit.is_some_and(|u| matches!(u.startup.value(), Some(StartupState::Masked)));
         let busy = self.action.is_loading() || self.pending.is_some();
         let mut fire: Option<ServiceOp> = None;
-        let mut off: Vec<String> = Vec::new();
         for (group, ops) in [
             (
                 "Now",
@@ -1150,7 +1206,6 @@ impl ServicesView {
                     let r = if !control {
                         r.on_disabled_hover_text("Service control needs systemd")
                     } else if !ok {
-                        off.push(format!("{label}: {}", why.to_lowercase()));
                         r.on_disabled_hover_text(why)
                     } else if busy {
                         r.on_disabled_hover_text("Another action is in progress")
@@ -1170,9 +1225,6 @@ impl ServicesView {
                 }
             });
         }
-        if control && !off.is_empty() {
-            caption(ui, format!("Greyed out: {}.", off.join("; ")));
-        }
         let note = match (control, self.scope) {
             (false, _) => "Start, Stop, Restart, Enable and Disable need systemd.",
             (true, ServiceScope::System) => {
@@ -1188,7 +1240,7 @@ impl ServicesView {
         }
         if self.action.is_loading() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::widgets::spinner(ui);
                 caption(ui, "Running the command\u{2026}");
             });
         }
@@ -1219,8 +1271,6 @@ impl ServicesView {
 
     fn detail_body(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, info: &UnitInfo) {
         let t = ctx.tokens();
-        let prefs = ctx.prefs();
-        let _ = prefs;
         match &info.details {
             Reading::Value(d) => {
                 ui.add_space(theme::SPACE);
@@ -1258,6 +1308,9 @@ impl ServicesView {
                     .default_open(true)
                     .show(ui, |ui| {
                         let mut any = false;
+                        // lines of words, not of controls
+                        ui.spacing_mut().interact_size.y = theme::SIZE_BODY + theme::SPACE;
+                        ui.spacing_mut().item_spacing.y = theme::SPACE;
                         for (label, list) in [
                             ("Requires", &d.requires),
                             ("Wants", &d.wants),
@@ -1273,6 +1326,7 @@ impl ServicesView {
                             any = true;
                             ui.label(RichText::new(label).color(t.text_faint).size(theme::SIZE_CAPTION));
                             ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().button_padding.y = 0.0;
                                 for n in list.iter().take(24) {
                                     let known = self.units.iter().any(|u| &u.name == n);
                                     let text = RichText::new(sanitize_inline(n, 48))
@@ -1316,13 +1370,13 @@ impl ServicesView {
                         reading_label(ui, &h.n_restarts, &StateHints::thing("restart counter"), |v| v.to_string());
                     });
                     if let Some(c) = h.journal_restart_counter {
-                        kv_text(ui, &t, "Highest counter in the journal window", &c.to_string(), 12);
+                        kv_text(ui, &t, "Highest in log", &c.to_string(), 12);
                     }
                     if h.events.is_empty() {
                         caption(ui, "No restart or failure events in the journal window.");
                     }
                     for e in h.events.iter().rev().take(8) {
-                        self.log_line(ui, ctx, e);
+                        event_line(ui, ctx, &e.origin, Some(e));
                     }
                 }
                 Reading::Unavailable(m) => {
@@ -1343,7 +1397,7 @@ impl ServicesView {
                 }
                 Reading::Value(v) => {
                     for e in v.iter().rev().take(LOG_LINES) {
-                        self.log_line(ui, ctx, e);
+                        event_line(ui, ctx, &e.origin, Some(e));
                     }
                 }
                 Reading::Unavailable(m) => {
@@ -1358,22 +1412,25 @@ impl ServicesView {
             },
         );
     }
+}
 
-    fn log_line(&self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, e: &Event) {
-        let t = ctx.tokens();
-        // time and link on one row, the message below it: nothing squeezes the link in a narrow panel
-        ui.horizontal(|ui| {
-            severity_dot(ui, e.severity);
-            ui.label(
-                RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim).size(theme::SIZE_CAPTION),
-            );
-            ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
-        });
-        ui.add(
-            egui::Label::new(RichText::new(sanitize_inline(&e.message, 140)).size(theme::SIZE_CAPTION + 0.5)).wrap(),
-        );
-        ui.add_space(theme::SPACE);
-    }
+/// What state a unit is in, each word with its name: `failed` alone says nothing about which state it is.
+fn unit_facts(ui: &mut Ui, t: &Tokens, u: &ServiceUnit) {
+    kv(ui, t, "Active", |ui| {
+        state_cell(ui, &u.active, "unit state", active_name, active_color, true);
+        // systemd's finer word, where it says more
+        let same = u.active.value().map(active_name) == u.sub.value().cloned();
+        if u.active.is_value() && !same {
+            state_cell(ui, &u.sub, "sub-state", |s| format!("({})", sanitize_inline(s, 24)), |_, _| t.text_dim, false);
+        }
+    });
+    kv(ui, t, "Startup", |ui| {
+        state_cell(ui, &u.startup, "startup state", startup_name, |_, _| t.text, false);
+    });
+    kv(ui, t, "Load state", |ui| {
+        let color = |l: &LoadState, t: &Tokens| if matches!(l, LoadState::Loaded) { t.text } else { t.warn };
+        state_cell(ui, &u.load, "load state", load_name, color, false);
+    });
 }
 
 fn outcome_text(o: &ActionOutcome) -> String {
@@ -1427,19 +1484,6 @@ impl View for ServicesView {
         ViewId::Services
     }
 
-    fn accepts_global_search(&self) -> bool {
-        true
-    }
-
-    fn set_global_search(&mut self, query: &str, _ctx: &mut ViewCtx<'_>) {
-        self.search = query.chars().take(200).collect();
-        self.rows_dirty = true;
-    }
-
-    fn global_search_text(&self) -> Option<String> {
-        Some(self.search.clone())
-    }
-
     fn on_show(&mut self, ctx: &mut ViewCtx<'_>) {
         self.take_focus(ctx);
         self.list_at = None;
@@ -1450,19 +1494,14 @@ impl View for ServicesView {
     }
 
     fn background_tick(&mut self, ctx: &mut ViewCtx<'_>) {
-        if self.scope != ServiceScope::System {
-            return;
-        }
+        // the badge is about the system's units, whichever scope the page was left in
         let be = self.backend(ctx);
         let mut probe = std::mem::take(&mut self.badge_probe);
-        probe.tick(ctx, ViewId::Services, super::BADGE_REFRESH, move |_| {
+        probe.tick(ctx, ViewId::Services, super::BADGE_SERVICES, move |_| {
             Some(Box::new(move |_| {
                 // only a unit list that was read counts: an unreadable list leaves the badge as it was
-                match be.list(ServiceScope::System) {
-                    Reading::Value(units) => {
-                        let failed = units.iter().filter(|u| is_failed(u)).count();
-                        Ok(u32::try_from(failed).ok().filter(|n| *n > 0).map(Badge::Count))
-                    }
+                match be.failed(ServiceScope::System) {
+                    Reading::Value(failed) => Ok(badge_for(failed.len())),
                     Reading::Unavailable(m) => Err(m),
                 }
             }))

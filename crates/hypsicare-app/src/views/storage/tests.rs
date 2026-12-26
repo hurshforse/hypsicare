@@ -9,6 +9,7 @@ use crate::services::demo::ManualClock;
 use crate::services::{ServiceParts, Services};
 use crate::state::{AppState, Settings};
 use crate::theme::Theme;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use hypsicare_core::{CancelToken, Paths, ScriptedCommandRunner, SysRoot, Unavailable};
@@ -210,7 +211,7 @@ fn a_machine_without_block_devices_says_so() {
 fn a_failed_scan_shows_the_state_and_a_retry_button() {
     let mut r = rig(StorageView::demo_scan_failed());
     assert!(r.wait_for("read failed"));
-    assert!(r.has("Retry"));
+    assert!(r.has("Try again"));
     assert!(r.has(FOOTER), "the footer is part of the page even when nothing can be shown");
 }
 
@@ -230,6 +231,90 @@ fn the_tree_nests_partitions_layers_and_mounts_under_their_device() {
     assert!(rows.iter().any(|r| r.kind == RowKind::Other && r.name == "/mnt/nas"));
     assert_eq!(physical_disks(&map, "dm-0"), vec!["nvme0n1".to_string()]);
     assert!(physical_disks(&map, "zram0").is_empty());
+}
+
+#[test]
+fn the_kernels_own_mounts_are_counted_and_not_listed() {
+    let mut map = DemoStorageProvider::new(DemoMachine::Workstation).scan(&CancelToken::new()).expect("scan").map;
+    let before = build_tree(&map).len();
+    let nas = map.other_mounts.iter().find(|m| m.mount_point == "/mnt/nas").expect("the network mount").clone();
+    for (point, fs) in [("/proc", "proc"), ("/sys", "sysfs"), ("/dev/pts", "devpts"), ("/home/a/rclone", "fuse.rclone")]
+    {
+        let mut m = nas.clone();
+        (m.mount_point, m.fs_type) = (point.to_string(), fs.to_string());
+        map.other_mounts.push(m);
+    }
+    let tree = Tree::new(&map);
+    assert_eq!(tree.rows.len(), before + 1, "only the mount with files of the user is added");
+    for name in ["/mnt/nas", "/tmp", "/home/a/rclone"] {
+        assert!(tree.rows.iter().any(|r| r.name == name), "{name} is missing");
+    }
+    assert_eq!(tree.hidden_text(0).as_deref(), Some("3 mounts of the kernel's own interfaces are hidden."));
+    assert_eq!(
+        tree.hidden_text(1).as_deref(),
+        Some("1 idle virtual device and 3 mounts of the kernel's own interfaces are hidden.")
+    );
+    let one = Tree { rows: Vec::new(), hidden_mounts: 1 };
+    assert_eq!(one.hidden_text(0).as_deref(), Some("1 mount of the kernel's own interfaces is hidden."));
+    assert_eq!(Tree { rows: Vec::new(), hidden_mounts: 0 }.hidden_text(0), None);
+}
+
+#[test]
+fn only_ata_drives_have_the_columns_of_normalised_values() {
+    let titles = |ata: bool| -> Vec<&'static str> { attribute_columns(ata).0.iter().map(|c| c.title).collect() };
+    assert_eq!(titles(true), ["ID", "Attribute", "Value", "Worst", "Threshold", "Raw", "Type"]);
+    assert_eq!(titles(false), ["Attribute", "Value", "Type"]);
+    for ata in [true, false] {
+        let (columns, priorities, widths) = attribute_columns(ata);
+        assert_eq!((columns.len(), columns.len()), (priorities.len(), widths.len()));
+    }
+}
+
+#[test]
+fn the_whole_row_of_a_device_selects_it() {
+    let (view, _log) = StorageView::demo_recording();
+    let mut r = rig(view);
+    assert!(r.wait_for("No self-test is running."));
+    let row = r.h.get_by_role_and_label(Role::Button, "sdb, HDD, Demo HDD 4TB, 3.6 TiB").rect();
+    let name = r.h.get_by_label("sdb").rect();
+    assert!(row.width() > 600.0 && row.height() >= 24.0 && row.contains_rect(name), "{row:?}");
+    // far from the name, in the empty room of the row
+    let at = egui::pos2(row.right() - 12.0, row.center().y);
+    r.h.hover_at(at);
+    r.h.run_steps(2);
+    r.h.drag_at(at);
+    r.h.drop_at(at);
+    assert!(r.wait_for("8 sectors"), "the click did not select the drive");
+}
+
+#[test]
+fn a_device_row_is_selected_with_the_keyboard() {
+    let (view, _log) = StorageView::demo_recording();
+    let mut r = rig(view);
+    assert!(r.wait_for("No self-test is running."));
+    r.h.get_by_role_and_label(Role::Button, "sdb, HDD, Demo HDD 4TB, 3.6 TiB").focus();
+    r.h.run_steps(2);
+    r.h.key_press(egui::Key::Enter);
+    assert!(r.wait_for("8 sectors"), "Enter did not select the drive");
+}
+
+#[test]
+fn a_locked_drive_is_not_a_page_of_the_same_message() {
+    let (view, _log) = StorageView::demo_recording();
+    let mut r = rig(view);
+    assert!(r.wait_for("Health"));
+    r.click("sda");
+    assert!(r.wait_for("needs permission"));
+    assert_eq!(r.h.query_all_by_label_contains(UNLOCK_LABEL).count(), 1, "one button to unlock it");
+    for title in ["Self-test", "SMART attributes"] {
+        assert_eq!(r.h.query_all_by_label(title).count(), 0, "{title} has nothing to show yet");
+    }
+    r.click(UNLOCK_LABEL);
+    r.click("Unlock SMART read");
+    assert!(r.wait_for("life remaining"));
+    for title in ["Self-test", "SMART attributes"] {
+        assert_eq!(r.h.query_all_by_label(title).count(), 1, "{title}");
+    }
 }
 
 #[test]

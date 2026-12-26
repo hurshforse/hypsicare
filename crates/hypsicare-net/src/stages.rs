@@ -297,7 +297,7 @@ pub(crate) fn establish(url: &Url, opts: &StageOptions, cancel: &CancelToken) ->
             StageResult::ok(
                 Stage::Dns,
                 Duration::from_secs_f64(r.elapsed_ms / 1000.0),
-                format!("{} address(es){srv}", r.addresses.len()),
+                format!("{}{srv}", crate::util::counted(r.addresses.len() as u64, "address", "addresses")),
             ),
         );
         r.addresses

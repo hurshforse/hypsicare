@@ -307,7 +307,14 @@ impl WriterLoop {
                         let _ = self.writer.append(&Record::Gap {
                             from: since,
                             to,
-                            reason: format!("session byte cap reached: {capped_drops} record(s) of metrics, progress or inventory were not recorded"),
+                            reason: format!(
+                                "session byte cap reached: {} not recorded",
+                                crate::counted(
+                                    capped_drops,
+                                    "record of metrics, progress or inventory was",
+                                    "records of metrics, progress or inventory were"
+                                )
+                            ),
                         });
                         cap_degraded = None;
                         capped_drops = 0;
@@ -349,7 +356,14 @@ impl WriterLoop {
             let _ = self.writer.append(&Record::Gap {
                 from: since,
                 to,
-                reason: format!("session byte cap reached: {capped_drops} record(s) of metrics, progress or inventory were not recorded"),
+                reason: format!(
+                    "session byte cap reached: {} not recorded",
+                    crate::counted(
+                        capped_drops,
+                        "record of metrics, progress or inventory was",
+                        "records of metrics, progress or inventory were"
+                    )
+                ),
             });
         }
         let reason = finish.unwrap_or(EndReason::CleanStop);
@@ -407,8 +421,8 @@ impl WriterLoop {
         }
         if stats.records_buffered > 0 {
             degradations.push(format!(
-                "{} record(s) held in memory because the disk is not accepting writes",
-                stats.records_buffered
+                "{} held in memory because the disk is not accepting writes",
+                crate::counted(stats.records_buffered, "record", "records")
             ));
         }
         if !self.live.annotations_open.load(Ordering::Relaxed) {

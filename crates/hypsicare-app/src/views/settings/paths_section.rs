@@ -108,7 +108,8 @@ impl SettingsView {
                 (Some(d), _) => {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(format_bytes(d.sessions_bytes as f64)).monospace().size(18.0));
-                        ui.label(format!("in {} recording(s)", d.sessions.len()));
+                        let n = crate::widgets::count(d.sessions.len(), "recording", "recordings");
+                        ui.label(format!("in {n}"));
                         if d.truncated {
                             caption(ui, "(counting stopped early: at least this much)");
                         }
@@ -130,11 +131,14 @@ impl SettingsView {
                             ),
                         );
                     }
-                    ui.horizontal_wrapped(|ui| {
+                    // a grid, so that a number never leaves its label or its unit
+                    egui::Grid::new("settings-disk-totals").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
                         ui.label(RichText::new("Snapshots").color(t.text_dim));
                         ui.label(RichText::new(format_bytes(d.snapshots_bytes as f64)).monospace());
+                        ui.end_row();
                         ui.label(RichText::new("Test results").color(t.text_dim));
                         ui.label(RichText::new(format_bytes(d.results_bytes as f64)).monospace());
+                        ui.end_row();
                         ui.label(RichText::new("Free on this disk").color(t.text_dim));
                         reading_label(
                             ui,
@@ -142,6 +146,7 @@ impl SettingsView {
                             &StateHints { thing: Some("free disk space"), tool: Some("df"), ..StateHints::default() },
                             |b| format_bytes(*b as f64),
                         );
+                        ui.end_row();
                     });
                     ui.add_space(4.0);
                     if d.sessions.is_empty() {

@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+mod view_sweep_support;
 
 use common::*;
 use egui::accesskit::Role;
@@ -15,6 +16,8 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state};
 use hypsicare_app::app::{AppInit, HypsicareApp};
 use hypsicare_app::headless::software_setup;
 use hypsicare_app::nav::ViewId;
+use hypsicare_app::state::BenchStage;
+use hypsicare_app::theme::UiScale;
 use std::time::{Duration, Instant};
 
 struct State {
@@ -23,6 +26,11 @@ struct State {
 }
 
 type H = Harness<'static, State>;
+
+/// Held by every test of this file for as long as it runs. The Vulkan loader is not safe against one thread setting up
+/// an instance (which unloads the drivers that have no device) while another calls into its own device: the process
+/// crashes.
+static VULKAN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 fn open(home: &Home) -> Option<H> {
     let setup = software_setup();
@@ -121,6 +129,7 @@ fn disabled(h: &H, label: &str) -> bool {
 
 #[test]
 fn grabbing_the_model_during_a_run_moves_it_and_marks_the_result() {
+    let _vulkan = VULKAN.lock();
     let home = Home::new(true);
     let Some(mut h) = open(&home) else { return };
     button(&mut h, "720p");
@@ -152,4 +161,88 @@ fn grabbing_the_model_during_a_run_moves_it_and_marks_the_result() {
     let app = h.state().app.as_ref().expect("built");
     let result = app.services.tests.finished().last().expect("the run finished");
     assert!(hypsicare_core::view_was_moved(&result.notes), "{:?}", result.notes);
+}
+
+/// How long the last frame lets the window sleep.
+fn delay(h: &H) -> Duration {
+    h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+
+/// The shortest sleep of the next frames, which are drawn as fast as they come.
+fn shortest_delay(h: &mut H) -> Duration {
+    (0..30)
+        .map(|_| {
+            h.step();
+            delay(h)
+        })
+        .min()
+        .expect("frames")
+}
+
+/// The stage with the picture and the view buttons a real machine has, at every size; and what the picture asks
+/// for while it turns and while it stands still.
+#[test]
+fn the_live_picture_fills_the_stage_and_rests_when_paused() {
+    let _vulkan = VULKAN.lock();
+    let home = Home::new(true);
+    let Some(mut h) = open(&home) else { return };
+    let set = |h: &mut H, stage: BenchStage, native: (f32, f32), percent: u16| {
+        h.state_mut().app.as_mut().expect("built").state.bench_stage = stage;
+        h.state_mut().app.as_mut().expect("built").state.scale_override = Some(UiScale::Percent(percent));
+        for _ in 0..3 {
+            let now = h.state().app.as_ref().expect("built").state.ui_percent;
+            h.set_size(vec2(native.0, native.1) * (100.0 / f32::from(now)));
+            h.run_steps(4);
+        }
+    };
+    let mut failures = Vec::new();
+    for (size, percent) in [
+        ((480.0, 480.0), 100),
+        ((480.0, 480.0), 200),
+        ((800.0, 600.0), 100),
+        ((1280.0, 800.0), 100),
+        ((1280.0, 800.0), 200),
+        ((1920.0, 1080.0), 100),
+        ((2560.0, 1440.0), 100),
+    ] {
+        for stage in [BenchStage::Page, BenchStage::Expanded] {
+            set(&mut h, stage, size, percent);
+            let at = format!("{stage:?} {size:?} {percent} %");
+            let window = h.ctx.content_rect();
+            let found = view_sweep_support::defects_of(&view_sweep_support::widgets(&h.ctx), window.width());
+            failures.extend(found.iter().map(|d| format!("{at}: {d}")));
+            if stage == BenchStage::Expanded {
+                for label in ["Run", "Reset view", "Pause rotation", "Side view", "Full screen", "Back to the page"] {
+                    let r = h.get_by_role_and_label(Role::Button, label).rect();
+                    if !window.contains_rect(r) {
+                        failures.push(format!("{at}: {label} at {r:?} is outside {window:?}"));
+                    }
+                }
+            }
+            if let Some(dir) = std::env::var_os("HYPSI_SHOTS") {
+                let name = format!("live_{stage:?}_{}x{}_{percent}.png", size.0, size.1);
+                h.render().expect("render").save(std::path::PathBuf::from(dir).join(name)).expect("save");
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // the tests of the demo have a heartbeat of their own
+    let tests_run = |h: &H| {
+        let t = &h.state().app.as_ref().expect("built").services.tests;
+        t.starting() || !t.running().is_empty()
+    };
+    h.state_mut().app.as_mut().expect("built").services.tests.stop_all();
+    until(&mut h, "the demo's tests to stop", |h| !tests_run(h));
+
+    // it turns on the page, and draws nothing while it stands still
+    set(&mut h, BenchStage::Page, (1280.0, 800.0), 100);
+    let quiet = Duration::from_millis(400);
+    let page = shortest_delay(&mut h);
+    assert!(page < quiet, "it turns: {page:?}");
+    assert!(h.query_by_label("Pause rotation").is_some());
+    button(&mut h, "Pause rotation");
+    // the click counts as interaction for a moment, and messages about the stopped tests wake it when they end
+    let still = (0..60).map(|_| shortest_delay(&mut h)).find(|d| *d >= quiet).unwrap_or_default();
+    assert!(still >= quiet, "nothing moves, but the window is drawn every {still:?}");
 }

@@ -8,27 +8,44 @@
 //! `cpu_percent` follows the `top` "Irix mode": 100 % is one fully busy logical CPU, so a multi-threaded process
 //! can exceed 100 %.
 //!
+//! What a snapshot costs is almost all kernel time for opening and formatting `/proc` files, so it reads as few as it
+//! can without reusing a value of the round before:
+//!
+//! * `stat` of every process and `io` of every readable one are read every time, through descriptors kept open while
+//!   the program's limit on open files leaves room (see [`crate::raise_open_file_limit`]);
+//! * `io` of a process that refused it is asked again when uid, command line and cgroup are, so a process that
+//!   becomes readable shows its I/O at most 10 snapshots later; one that becomes unreadable says so at once;
+//! * uid, command line and cgroup are read when a process appears and then every 10 snapshots at the latest, not for
+//!   all processes in the same round;
+//! * new processes are found from the last pid the kernel handed out; the whole directory is listed every 10
+//!   snapshots, and always when that number does not help (fixture trees, foreign pid namespaces, many new pids).
+//!
 //! The [`Collector`] implementation publishes aggregate metrics only (`proc.count`, `proc.threads`,
 //! `proc.running`, `proc.blocked`, `proc.zombie`); per-process data does not fit a bounded metric id space and is
 //! reached through [`ProcessCollector::snapshot`] or the shared latest snapshot ([`ProcessCollector::share`]).
 
 use crate::collector::Collector;
-use crate::delta::DeltaTracker;
+use crate::delta::{Delta, DeltaTracker};
 use crate::gpu::{GpuUsageShare, ProcessGpuUsage};
+use crate::procfs::{KeptFd, ProcFs};
 use crate::util::{Out, desc, id_of};
 use hypsicare_core::{
     CommandRunner, CommandSpec, Confidence, MetricDesc, MetricId, Missing, Reading, RealCommandRunner, Sample, SysRoot,
     Timestamp, Unavailable, Unit,
 };
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Reload `/etc/passwd` after this many snapshots.
 const PASSWD_REFRESH: u32 = 10;
-/// Re-read uid, command line and cgroup of a known process after this many snapshots.
+/// Re-read uid, command line and cgroup of a known process (and retry a refused `io`) after this many snapshots.
 const STATIC_REFRESH: u32 = 10;
+/// List `/proc` at least every this many snapshots.
+const LIST_EVERY: u32 = 10;
+/// More new pids than this since the last snapshot are not tried one by one: listing `/proc` is cheaper then.
+const MAX_NEW_PIDS: u32 = 512;
 
 /// What the collector reads per process, and platform constants (injectable for tests).
 #[derive(Debug, Clone)]
@@ -164,22 +181,28 @@ pub(crate) struct StatLine {
     pub(crate) start_ticks: u64,
     pub(crate) vsize: u64,
     pub(crate) rss_pages: u64,
+    /// The kernel's `PF_KTHREAD` flag.
+    pub(crate) kernel_thread: bool,
 }
+
+/// `PF_KTHREAD` in the flags field of a stat line.
+const PF_KTHREAD: u64 = 0x0020_0000;
 
 /// Parses a stat line. The command name may itself contain spaces and parentheses, so the name is delimited
 /// by the first `(` and the **last** `)`.
-pub(crate) fn parse_stat_line(text: &str) -> Option<StatLine> {
-    let open = text.find('(')?;
-    let close = text.rfind(')')?;
+pub(crate) fn parse_stat_line(line: &[u8]) -> Option<StatLine> {
+    let open = line.iter().position(|b| *b == b'(')?;
+    let close = line.iter().rposition(|b| *b == b')')?;
     if close < open {
         return None;
     }
-    let pid = text[..open].trim().parse().ok()?;
-    let comm = text[open + 1..close].to_string();
-    let rest: Vec<&str> = text[close + 1..].split_ascii_whitespace().collect();
+    let pid = std::str::from_utf8(&line[..open]).ok()?.trim().parse().ok()?;
+    let comm = String::from_utf8_lossy(&line[open + 1..close]).into_owned();
+    let mut fields = std::str::from_utf8(&line[close + 1..]).ok()?.split_ascii_whitespace();
     // rest[0] is field 3 (state); field n is rest[n - 3].
-    if rest.len() < 22 {
-        return None;
+    let mut rest = [""; 22];
+    for slot in &mut rest {
+        *slot = fields.next()?;
     }
     let u = |i: usize| rest[i].parse::<u64>().ok();
     Some(StatLine {
@@ -193,12 +216,18 @@ pub(crate) fn parse_stat_line(text: &str) -> Option<StatLine> {
         start_ticks: u(19)?,
         vsize: u(20)?,
         rss_pages: rest[21].parse::<i64>().ok().map(|v| v.max(0) as u64)?,
+        kernel_thread: u(6).is_some_and(|flags| flags & PF_KTHREAD != 0),
     })
 }
 
 /// Real UID from `/proc/<pid>/status`.
 pub(crate) fn parse_status_uid(text: &str) -> Option<u32> {
-    text.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_ascii_whitespace().next()?.parse().ok())
+    parse_status_number(text, "Uid:")
+}
+
+/// The first number of a line of `/proc/<pid>/status`.
+fn parse_status_number(text: &str, key: &str) -> Option<u32> {
+    text.lines().find_map(|l| l.strip_prefix(key)).and_then(|r| r.split_ascii_whitespace().next()?.parse().ok())
 }
 
 /// `read_bytes` / `write_bytes` (storage-level I/O) from `/proc/<pid>/io`.
@@ -399,6 +428,30 @@ pub struct TreeRow<'a> {
     pub process: &'a ProcessInfo,
 }
 
+/// Counters and when they were read.
+type CountersAt<const N: usize> = (Timestamp, [u64; N]);
+
+/// What the rates of one process are computed from.
+#[derive(Debug, Clone, Copy)]
+struct Counters {
+    pid: u32,
+    start_ticks: u64,
+    cpu: CountersAt<1>,
+    io: Option<CountersAt<2>>,
+}
+
+/// CPU use in percent of one logical CPU, from the growth of the tick counter.
+fn cpu_percent(ticks: Reading<Delta<1>>, clock_ticks: u64) -> Reading<f64> {
+    ticks.and_then(|d| Reading::finite(d.rate(0) * 100.0 / clock_ticks as f64))
+}
+
+/// The growth of counters between two reads of them.
+fn growth<const N: usize>(then: CountersAt<N>, now: CountersAt<N>) -> Option<Delta<N>> {
+    let mut tracker = DeltaTracker::new();
+    let _ = tracker.update(then.0, then.1);
+    tracker.update(now.0, now.1).into_value()
+}
+
 /// All processes at one instant.
 #[derive(Debug, Clone)]
 pub struct ProcessSnapshot {
@@ -408,8 +461,11 @@ pub struct ProcessSnapshot {
     pub processes: Vec<ProcessInfo>,
     /// Number of `/proc/<pid>` entries that vanished or could not be parsed while reading.
     pub skipped: u32,
-    by_pid: HashMap<u32, usize>,
-    children: HashMap<u32, Vec<usize>>,
+    /// `(parent pid, index into processes)`, sorted, for every process that is not its own parent.
+    children: Vec<(u32, usize)>,
+    /// Ordered by pid. Empty when the snapshot was not read by a collector.
+    counters: Vec<Counters>,
+    clock_ticks: u64,
 }
 
 impl ProcessSnapshot {
@@ -417,32 +473,57 @@ impl ProcessSnapshot {
     #[must_use]
     pub fn new(ts: Timestamp, mut processes: Vec<ProcessInfo>, skipped: u32) -> Self {
         processes.sort_by_key(|p| p.pid);
-        let by_pid: HashMap<u32, usize> = processes.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
-        let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
-        for (i, p) in processes.iter().enumerate() {
-            if p.ppid != p.pid {
-                children.entry(p.ppid).or_default().push(i);
+        let mut children: Vec<(u32, usize)> =
+            processes.iter().enumerate().filter(|(_, p)| p.ppid != p.pid).map(|(i, p)| (p.ppid, i)).collect();
+        children.sort_unstable();
+        Self { ts, processes, skipped, children, counters: Vec::new(), clock_ticks: 1 }
+    }
+
+    /// This snapshot with the CPU and I/O rates over the time since `earlier` instead of over the last round of the
+    /// collector, for a reader that does not look at every snapshot: what happened in the rounds between would be
+    /// missing from its rates. A rate that `earlier` has no counter for, as of a process that started since, stays.
+    #[must_use]
+    pub fn rates_since(&self, earlier: &Self) -> Self {
+        let mut out = self.clone();
+        for now in &self.counters {
+            let Ok(then) = earlier.counters.binary_search_by_key(&now.pid, |c| c.pid) else { continue };
+            let then = &earlier.counters[then];
+            let Some(i) = self.index_of(now.pid).filter(|_| then.start_ticks == now.start_ticks) else { continue };
+            let p = &mut out.processes[i];
+            if let Some(d) = growth(then.cpu, now.cpu) {
+                p.cpu_percent = cpu_percent(Reading::Value(d), self.clock_ticks);
+            }
+            if let (Some(then), Some(now)) = (then.io, now.io)
+                && let Some(d) = growth(then, now)
+            {
+                p.io_read_bps = Reading::finite(d.rate(0));
+                p.io_write_bps = Reading::finite(d.rate(1));
             }
         }
-        Self { ts, processes, skipped, by_pid, children }
+        out
+    }
+
+    fn index_of(&self, pid: u32) -> Option<usize> {
+        self.processes.binary_search_by_key(&pid, |p| p.pid).ok()
     }
 
     /// Looks a process up by pid.
     #[must_use]
     pub fn get(&self, pid: u32) -> Option<&ProcessInfo> {
-        self.by_pid.get(&pid).map(|&i| &self.processes[i])
+        self.index_of(pid).map(|i| &self.processes[i])
     }
 
     /// Direct children of `pid`, ordered by pid.
     #[must_use]
     pub fn children_of(&self, pid: u32) -> Vec<&ProcessInfo> {
-        self.children.get(&pid).map(|v| v.iter().map(|&i| &self.processes[i]).collect()).unwrap_or_default()
+        let first = self.children.partition_point(|(parent, _)| *parent < pid);
+        self.children[first..].iter().take_while(|(p, _)| *p == pid).map(|&(_, i)| &self.processes[i]).collect()
     }
 
     /// Processes whose parent is not in the snapshot (normally pid 1 and `kthreadd`).
     #[must_use]
     pub fn roots(&self) -> Vec<&ProcessInfo> {
-        self.processes.iter().filter(|p| p.ppid == p.pid || !self.by_pid.contains_key(&p.ppid)).collect()
+        self.processes.iter().filter(|p| p.ppid == p.pid || self.index_of(p.ppid).is_none()).collect()
     }
 
     /// Parent chain from the direct parent up to a root (cycle safe).
@@ -553,7 +634,7 @@ impl ProcessSnapshot {
             p.gpu.clear();
         }
         for u in usage {
-            if let Some(&i) = self.by_pid.get(&u.pid) {
+            if let Some(i) = self.index_of(u.pid) {
                 self.processes[i].gpu.push(u.clone());
             }
         }
@@ -561,7 +642,8 @@ impl ProcessSnapshot {
 }
 
 /// Facts that practically never change during a process's life and are re-read only every
-/// [`STATIC_REFRESH`] snapshots (`setproctitle`, cgroup migration and `setuid` are the exceptions).
+/// [`STATIC_REFRESH`] snapshots (`setproctitle`, cgroup migration and `setuid` are the exceptions). `age` starts at a
+/// value that depends on the pid, so that the processes take turns.
 #[derive(Debug, Clone)]
 struct Static {
     uid: Reading<u32>,
@@ -570,11 +652,57 @@ struct Static {
     age: u32,
 }
 
+/// What is remembered about one pid between snapshots.
 #[derive(Debug, Default)]
-struct ProcState {
+struct Slot {
+    /// Start time of the process the rest belongs to; another one means that the pid was recycled.
+    start_ticks: Option<u64>,
     cpu: DeltaTracker<1>,
     io: DeltaTracker<2>,
     fixed: Option<Static>,
+    /// Why `io` may not be read, since the last refresh of `fixed`.
+    io_refused: Option<Missing>,
+    stat_file: Option<KeptFd>,
+    io_file: Option<KeptFd>,
+}
+
+/// Why a pid has no entry in a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    /// There is no such process (any more).
+    Gone,
+    /// Its `stat` could not be read or understood.
+    Unreadable,
+}
+
+/// Finds the processes that appeared since the last snapshot.
+#[derive(Debug, Default)]
+struct Arrivals {
+    last_pid: Option<u32>,
+    /// Pids that had been handed out but did not exist yet (or any more) when they were looked at: tried once more.
+    retry: Vec<u32>,
+    since_listing: u32,
+    /// Something did not add up: list `/proc` next time.
+    list_next: bool,
+}
+
+impl Arrivals {
+    /// The pids that may be new processes, or `None` when `/proc` has to be listed. `last_pid` is read before the
+    /// pids are tried, so one handed out meanwhile is left for the next snapshot.
+    fn candidates(&mut self, last_pid: Option<u32>) -> Option<std::ops::RangeInclusive<u32>> {
+        let before = std::mem::replace(&mut self.last_pid, last_pid);
+        self.since_listing += 1;
+        let (before, last) = (before?, last_pid?);
+        let few = last >= before && last - before <= MAX_NEW_PIDS;
+        (few && !self.list_next && self.since_listing < LIST_EVERY).then_some(before + 1..=last)
+    }
+
+    /// `/proc` was listed: nothing is left to look for.
+    fn listed(&mut self) {
+        self.since_listing = 0;
+        self.list_next = false;
+        self.retry.clear();
+    }
 }
 
 /// Latest-snapshot slot shared between the sampling thread and readers (for example the GUI).
@@ -589,7 +717,9 @@ const NSS_NEGATIVE_TTL: u32 = 30;
 pub struct ProcessCollector {
     root: SysRoot,
     opts: ProcessOptions,
-    state: HashMap<(u32, u64), ProcState>,
+    fs: ProcFs,
+    table: BTreeMap<u32, Slot>,
+    arrivals: Arrivals,
     passwd: HashMap<u32, String>,
     /// uid to (name, snapshot number of the lookup) for uids `/etc/passwd` does not list.
     nss: HashMap<u32, (Option<String>, u32)>,
@@ -602,7 +732,7 @@ pub struct ProcessCollector {
 
 impl std::fmt::Debug for ProcessCollector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProcessCollector").field("tracked", &self.state.len()).finish_non_exhaustive()
+        f.debug_struct("ProcessCollector").field("tracked", &self.table.len()).finish_non_exhaustive()
     }
 }
 
@@ -627,7 +757,9 @@ impl ProcessCollector {
         Self {
             root: root.clone(),
             opts,
-            state: HashMap::new(),
+            fs: ProcFs::new(root),
+            table: BTreeMap::new(),
+            arrivals: Arrivals::default(),
             passwd: HashMap::new(),
             nss: HashMap::new(),
             // Users that are not in /etc/passwd (systemd-homed, SSSD/LDAP, DynamicUser) are resolved through
@@ -703,84 +835,126 @@ impl ProcessCollector {
         }
         self.snapshots = self.snapshots.wrapping_add(1);
         self.nss_budget = MAX_NSS_LOOKUPS_PER_SNAPSHOT;
+        self.fs.begin_round();
+        self.find_processes();
         let mut skipped = 0u32;
-        let mut procs = Vec::new();
-        let mut seen: HashSet<(u32, u64)> = HashSet::new();
-        let names = self.root.list_dir("/proc").into_value().unwrap_or_default();
-        for n in names.iter().filter(|n| n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty()) {
-            let Ok(pid) = n.parse::<u32>() else { continue };
-            match self.read_process(pid) {
-                Some(p) => {
-                    seen.insert((p.pid, p.start_ticks));
+        let mut procs = Vec::with_capacity(self.table.len());
+        let mut counters = Vec::with_capacity(self.table.len());
+        let mut table = std::mem::take(&mut self.table);
+        table.retain(|&pid, slot| {
+            // A process known from earlier rounds that has exited since is no loss: it is not running any more.
+            let expected = slot.start_ticks.is_some() && self.arrivals.since_listing > 0;
+            match self.read_process(pid, slot) {
+                Ok((p, c)) => {
                     procs.push(p);
+                    counters.push(c);
+                    return true;
                 }
-                None => skipped += 1,
+                Err(Lost::Gone) if expected => {}
+                Err(why) => {
+                    skipped += 1;
+                    self.arrivals.list_next |= why == Lost::Unreadable;
+                }
             }
-        }
-        self.state.retain(|k, _| seen.contains(k));
+            false
+        });
+        self.table = table;
         let mut snap = ProcessSnapshot::new(ts, procs, skipped);
+        (snap.counters, snap.clock_ticks) = (counters, self.opts.clock_ticks);
         if let Some(g) = &self.gpu {
-            let usage = g.lock().clone();
-            snap.join_gpu(&usage);
+            snap.join_gpu(&g.lock());
         }
         snap
     }
 
-    fn read_process(&mut self, pid: u32) -> Option<ProcessInfo> {
-        let base = format!("/proc/{pid}");
-        // Every counter is stamped right before its own file is read: a snapshot of hundreds of processes takes
-        // tens of milliseconds and a shared start-of-snapshot stamp would skew every rate by that jitter.
-        let stat_ts = crate::util::now();
-        let stat = parse_stat_line(&self.root.read_to_string(format!("{base}/stat")).into_value()?)?;
-        if stat.pid != pid {
-            return None;
-        }
-        let key = (pid, stat.start_ticks);
-        let st = self.state.entry(key).or_default();
-        let ticks = stat.utime.saturating_add(stat.stime);
-        let cpu = st
-            .cpu
-            .update(stat_ts, [ticks])
-            .and_then(|d| Reading::finite(d.rate(0) * 100.0 / self.opts.clock_ticks as f64));
-        let (io_r, io_w) = if self.opts.read_io {
-            let io_ts = crate::util::now();
-            let counters = match self.root.read_to_string(format!("{base}/io")) {
-                Reading::Value(t) => parse_io(&t)
-                    .map_or_else(|| Reading::Unavailable(Missing::error("malformed /proc/pid/io")), Reading::Value),
-                Reading::Unavailable(m) => Reading::Unavailable(m),
-            };
-            let d = st.io.update_reading(io_ts, counters);
-            let pick = |i: usize| d.as_ref().and_then(|d| Reading::finite(d.rate(i)));
-            (pick(0), pick(1))
-        } else {
-            let m = Reading::Unavailable(Missing::unsupported("I/O reading disabled in ProcessOptions"));
-            (m.clone(), m)
+    /// Adds the processes that appeared since the last snapshot to the table (and, when `/proc` is listed, removes
+    /// those that are gone).
+    fn find_processes(&mut self) {
+        let last_pid = self.fs.last_pid();
+        let Some(fresh) = self.arrivals.candidates(last_pid) else {
+            let pids = self.fs.list_pids();
+            self.take_listing(pids);
+            return;
         };
-        let fixed = match st.fixed.take() {
+        let retry = std::mem::take(&mut self.arrivals.retry);
+        for pid in retry.into_iter().chain(fresh.clone()) {
+            match self.fs.read(pid, "status") {
+                // Threads get pids too and can be opened by them, but only processes are listed. A pid already in the
+                // table was recycled: for a process, its `stat` will show that; for a thread, the entry has to go.
+                Ok(t) => {
+                    if parse_status_number(&String::from_utf8_lossy(t), "Tgid:") == Some(pid) {
+                        self.table.entry(pid).or_default();
+                    } else {
+                        self.table.remove(&pid);
+                    }
+                }
+                Err(m) if m.kind == Unavailable::NotPresent => {
+                    if fresh.contains(&pid) {
+                        self.arrivals.retry.push(pid);
+                    }
+                }
+                Err(_) => self.arrivals.list_next = true,
+            }
+        }
+    }
+
+    /// Makes the table hold the processes `/proc` lists. When it could not be listed (`None`), nothing is known: the
+    /// table is emptied, so that a part of the processes does not pass for all of them, and the next snapshot lists
+    /// again.
+    fn take_listing(&mut self, pids: Option<Vec<u32>>) {
+        let Some(pids) = pids else {
+            self.table.clear();
+            self.arrivals.list_next = true;
+            return;
+        };
+        self.table.retain(|pid, _| pids.binary_search(pid).is_ok());
+        for pid in pids {
+            self.table.entry(pid).or_default();
+        }
+        self.arrivals.listed();
+    }
+
+    fn read_process(&mut self, pid: u32, slot: &mut Slot) -> Result<(ProcessInfo, Counters), Lost> {
+        // Every counter is stamped right before its own file is read: a snapshot of hundreds of processes takes
+        // milliseconds and a shared start-of-snapshot stamp would skew every rate by that jitter.
+        let stat_ts = crate::util::now();
+        let stat = match self.fs.read_record(pid, "stat", &mut slot.stat_file) {
+            Ok(line) => parse_stat_line(line).filter(|s| s.pid == pid).ok_or(Lost::Unreadable)?,
+            Err(m) if m.kind == Unavailable::NotPresent => return Err(Lost::Gone),
+            Err(_) => return Err(Lost::Unreadable),
+        };
+        if slot.start_ticks != Some(stat.start_ticks) {
+            // new, or another process under a recycled pid: nothing of the old one may be used for it
+            let stat_file = slot.stat_file.take();
+            *slot = Slot { start_ticks: Some(stat.start_ticks), stat_file, ..Slot::default() };
+        }
+        let fixed = match slot.fixed.take() {
             Some(mut f) if f.age < STATIC_REFRESH => {
                 f.age += 1;
                 f
             }
-            _ => self.read_static(&base),
+            old => {
+                slot.io_refused = None;
+                self.read_static(pid, stat.kernel_thread, old)
+            }
         };
-        let uid = fixed.uid.clone();
-        let user = uid.clone().and_then(|u| match self.passwd.get(&u).cloned().or_else(|| self.resolve_nss(u)) {
+        let ticks = stat.utime.saturating_add(stat.stime);
+        let cpu = cpu_percent(slot.cpu.update(stat_ts, [ticks]), self.opts.clock_ticks);
+        let (io_r, io_w, io) = self.read_io(pid, slot);
+        let counters = Counters { pid, start_ticks: stat.start_ticks, cpu: (stat_ts, [ticks]), io };
+        let user = fixed.uid.clone().and_then(|u| match self.passwd.get(&u).cloned().or_else(|| self.resolve_nss(u)) {
             Some(n) => Reading::Value(n),
             None => Reading::Unavailable(Missing::not_present(format!("no passwd or NSS entry for uid {u}"))),
         });
-        let (cmdline, cgroup) = (fixed.cmdline.clone(), fixed.cgroup.clone());
-        if let Some(st) = self.state.get_mut(&key) {
-            st.fixed = Some(fixed);
-        }
-        Some(ProcessInfo {
+        let info = ProcessInfo {
             pid,
             ppid: stat.ppid,
             name: stat.comm,
             state: stat.state,
             start_ticks: stat.start_ticks,
-            uid,
+            uid: fixed.uid.clone(),
             user,
-            cmdline,
+            cmdline: fixed.cmdline.clone(),
             num_threads: stat.num_threads,
             vsize_bytes: stat.vsize,
             rss_bytes: stat.rss_pages.saturating_mul(self.opts.page_size),
@@ -788,36 +962,76 @@ impl ProcessCollector {
             cpu_percent: cpu,
             io_read_bps: io_r,
             io_write_bps: io_w,
-            cgroup,
+            cgroup: fixed.cgroup.clone(),
             gpu: Vec::new(),
-        })
-    }
-}
-
-impl ProcessCollector {
-    fn read_static(&self, base: &str) -> Static {
-        let uid = match self.root.read_to_string(format!("{base}/status")) {
-            Reading::Value(t) => parse_status_uid(&t)
-                .map_or_else(|| Reading::Unavailable(Missing::error("no Uid line in status")), Reading::Value),
-            Reading::Unavailable(m) => Reading::Unavailable(m),
         };
-        let cmdline = if self.opts.read_cmdline {
-            self.root.read_bytes(format!("{base}/cmdline")).map(|b| {
-                b.split(|&c| c == 0)
-                    .filter(|a| !a.is_empty())
-                    .take(self.opts.max_args)
-                    .map(|a| String::from_utf8_lossy(a).into_owned())
-                    .collect::<Vec<_>>()
-            })
-        } else {
+        slot.fixed = Some(fixed);
+        Ok((info, counters))
+    }
+
+    /// Storage read and write rates, and the counters behind them.
+    fn read_io(&mut self, pid: u32, slot: &mut Slot) -> (Reading<f64>, Reading<f64>, Option<CountersAt<2>>) {
+        if !self.opts.read_io {
+            let m = Reading::Unavailable(Missing::unsupported("I/O reading disabled in ProcessOptions"));
+            return (m.clone(), m, None);
+        }
+        if let Some(m) = &slot.io_refused {
+            return (Reading::Unavailable(m.clone()), Reading::Unavailable(m.clone()), None);
+        }
+        let io_ts = crate::util::now();
+        let counters = match self.fs.read_record(pid, "io", &mut slot.io_file) {
+            Ok(t) => parse_io(&String::from_utf8_lossy(t))
+                .map_or_else(|| Reading::Unavailable(Missing::error("malformed /proc/pid/io")), Reading::Value),
+            Err(m) => {
+                if m.kind == Unavailable::PermissionDenied {
+                    slot.io_refused = Some(m.clone());
+                }
+                Reading::Unavailable(m)
+            }
+        };
+        let read = counters.value().map(|c| (io_ts, *c));
+        let d = slot.io.update_reading(io_ts, counters);
+        let pick = |i: usize| d.as_ref().and_then(|d| Reading::finite(d.rate(i)));
+        (pick(0), pick(1), read)
+    }
+
+    /// Reads what [`Static`] holds; `old` is what was known before. A kernel thread always has the user it started
+    /// with and never a command line, so those are not asked for again.
+    fn read_static(&mut self, pid: u32, kernel_thread: bool, old: Option<Static>) -> Static {
+        let age = if old.is_some() { 0 } else { pid % STATIC_REFRESH };
+        let uid = match old {
+            Some(old) if kernel_thread && old.uid.is_value() => old.uid,
+            _ => match self.fs.read(pid, "status") {
+                Ok(t) => parse_status_uid(&String::from_utf8_lossy(t))
+                    .map_or_else(|| Reading::Unavailable(Missing::error("no Uid line in status")), Reading::Value),
+                Err(m) => Reading::Unavailable(m),
+            },
+        };
+        let cmdline = if !self.opts.read_cmdline {
             Reading::Unavailable(Missing::unsupported("cmdline reading disabled in ProcessOptions"))
+        } else if kernel_thread {
+            Reading::Value(Vec::new())
+        } else {
+            match self.fs.read(pid, "cmdline") {
+                Ok(b) => Reading::Value(
+                    b.split(|&c| c == 0)
+                        .filter(|a| !a.is_empty())
+                        .take(self.opts.max_args)
+                        .map(|a| String::from_utf8_lossy(a).into_owned())
+                        .collect(),
+                ),
+                Err(m) => Reading::Unavailable(m),
+            }
         };
         let cgroup = if self.opts.read_cgroup {
-            self.root.read_to_string(format!("{base}/cgroup")).and_then(|t| parse_cgroup(&t))
+            match self.fs.read(pid, "cgroup") {
+                Ok(t) => parse_cgroup(&String::from_utf8_lossy(t)),
+                Err(m) => Reading::Unavailable(m),
+            }
         } else {
             Reading::Unavailable(Missing::unsupported("cgroup reading disabled in ProcessOptions"))
         };
-        Static { uid, cmdline, cgroup, age: 0 }
+        Static { uid, cmdline, cgroup, age }
     }
 }
 
@@ -927,19 +1141,19 @@ mod tests {
 
     #[test]
     fn stat_parser_handles_tricky_names() {
-        let s = parse_stat_line(&stat_line(42, "a) (b", 'R', 7, 1, 2, 3, 4)).expect("parse");
+        let s = parse_stat_line(stat_line(42, "a) (b", 'R', 7, 1, 2, 3, 4).as_bytes()).expect("parse");
         assert_eq!((s.pid, s.comm.as_str(), s.state, s.ppid), (42, "a) (b", 'R', 7));
         assert_eq!((s.utime, s.stime, s.start_ticks, s.rss_pages), (1, 2, 3, 4));
-        assert!(parse_stat_line("").is_none());
-        assert!(parse_stat_line("1 (x) S 1").is_none());
-        assert!(parse_stat_line(") (").is_none());
-        assert!(parse_stat_line("x (a) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1 1 1").is_none());
+        assert!(parse_stat_line(b"").is_none());
+        assert!(parse_stat_line(b"1 (x) S 1").is_none());
+        assert!(parse_stat_line(b") (").is_none());
+        assert!(parse_stat_line(b"x (a) S 1 1 1 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 1 1 1").is_none());
     }
 
     proptest! {
         #[test]
         fn stat_parser_roundtrips_any_comm(comm in "[^\\x00]{0,15}", pid in 1u32..4_000_000, ppid in 0u32..4_000_000) {
-            let s = parse_stat_line(&stat_line(pid, &comm, 'S', ppid, 1, 1, 1, 1)).expect("parse");
+            let s = parse_stat_line(stat_line(pid, &comm, 'S', ppid, 1, 1, 1, 1).as_bytes()).expect("parse");
             prop_assert_eq!(s.comm, comm);
             prop_assert_eq!(s.pid, pid);
             prop_assert_eq!(s.ppid, ppid);
@@ -947,7 +1161,7 @@ mod tests {
 
         #[test]
         fn parsers_never_panic(text in "\\PC{0,400}") {
-            let _ = parse_stat_line(&text);
+            let _ = parse_stat_line(text.as_bytes());
             let _ = parse_status_uid(&text);
             let _ = parse_io(&text);
             let _ = parse_cgroup(&text);
@@ -1060,6 +1274,46 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_that_skips_snapshots_gets_the_rates_over_all_of_them() {
+        let f = table();
+        let mut c = ProcessCollector::with_options(&f.root(), opts());
+        let _clock = crate::util::test_clock::install(10); // 120 ms per snapshot, see above
+        let first = c.snapshot();
+        f.put("/proc/500/stat", &stat_line(500, "sshd", 'S', 1, 50 + 12, 0, 1500, 10));
+        f.put("/proc/500/io", "read_bytes: 16096\nwrite_bytes: 2400\n");
+        f.put("/proc/901/stat", &stat_line(901, "bash", 'S', 900, 7, 0, 77777, 10));
+        let _ = c.snapshot();
+        let last = c.snapshot();
+        let sshd = |s: &ProcessSnapshot| {
+            let p = s.get(500).expect("500");
+            [&p.cpu_percent, &p.io_read_bps, &p.io_write_bps].map(|r| r.value().map(|v| v.round()))
+        };
+        assert_eq!(sshd(&last), [Some(0.0); 3], "nothing happened in the last round");
+        let shown = last.rates_since(&first);
+        assert_eq!(
+            sshd(&shown),
+            [Some(50.0), Some(50_000.0), Some(10_000.0)],
+            "120 ms of CPU, 12 kB and 2.4 kB in 240 ms"
+        );
+        // another process under the pid it had in `first`: only its own rounds count
+        assert_eq!(shown.get(901), last.get(901));
+        // nothing to compare with
+        assert_eq!(last.rates_since(&last).processes, last.processes);
+        let bare = ProcessSnapshot::new(first.ts, first.processes.clone(), 0);
+        assert_eq!(last.rates_since(&bare).processes, last.processes);
+    }
+
+    #[test]
+    fn rates_since_the_snapshot_before_are_the_rates_of_the_collector() {
+        let mut c = ProcessCollector::new(&SysRoot::real());
+        let first = c.snapshot();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let second = c.snapshot();
+        assert!(second.get(std::process::id()).is_some_and(|p| p.cpu_percent.is_value()));
+        assert_eq!(second.rates_since(&first).processes, second.processes);
+    }
+
+    #[test]
     fn users_outside_etc_passwd_are_resolved_through_getent() {
         use hypsicare_core::ScriptedCommandRunner;
         let f = table();
@@ -1152,6 +1406,172 @@ mod tests {
             last = c.snapshot();
         }
         assert_eq!(last.get(500).expect("500").display_name(), "renamed");
+    }
+
+    fn io_kind(s: &ProcessSnapshot, pid: u32) -> Option<Unavailable> {
+        s.get(pid).expect("process").io_read_bps.missing_reason().map(|m| m.kind)
+    }
+
+    #[test]
+    fn a_refused_io_file_is_asked_again_with_the_static_facts() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = table();
+        let io = f.root().path("/proc/500/io");
+        let allow = |mode| std::fs::set_permissions(&io, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        allow(0o000);
+        if std::fs::File::open(&io).is_ok() {
+            return; // running as root: nothing is refused
+        }
+        let mut c = ProcessCollector::with_options(&f.root(), opts());
+        let first = c.snapshot();
+        assert_eq!(io_kind(&first, 500), Some(Unavailable::PermissionDenied));
+        let why = first.get(500).expect("500").io_read_bps.clone();
+        // the process becomes readable: it keeps its reason until the next refresh, then starts from scratch
+        allow(0o644);
+        assert_eq!(c.snapshot().get(500).expect("500").io_read_bps, why);
+        let mut waited = 1;
+        while io_kind(&c.snapshot(), 500) == Some(Unavailable::PermissionDenied) {
+            waited += 1;
+            assert!(waited <= STATIC_REFRESH, "asked again after {waited} snapshots");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(c.snapshot().get(500).expect("500").io_read_bps, Reading::Value(0.0));
+        // and one that becomes unreadable says so at once
+        allow(0o000);
+        assert_eq!(io_kind(&c.snapshot(), 500), Some(Unavailable::PermissionDenied));
+    }
+
+    #[test]
+    fn a_recycled_pid_inherits_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = table();
+        let io = f.root().path("/proc/500/io");
+        std::fs::set_permissions(&io, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let mut c = ProcessCollector::with_options(&f.root(), opts());
+        assert_eq!(c.snapshot().get(500).expect("500").display_name(), "sshd");
+        std::fs::remove_file(&io).expect("rm");
+        put_proc(&f, 500, "vim", 'S', 901, 7, 1000, &["vim", "notes"], "/user.slice/user-1000.slice/session-2.scope");
+        f.put("/proc/500/stat", &stat_line(500, "vim", 'S', 901, 7, 0, 77_777, 10));
+        let s = c.snapshot();
+        let p = s.get(500).expect("500");
+        assert_eq!((p.display_name().as_str(), p.unit()), ("vim", Some("session-2.scope")));
+        assert_eq!(p.user, Reading::Value("robin".into()));
+        assert_eq!(p.cpu_percent.missing_reason().map(|m| m.kind), Some(Unavailable::NotSampled));
+        assert_eq!(io_kind(&s, 500), Some(Unavailable::NotSampled), "the refusal was the old process's");
+    }
+
+    #[test]
+    fn static_facts_are_refreshed_in_turns() {
+        let f = Fixture::empty();
+        let name = |pid: u32, new: &str| f.put(&format!("/proc/{pid}/cmdline"), &format!("{new}\0"));
+        for pid in 100..140 {
+            put_proc(&f, pid, "p", 'S', 1, 0, 0, &["old"], "/");
+        }
+        let mut c = ProcessCollector::with_options(&f.root(), opts());
+        let _ = c.snapshot();
+        for pid in 100..140 {
+            name(pid, "new");
+        }
+        let mut renamed = vec![0];
+        for _ in 0..=STATIC_REFRESH {
+            let s = c.snapshot();
+            renamed.push(s.processes.iter().filter(|p| p.display_name() == "new").count());
+        }
+        assert_eq!(renamed.last(), Some(&40), "nobody waits longer than documented: {renamed:?}");
+        assert!(renamed.windows(2).all(|w| w[1] - w[0] <= 4), "a tenth per round: {renamed:?}");
+    }
+
+    #[test]
+    fn a_kernel_thread_is_not_asked_for_what_it_cannot_have() {
+        let f = table();
+        let flagged = stat_line(3, "rcu_gp", 'I', 2, 0, 0, 1003, 0).replace(" 4194560 ", " 69238880 ");
+        assert!(parse_stat_line(flagged.as_bytes()).expect("parse").kernel_thread);
+        assert!(!parse_stat_line(stat_line(3, "x", 'S', 2, 0, 0, 1, 0).as_bytes()).expect("parse").kernel_thread);
+        f.put("/proc/3/stat", &flagged);
+        f.remove("/proc/3/cmdline");
+        let mut c = ProcessCollector::with_options(&f.root(), opts());
+        let s = c.snapshot();
+        let p = s.get(3).expect("3");
+        assert_eq!((&p.cmdline, &p.user), (&Reading::Value(Vec::new()), &Reading::Value("root".into())));
+        assert!(p.is_kernel_thread());
+    }
+
+    #[test]
+    fn arrivals_are_found_from_the_last_pid_or_by_listing() {
+        let mut a = Arrivals::default();
+        assert_eq!(a.candidates(Some(100)), None, "nothing to compare with yet");
+        a.listed();
+        assert_eq!(a.candidates(Some(103)), Some(101..=103));
+        assert!(a.candidates(Some(103)).is_some_and(|r| r.is_empty()));
+        assert_eq!(a.candidates(Some(5)), None, "the pids wrapped around");
+        a.listed();
+        assert_eq!(a.candidates(Some(6 + MAX_NEW_PIDS)), None, "too many to try");
+        a.listed();
+        assert_eq!(a.candidates(None), None, "unknown");
+        assert_eq!(a.candidates(Some(1000)), None, "unknown before");
+        a.listed();
+        let rounds = (0..).take_while(|_| a.candidates(Some(1000)).is_some()).count();
+        assert_eq!(rounds as u32, LIST_EVERY - 1);
+        a.listed();
+        a.list_next = true;
+        assert_eq!(a.candidates(Some(1000)), None, "asked for");
+    }
+
+    #[test]
+    fn a_listing_that_failed_is_repeated_for_the_next_snapshot() {
+        let mut c = ProcessCollector::new(&SysRoot::real());
+        let me = std::process::id();
+        assert!(c.snapshot().get(me).is_some());
+        c.take_listing(None);
+        assert!(c.table.is_empty(), "a part of the processes must not pass for all of them");
+        assert!(c.snapshot().get(me).is_some());
+    }
+
+    #[test]
+    fn real_processes_come_and_go_and_threads_are_not_processes() {
+        let mut c = ProcessCollector::new(&SysRoot::real());
+        let me = std::process::id();
+        assert!(c.snapshot().get(me).is_some());
+        let mut child = crate::testutil::Child::sleeping();
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let (tell, told) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // `/proc/thread-self` is `<pid>/task/<tid>`
+            let link = std::fs::read_link("/proc/thread-self").expect("link");
+            let tid = link.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u32>().ok());
+            tell.send(tid.expect("tid")).expect("send");
+            let _ = wait.recv();
+        });
+        let tid = told.recv().expect("tid");
+        let s = c.snapshot();
+        let p = s.get(child.pid()).expect("a new process is in the next snapshot");
+        assert_eq!(p.ppid, me);
+        assert!(matches!(p.state, 'S' | 'R'), "alive: {}", p.state);
+        assert!(p.cmdline.value().is_some_and(|a| a.first().is_some_and(|a| a == "/bin/sh")));
+        assert!(p.uid.is_value() && p.cgroup.is_value());
+        assert!(s.get(tid).is_none(), "a thread is not a process");
+        // not even one that got the pid of a process that was in the last snapshot
+        c.table.insert(tid, Slot { start_ticks: Some(1), ..Slot::default() });
+        c.arrivals.listed();
+        c.arrivals.last_pid = Some(tid - 1);
+        assert!(c.snapshot().get(tid).is_none(), "a thread with the pid of an old process");
+        // it keeps its history from one snapshot to the next
+        std::thread::sleep(Duration::from_millis(5));
+        let s = c.snapshot();
+        let p = s.get(child.pid()).expect("still there");
+        assert!(p.cpu_percent.is_value() && p.io_read_bps.is_value(), "{p:?}");
+        child.end();
+        assert!(c.snapshot().get(child.pid()).is_none(), "gone at once");
+        // the same processes as a collector that has just listed them, apart from what started or ended meanwhile
+        let known: HashSet<u32> = c.snapshot().processes.iter().map(|p| p.pid).collect();
+        let listed: HashSet<u32> =
+            ProcessCollector::new(&SysRoot::real()).snapshot().processes.iter().map(|p| p.pid).collect();
+        let again: HashSet<u32> = c.snapshot().processes.iter().map(|p| p.pid).collect();
+        let missed: Vec<_> = listed.difference(&known).filter(|p| !again.contains(p)).collect();
+        let alive = |p: &&&u32| std::path::Path::new(&format!("/proc/{p}/stat")).exists();
+        assert_eq!(missed.iter().filter(alive).count(), 0, "{missed:?}");
+        drop(stop);
+        thread.join().expect("thread");
     }
 
     #[test]

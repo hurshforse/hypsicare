@@ -1,6 +1,7 @@
 //! Theme tokens (`docs/UI_DESIGN.md` section 2) and their application to egui.
 //!
-//! Two complete themes exist: dark "Night plumage" (default) and light "Eggshell". Every colour a view
+//! Three complete themes exist: dark "Night plumage" (default), light "Eggshell" and "Deep night", a black one for
+//! those who want it darker. Every colour a view
 //! draws must come from [`Tokens`] or [`SeriesColors`]; nothing else hard-codes a colour. The hex values
 //! are checked against the design document by a test, so a drift between code and document fails the build.
 //!
@@ -16,8 +17,15 @@ use serde::{Deserialize, Serialize};
 /// The height of every button, checkbox and text field, points.
 pub const BUTTON_HEIGHT: f32 = 24.0;
 
+/// Room around the text of a button or field, points. Body text (14 high) fills [`BUTTON_HEIGHT`] with it: egui puts
+/// the text of a field at the top of its room, so with room to spare it would stand higher than its neighbours.
+pub const CONTROL_PADDING: egui::Vec2 = egui::Vec2::new(8.0, 5.0);
+
 /// The height of the full-width button that starts tests (Stability, Hypsi Bench), points.
 pub const MAIN_BUTTON_HEIGHT: f32 = 32.0;
+
+/// The most a drop-down list shows before it scrolls, points: eleven entries, so that short lists do not scroll.
+const COMBO_HEIGHT: f32 = 360.0;
 
 /// Body text size in points.
 pub const SIZE_BODY: f32 = 12.5;
@@ -58,6 +66,21 @@ pub const CHIP_ALPHA: u8 = 36;
 /// The text style used for section headings.
 pub const SECTION_STYLE: &str = "Section";
 
+/// Size of the monospace face against the proportional one. Its lines are a little taller, and rounded to whole
+/// pixels that put numbers a pixel under the words beside them; at this size the two agree at body size.
+const MONO_SCALE: f32 = 0.98;
+
+/// Gives `ctx` the fonts of the interface: egui's own, the monospace one fitted to the other. Called once, before
+/// the first text is laid out.
+pub fn install_fonts(ctx: &Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mono = fonts.families.get(&FontFamily::Monospace).and_then(|f| f.first()).cloned();
+    if let Some(face) = mono.and_then(|name| fonts.font_data.get_mut(&name)) {
+        std::sync::Arc::make_mut(face).tweak.scale = MONO_SCALE;
+    }
+    ctx.set_fonts(fonts);
+}
+
 const THEME_MEMORY_ID: &str = "hypsicare-active-theme";
 
 /// The theme most recently applied to `ctx` with [`Theme::apply`] (dark if none was applied yet).
@@ -66,7 +89,7 @@ pub fn current(ctx: &Context) -> Theme {
     ctx.data(|d| d.get_temp::<Theme>(egui::Id::unique(THEME_MEMORY_ID))).unwrap_or_default()
 }
 
-/// The corner colour of the Hypsi Bench studio backdrop: what surrounds the rendered picture, in both themes.
+/// The corner colour of the Hypsi Bench studio backdrop: what surrounds the rendered picture, in every theme.
 pub const BENCH_STUDIO: Color32 = Color32::from_rgb(0, 20, 54);
 
 /// The text style for section headings, see [`SIZE_SECTION`].
@@ -75,7 +98,7 @@ pub fn section_style() -> TextStyle {
     TextStyle::Name(SECTION_STYLE.into())
 }
 
-/// Which of the two themes is active. Persisted in `config.toml` as `dark` / `light`.
+/// Which of the themes is active. Persisted in `config.toml` as `dark` / `light` / `black`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeKind {
@@ -84,11 +107,14 @@ pub enum ThemeKind {
     Dark,
     /// "Eggshell".
     Light,
+    /// "Deep night": the dark theme on true black grounds.
+    #[serde(alias = "darker")]
+    Black,
 }
 
 impl ThemeKind {
-    /// Both kinds, dark first.
-    pub const ALL: [ThemeKind; 2] = [ThemeKind::Dark, ThemeKind::Light];
+    /// All kinds, the default first.
+    pub const ALL: [ThemeKind; 3] = [ThemeKind::Dark, ThemeKind::Light, ThemeKind::Black];
 
     /// Human name of the theme.
     #[must_use]
@@ -96,31 +122,33 @@ impl ThemeKind {
         match self {
             Self::Dark => "Night plumage (dark)",
             Self::Light => "Eggshell (light)",
+            Self::Black => "Deep night (black)",
         }
     }
 
-    /// The other theme.
+    /// The opposite theme: light for either dark one, and the default dark for light.
     #[must_use]
     pub fn toggled(self) -> Self {
         match self {
-            Self::Dark => Self::Light,
+            Self::Dark | Self::Black => Self::Light,
             Self::Light => Self::Dark,
         }
     }
 
-    /// Parses `dark` / `light` (case-insensitive).
+    /// Parses `dark` / `light` / `black` or `darker` (case-insensitive).
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "dark" => Some(Self::Dark),
             "light" => Some(Self::Light),
+            "black" | "darker" => Some(Self::Black),
             _ => None,
         }
     }
 }
 
-/// Which theme the user asked for. Persisted in `config.toml` under the key `theme` as `system`, `dark` or
-/// `light`. [`ThemePreference::resolve`] turns it into the [`ThemeKind`] that is drawn.
+/// Which theme the user asked for. Persisted in `config.toml` under the key `theme` as `system`, `dark`,
+/// `light` or `black`. [`ThemePreference::resolve`] turns it into the [`ThemeKind`] that is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
@@ -131,11 +159,14 @@ pub enum ThemePreference {
     Dark,
     /// Always "Eggshell".
     Light,
+    /// Always "Deep night". Following the desktop never picks it.
+    #[serde(alias = "darker")]
+    Black,
 }
 
 impl ThemePreference {
-    /// The three choices in the order the switch shows them.
-    pub const ALL: [ThemePreference; 3] = [Self::System, Self::Light, Self::Dark];
+    /// The choices in the order the switch shows them.
+    pub const ALL: [ThemePreference; 4] = [Self::System, Self::Light, Self::Dark, Self::Black];
 
     /// The theme to draw, given what the desktop reports (`None`: unknown or no preference, which is dark).
     #[must_use]
@@ -144,10 +175,11 @@ impl ThemePreference {
             Self::System => desktop.unwrap_or(ThemeKind::Dark),
             Self::Dark => ThemeKind::Dark,
             Self::Light => ThemeKind::Light,
+            Self::Black => ThemeKind::Black,
         }
     }
 
-    /// Parses `system` / `dark` / `light` (case-insensitive).
+    /// Parses `system` / `dark` / `light` / `black` or `darker` (case-insensitive).
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -162,6 +194,7 @@ impl From<ThemeKind> for ThemePreference {
         match k {
             ThemeKind::Dark => Self::Dark,
             ThemeKind::Light => Self::Light,
+            ThemeKind::Black => Self::Black,
         }
     }
 }
@@ -368,6 +401,8 @@ pub struct Tokens {
     pub line: Color32,
     /// `line.control`: the outline of a button, checkbox, radio button or text field.
     pub line_control: Color32,
+    /// `text.strong`: text marked strong (sub-headings, titles of findings); the bundled face has no bold.
+    pub text_strong: Color32,
     /// `text`: primary text.
     pub text: Color32,
     /// `text.dim`: secondary text.
@@ -426,7 +461,7 @@ impl SeriesKind {
     ];
 }
 
-/// Series colours; the same hue in both themes, only the lightness differs.
+/// Series colours; the same hue in every theme; only light darkens them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeriesColors {
     /// CPU.
@@ -593,7 +628,8 @@ impl Theme {
                 bg_hover: hex(0x193549),
                 line: hex(0x213d52),
                 line_control: hex(0x587890),
-                text: hex(0xf1ecdd),
+                text_strong: hex(0xfffbf0),
+                text: hex(0xdedbce),
                 text_dim: hex(0xb0bfc3),
                 text_faint: hex(0x92a3ac),
                 accent: hex(0xf0a92e),
@@ -619,7 +655,8 @@ impl Theme {
                 bg_hover: hex(0xe0dccd),
                 line: hex(0xd2cdbb),
                 line_control: hex(0x807b69),
-                text: hex(0x0f2233),
+                text_strong: hex(0x000a14),
+                text: hex(0x1f3344),
                 text_dim: hex(0x3d4f5c),
                 text_faint: hex(0x525d63),
                 accent: hex(0x805104),
@@ -633,12 +670,34 @@ impl Theme {
         }
     }
 
+    /// "Deep night": true black grounds and a slightly softer text than the dark theme, whose accent, state
+    /// and series colours it keeps.
+    #[must_use]
+    pub fn black() -> Self {
+        let dark = Self::dark();
+        Self {
+            kind: ThemeKind::Black,
+            tokens: Tokens {
+                bg_window: hex(0x000000),
+                bg_panel: hex(0x04090e),
+                bg_raised: hex(0x0a131b),
+                bg_hover: hex(0x14222d),
+                line: hex(0x1a2a36),
+                text_strong: hex(0xf6f1e3),
+                text: hex(0xd3d0c4),
+                ..dark.tokens
+            },
+            series: dark.series,
+        }
+    }
+
     /// The theme of a kind.
     #[must_use]
     pub fn of(kind: ThemeKind) -> Self {
         match kind {
             ThemeKind::Dark => Self::dark(),
             ThemeKind::Light => Self::light(),
+            ThemeKind::Black => Self::black(),
         }
     }
 
@@ -648,10 +707,10 @@ impl Theme {
         self.series.get(kind)
     }
 
-    /// `true` for the dark theme.
+    /// `true` for the dark and black themes.
     #[must_use]
     pub fn is_dark(&self) -> bool {
-        self.kind == ThemeKind::Dark
+        self.kind != ThemeKind::Light
     }
 
     /// A translucent version of a colour (for fills and hatching).
@@ -679,9 +738,13 @@ impl Theme {
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(2.0 * SPACE, 2.0 * SPACE);
-        style.spacing.button_padding = egui::vec2(2.0 * SPACE, SPACE);
+        style.spacing.button_padding = CONTROL_PADDING;
         style.spacing.window_margin = egui::Margin::same(CARD_PADDING as i8);
         style.spacing.interact_size.y = BUTTON_HEIGHT;
+        style.spacing.combo_height = COMBO_HEIGHT;
+        // the scroll bar runs in the margin beside the content, not over its edge: see `widgets::scroll_bar_room`
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.bar_outer_margin = -5.0;
 
         let mut v = if self.is_dark() { Visuals::dark() } else { Visuals::light() };
         let r = CornerRadius::same(CARD_RADIUS);
@@ -692,7 +755,9 @@ impl Theme {
         v.menu_corner_radius = r;
         v.window_shadow = egui::Shadow::NONE;
         v.popup_shadow = egui::Shadow::NONE;
-        v.extreme_bg_color = t.bg_raised;
+        // the track of a progress bar, which stands on cards as well as on the page
+        v.extreme_bg_color = t.line;
+        v.text_edit_bg_color = Some(t.bg_raised);
         v.faint_bg_color = Self::alpha(t.bg_raised, 120);
         v.override_text_color = Some(t.text);
         v.hyperlink_color = t.accent_2;
@@ -724,7 +789,8 @@ impl Theme {
         v.widgets.active.bg_fill = t.bg_hover;
         v.widgets.active.weak_bg_fill = t.bg_hover;
         v.widgets.active.bg_stroke = Stroke::new(1.0, t.accent);
-        v.widgets.active.fg_stroke = Stroke::new(2.0, t.text);
+        // egui takes the colour of strong text from here
+        v.widgets.active.fg_stroke = Stroke::new(2.0, t.text_strong);
         v.widgets.open.bg_fill = t.bg_hover;
         v.widgets.open.weak_bg_fill = t.bg_hover;
         v.widgets.open.bg_stroke = Stroke::new(1.0, t.line_control);
@@ -752,15 +818,15 @@ mod tests {
         hex(v)
     }
 
-    /// Parses the token table of section 2 into (token, dark, light).
-    fn token_rows() -> Vec<(String, Color32, Color32)> {
+    /// Parses the token table of section 2 into (token, [dark, light, black]).
+    fn token_rows() -> Vec<(String, [Color32; 3])> {
         let sec = DOC.split("## 2. Theme tokens").nth(1).expect("section 2");
         let sec = sec.split("\n## 3.").next().expect("section 2 end");
         sec.lines()
             .filter(|l| l.starts_with("| `"))
             .map(|l| {
                 let cells: Vec<&str> = l.split('|').map(str::trim).collect();
-                (cells[1].trim_matches('`').to_string(), parse_hex(cells[2]), parse_hex(cells[3]))
+                (cells[1].trim_matches('`').to_string(), [2, 3, 4].map(|i| parse_hex(cells[i])))
             })
             .collect()
     }
@@ -773,6 +839,7 @@ mod tests {
             "bg.hover" => t.bg_hover,
             "line" => t.line,
             "line.control" => t.line_control,
+            "text.strong" => t.text_strong,
             "text" => t.text,
             "text.dim" => t.text_dim,
             "text.faint" => t.text_faint,
@@ -789,10 +856,11 @@ mod tests {
     #[test]
     fn tokens_match_the_design_document_exactly() {
         let rows = token_rows();
-        assert_eq!(rows.len(), 15, "the design document lists 15 tokens");
-        for (name, dark, light) in rows {
-            assert_eq!(token_of(&Theme::dark().tokens, &name), dark, "dark {name}");
-            assert_eq!(token_of(&Theme::light().tokens, &name), light, "light {name}");
+        assert_eq!(rows.len(), 16, "the design document lists 16 tokens");
+        for (name, documented) in rows {
+            for (kind, colour) in ThemeKind::ALL.into_iter().zip(documented) {
+                assert_eq!(token_of(&Theme::of(kind).tokens, &name), colour, "{kind:?} {name}");
+            }
         }
     }
 
@@ -853,7 +921,7 @@ mod tests {
     /// The colour rules of the design: every text token is 4.5:1 on every ground it is drawn on, including
     /// inside chips, selected rows, filled buttons and progress bars; graph lines are 3:1.
     #[test]
-    fn contrast_rules_hold_in_both_themes() {
+    fn contrast_rules_hold_in_every_theme() {
         for kind in ThemeKind::ALL {
             let th = Theme::of(kind);
             let t = th.tokens;
@@ -862,14 +930,23 @@ mod tests {
                 let c = contrast(fg, bg);
                 assert!(c >= min, "{kind:?} {what}: {c:.2} < {min}");
             };
-            for (name, c) in [("text", t.text), ("text.dim", t.text_dim), ("text.faint", t.text_faint)] {
+            let texts = [
+                ("text.strong", t.text_strong),
+                ("text", t.text),
+                ("text.dim", t.text_dim),
+                ("text.faint", t.text_faint),
+            ];
+            for (name, c) in texts {
                 for (g, bg) in grounds.iter().copied().chain([("hover", t.bg_hover)]) {
                     check(&format!("{name} on {g}"), c, bg, 4.5);
                 }
             }
             for (g, bg) in grounds {
                 check(&format!("control outline on {g}"), t.line_control, bg, 3.0);
+                check(&format!("track of a progress bar on {g}"), t.line, bg, 1.2);
             }
+            check("text on the track of a progress bar", t.text, t.line, 4.5);
+            check("strong text beside normal text", t.text_strong, t.text, 1.3);
             let states = [
                 ("accent", t.accent),
                 ("accent.2", t.accent_2),
@@ -884,7 +961,7 @@ mod tests {
                 }
                 check(&format!("label on a {name} button"), t.on_fill(c), c, 4.5);
                 check(&format!("text on a {name} progress bar"), t.text, t.progress_fill(c), 4.5);
-                assert_ne!(t.progress_fill(c), t.bg_raised, "{kind:?} {name}: the bar can be seen");
+                check(&format!("{name} progress bar on its track"), t.progress_fill(c), t.line, 1.25);
             }
             for (name, c) in states.into_iter().chain([("text.faint", t.text_faint), ("text.dim", t.text_dim)]) {
                 for (g, bg) in grounds {
@@ -894,6 +971,7 @@ mod tests {
             for (g, bg) in grounds {
                 let row = composite(t.accent, SELECTION_ALPHA, bg);
                 for (name, c) in [
+                    ("text.strong", t.text_strong),
                     ("text", t.text),
                     ("text.dim", t.text_dim),
                     ("text.faint", t.text_faint),
@@ -908,10 +986,41 @@ mod tests {
                     check(&format!("{k:?} line on {g}"), th.series_color(k), bg, 3.0);
                 }
             }
+            if kind == ThemeKind::Black {
+                check("control outline on hover", t.line_control, t.bg_hover, 3.0);
+            }
             assert!(
                 contrast(t.text_dim, t.bg_window) > contrast(t.text_faint, t.bg_window),
                 "faint stays weaker than dim"
             );
+        }
+    }
+
+    #[test]
+    fn black_is_darker_than_dark_on_every_ground_and_is_still_a_dark_theme() {
+        let (b, d) = (Theme::black(), Theme::dark());
+        assert_eq!(b.tokens.bg_window, Color32::BLACK);
+        for (black, dark) in [
+            (b.tokens.bg_panel, d.tokens.bg_panel),
+            (b.tokens.bg_raised, d.tokens.bg_raised),
+            (b.tokens.bg_hover, d.tokens.bg_hover),
+            (b.tokens.line, d.tokens.line),
+            (b.tokens.text, d.tokens.text),
+        ] {
+            assert!(luminance(black) < luminance(dark), "{black:?} {dark:?}");
+        }
+        assert!(b.is_dark() && d.is_dark() && !Theme::light().is_dark());
+    }
+
+    #[test]
+    fn switching_between_the_two_dark_themes_repaints_the_context() {
+        // both are egui's dark theme underneath, so a switch must still replace the colours
+        let ctx = Context::default();
+        for kind in [ThemeKind::Dark, ThemeKind::Black, ThemeKind::Dark] {
+            let th = Theme::of(kind);
+            th.apply(&ctx);
+            assert_eq!(current(&ctx).kind, kind);
+            assert_eq!(ctx.global_style().visuals.panel_fill, th.tokens.bg_window);
         }
     }
 
@@ -985,6 +1094,13 @@ mod tests {
         assert_eq!(ThemePreference::Dark.resolve(Some(ThemeKind::Light)), ThemeKind::Dark);
         assert_eq!(ThemePreference::parse("System"), Some(ThemePreference::System));
         assert_eq!(ThemePreference::parse("neon"), None);
+        assert_eq!(ThemePreference::Black.resolve(Some(ThemeKind::Light)), ThemeKind::Black);
+        for name in ["black", "Darker"] {
+            assert_eq!(ThemePreference::parse(name), Some(ThemePreference::Black), "{name}");
+        }
+        for desktop in [None, Some(ThemeKind::Dark), Some(ThemeKind::Light)] {
+            assert_ne!(ThemePreference::System.resolve(desktop), ThemeKind::Black);
+        }
         assert_eq!(ThemePreference::default(), ThemePreference::Dark);
     }
 

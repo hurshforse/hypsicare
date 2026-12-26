@@ -60,6 +60,8 @@ pub(crate) struct PageRequest {
     pub cursor: Option<String>,
     /// Page size.
     pub limit: usize,
+    /// Read the source again instead of answering from what was read before.
+    pub fresh: bool,
 }
 
 /// A page of events in display order.
@@ -73,8 +75,10 @@ pub(crate) struct Page {
     pub total: Option<u64>,
     /// `total` is a lower bound (the count or the read was capped).
     pub total_is_lower_bound: bool,
-    /// Remarks about completeness (shown under the table).
+    /// Remarks about completeness: something could not be read.
     pub notes: Vec<String>,
+    /// How far a capped read reaches. Not a failure: the source holds more than is read at once.
+    pub limit: Option<String>,
 }
 
 /// Event counts over time, by severity class.
@@ -165,14 +169,23 @@ impl RealEvents {
         Self { paths, loader, cache: Mutex::new(None) }
     }
 
-    fn live(&self, key: &LiveKey, cancel: &CancelToken) -> Result<Arc<LiveRead>, Missing> {
-        if let Some((k, v)) = self.cache.lock().as_ref()
-            && k == key
+    fn live(&self, key: &LiveKey, fresh: bool, cancel: &CancelToken) -> Result<Arc<LiveRead>, Missing> {
         {
-            return Ok(Arc::clone(v));
+            let mut cache = self.cache.lock();
+            if fresh {
+                // also when the read below fails: the old events must not come back as an answer to "Try again"
+                *cache = None;
+            } else if let Some((k, v)) = cache.as_ref()
+                && k == key
+            {
+                return Ok(Arc::clone(v));
+            }
         }
         let read = Arc::new((self.loader)(key, cancel)?);
-        *self.cache.lock() = Some((key.clone(), Arc::clone(&read)));
+        // a cancelled read may end after the one that replaced it
+        if !cancel.is_cancelled() {
+            *self.cache.lock() = Some((key.clone(), Arc::clone(&read)));
+        }
         Ok(read)
     }
 
@@ -188,6 +201,12 @@ impl RealEvents {
     fn live_matches<'a>(read: &'a LiveRead, f: &EventFilter) -> Vec<&'a Event> {
         read.events.iter().filter(|e| f.matches(e)).collect()
     }
+}
+
+/// Whether a boot may hold more than was read. A reader that was asked for [`LIVE_EVENT_CAP`] events and returned
+/// that many does not always say that it stopped there.
+fn capped(read: &LiveRead) -> bool {
+    read.truncated || read.events.len() >= LIVE_EVENT_CAP
 }
 
 /// What to say when a boot holds more than was read: how much was read, and from when on.
@@ -255,7 +274,12 @@ impl EventsProvider for RealEvents {
                     .map_err(|e| Missing::error(e.to_string()))?;
                 let mut notes = Vec::new();
                 if res.skipped_frames > 0 {
-                    notes.push(format!("{} damaged record frame(s) of the recording were skipped", res.skipped_frames));
+                    let damaged = crate::widgets::chips::count(
+                        res.skipped_frames,
+                        "damaged record frame of the recording was",
+                        "damaged record frames of the recording were",
+                    );
+                    notes.push(format!("{damaged} skipped"));
                 }
                 Ok(Page {
                     events: res.events.into_iter().map(|h| h.event).collect(),
@@ -263,12 +287,13 @@ impl EventsProvider for RealEvents {
                     total: res.total,
                     total_is_lower_bound: res.total_is_lower_bound,
                     notes,
+                    limit: None,
                 })
             }
             ChoiceKind::CurrentBoot | ChoiceKind::PreviousBoot => {
                 let key =
                     Self::live_key(&req.choice, &req.filter).ok_or_else(|| Missing::unsupported("no such source"))?;
-                let read = self.live(&key, cancel)?;
+                let read = self.live(&key, req.fresh, cancel)?;
                 let matched = Self::live_matches(&read, &req.filter);
                 let total = matched.len();
                 let start = offset(&req.cursor).min(total);
@@ -277,16 +302,13 @@ impl EventsProvider for RealEvents {
                     Order::Newest => matched.iter().rev().skip(start).take(end - start).map(|e| (*e).clone()).collect(),
                     _ => matched.iter().skip(start).take(end - start).map(|e| (*e).clone()).collect(),
                 };
-                let mut notes = read.gaps.clone();
-                if read.truncated {
-                    notes.push(truncated_note(&read.events));
-                }
                 Ok(Page {
                     events: slice,
                     next: (end < total).then(|| end.to_string()),
                     total: Some(total as u64),
-                    total_is_lower_bound: read.truncated,
-                    notes,
+                    total_is_lower_bound: capped(&read),
+                    notes: read.gaps.clone(),
+                    limit: capped(&read).then(|| truncated_note(&read.events)),
                 })
             }
             _ => Err(Missing::unsupported("this source belongs to the demo")),
@@ -298,9 +320,9 @@ impl EventsProvider for RealEvents {
             ChoiceKind::CurrentBoot | ChoiceKind::PreviousBoot => {
                 let key =
                     Self::live_key(&req.choice, &req.filter).ok_or_else(|| Missing::unsupported("no such source"))?;
-                let read = self.live(&key, cancel)?;
+                let read = self.live(&key, req.fresh, cancel)?;
                 let matched = Self::live_matches(&read, &req.filter);
-                Ok(Density::of(matched.into_iter(), read.truncated.then_some(read.events.len())))
+                Ok(Density::of(matched.into_iter(), capped(&read).then_some(read.events.len())))
             }
             ChoiceKind::Session(_) => {
                 let mut collected: Vec<Event> = Vec::new();
@@ -328,9 +350,14 @@ impl EventsProvider for RealEvents {
     }
 
     fn locate(&self, origin: &EventOrigin, cancel: &CancelToken) -> Reading<Event> {
-        let cached = self.cache.lock().as_ref().map(|(_, v)| Arc::clone(v));
-        let _ = cancel;
-        match cached.and_then(|r| r.events.iter().find(|e| &e.origin == origin).cloned()) {
+        let find = |r: &LiveRead| r.events.iter().find(|e| &e.origin == origin).cloned();
+        let cached = self.cache.lock().clone();
+        let found = cached.and_then(|(key, read)| {
+            // An event logged after that read is in the log only. The second read is not kept: the cursor of the
+            // pages on screen counts in the first one.
+            find(&read).or_else(|| (self.loader)(&key, cancel).ok().as_ref().and_then(find))
+        });
+        match found {
             Some(e) => Reading::Value(e),
             None => Reading::Unavailable(Missing::unsupported(
                 "an event can only be found again while its source is loaded; pick the boot or session it came from",
@@ -353,6 +380,9 @@ mod tests {
             "x".to_string(),
             EventOrigin::new("journal", "s=a".to_string()),
         );
+        let full = LiveRead { events: vec![e.clone(); LIVE_EVENT_CAP], truncated: false, gaps: Vec::new() };
+        assert!(capped(&full), "a read that filled the cap may have left events behind");
+        assert!(!capped(&LiveRead { events: vec![e.clone()], truncated: false, gaps: Vec::new() }));
         let note = truncated_note(&[e.clone(), e]);
         assert!(note.contains("this time 2 were, from 1970-01-01"), "{note}");
     }

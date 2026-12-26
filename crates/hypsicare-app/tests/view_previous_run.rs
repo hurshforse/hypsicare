@@ -52,7 +52,7 @@ fn renders_every_section_in_demo_mode() {
         "Unfinished tests",
         "Previous-boot logs",
         "Missing samples",
-        "Power loss or hard reset suspected",
+        "Power loss or hard reset",
         "Suspected",
         "without any end record",
     ] {
@@ -85,7 +85,6 @@ fn unfinished_tests_are_interrupted_not_failed() {
     assert!(has(&h, "Hypsi Bench stress"));
     assert!(has(&h, "CPU stress, per core"));
     assert!(has(&h, "Interrupted — recording ended while test was running"));
-    assert!(has(&h, "Interrupted"));
     for bad in ["Failed", "Problems detected", "Verified errors"] {
         assert!(!has(&h, bad), "{bad}");
     }
@@ -103,14 +102,15 @@ fn the_previous_boot_log_is_aligned_to_the_last_sample() {
 #[test]
 fn missing_samples_name_each_reason_and_never_a_zero() {
     let (_home, h) = demo(|_| {});
-    assert!(has_part(&h, "cpu.rapl.package_0.power: permission denied in 600 samples (never had a value)"));
-    assert!(has_part(&h, "hwmon.nvme.composite: asleep in 120 samples"));
+    // under the names the graphs have
+    assert!(has(&h, "CPU package power: permission denied in 600 samples (never had a value)"), "{:?}", texts(&h));
+    assert!(has(&h, "NVMe composite temperature: asleep in 120 samples"), "{:?}", texts(&h));
     assert!(has_part(&h, "Gap "));
     assert!(has_part(
         &h,
         "The last write of the recording is incomplete (37 bytes at the end of the newest segment are not a valid record)."
     ));
-    assert!(has_part(&h, "11264 bytes were written after the last checkpoint"));
+    assert!(has_part(&h, "11.0 KiB were written after the last save to disk"));
     assert!(!has(&h, "0"));
 }
 
@@ -175,7 +175,7 @@ fn the_buttons_open_the_timeline_and_the_incident_report_on_the_final_window() {
 #[test]
 fn an_evidence_link_opens_the_event_in_the_events_view() {
     let (_home, mut h) = demo(|_| {});
-    h.get_by_label("Open in Events").click();
+    h.get_by_label("Open in Events (evidence link)").click();
     steps(&mut h, 2);
     let s = &h.state().state;
     assert_eq!(s.pending_view(), Some(ViewId::Events));
@@ -226,12 +226,8 @@ fn a_stored_unterminated_recording_is_analysed_and_its_journal_shown() {
     ];
     let (_home, h) = stored(StaticJournal::absent().with_boot(boot('b'), lines));
     assert!(has(&h, "Previous run"));
-    let endings = [
-        "Cause of the stop unknown",
-        "Power loss or hard reset suspected",
-        "Only the recorder stopped",
-        "Clean shutdown seen",
-    ];
+    let endings =
+        ["Cause of the stop unknown", "Power loss or hard reset", "Only the recorder stopped", "Clean shutdown seen"];
     assert!(endings.iter().any(|e| has(&h, e)), "{:?}", texts(&h));
     assert!(has(&h, CAVEAT));
     assert!(has(&h, "thermal: package throttled"));
@@ -320,6 +316,7 @@ fn a_store_without_an_unterminated_recording_says_there_is_nothing_to_show() {
     let mut h = rig(PreviousRunView::with_journal(j), &home, false, SIZE);
     assert!(pump(&mut h, |h| h.query_by_label("No earlier recording to show").is_some()), "{:?}", texts(&h));
     assert!(!has(&h, "How the recording ended"));
+    assert!(has_part(&h, "Choose a recording above"), "the finished one can be looked at: {:?}", texts(&h));
 }
 
 #[test]
@@ -328,6 +325,70 @@ fn an_empty_store_says_there_is_nothing_to_show() {
     let j: Arc<dyn JournalSource> = Arc::new(StaticJournal::absent());
     let mut h = rig(PreviousRunView::with_journal(j), &home, false, SIZE);
     assert!(pump(&mut h, |h| h.query_by_label("No earlier recording to show").is_some()), "{:?}", texts(&h));
+    assert!(!has_part(&h, "Choose a recording"), "there is none to choose: {:?}", texts(&h));
+}
+
+/// A click in the lanes shows the item above them, in sight, and they stay where they are.
+#[test]
+fn a_picked_item_shows_above_the_lanes_of_the_final_minutes() {
+    for width in [1280.0, 460.0] {
+        let home = Home::new();
+        let mut h = rig(PreviousRunView::default(), &home, true, (width, 3600.0));
+        assert!(pump(&mut h, |h| h.query_by_label("How the recording ended").is_some()), "{:?}", texts(&h));
+        steps(&mut h, 4);
+        let lanes = h.get_by_label("Timeline lanes").rect();
+        // the test that was running at the end: its bar reaches the last sample, a little left of the end
+        let mut y = lanes.top() + 24.0;
+        while h.query_by_label("Close").is_none() && y < lanes.top() + 160.0 {
+            click_at(&mut h, egui::pos2(lanes.left() + lanes.width() * 0.8, y));
+            y += 6.0;
+        }
+        let close = h.get_by_label("Close").rect();
+        assert!(close.bottom() <= lanes.top() && close.right() <= width, "{close:?}, the lanes at {lanes:?}");
+        assert_eq!(h.get_by_label("Timeline lanes").rect(), lanes, "the lanes moved at {width}");
+        assert_fits(&h, width);
+        h.get_by_label("Close").click();
+        steps(&mut h, 3);
+        assert!(h.query_by_label("Close").is_none());
+        assert_eq!(h.get_by_label("Timeline lanes").rect(), lanes);
+    }
+}
+
+/// Writes images of the Previous run of a stored recording to `target/ui-shots`, on request like the ones of the
+/// Timeline.
+#[test]
+#[ignore = "writes images under target/ui-shots"]
+fn writes_previous_run_screenshots() {
+    let out = std::env::var_os("HYPSICARE_SHOT_DIR")
+        .map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots"), Into::into);
+    std::fs::create_dir_all(&out).unwrap();
+    let long = "a unit that reports a long line about what it did before it was stopped ".repeat(3);
+    let lines: Vec<Event> =
+        [(-400, "started"), (-95, "thermal: package throttled"), (-3, long.as_str()), (2, "stopped")]
+            .iter()
+            .map(|(at, msg)| {
+                let loc = format!("j{at}");
+                journal_event(LAST_SAMPLE + at * SEC, Severity::Warning, EventSource::Kernel, msg, &[], &loc)
+            })
+            .collect();
+    for (name, width) in [("wide", 1700.0), ("narrow", 480.0)] {
+        let home = Home::new();
+        let store = home.store();
+        finished_session(&store, 1);
+        unterminated_session(&store, 2, T0 + 2 * 60 * MIN);
+        let j: Arc<dyn JournalSource> = Arc::new(StaticJournal::absent().with_boot(boot('b'), lines.clone()));
+        let mut h = rig_full(PreviousRunView::with_journal(j), &home, false, (width, 2400.0), true, true);
+        assert!(pump(&mut h, |h| h.query_by_label("How the recording ended").is_some()), "{:?}", texts(&h));
+        let lanes = h.get_by_label("Timeline lanes").rect();
+        let mut y = lanes.top() + 24.0;
+        while h.query_by_label("Close").is_none() && y < lanes.top() + 160.0 {
+            click_at(&mut h, egui::pos2(lanes.left() + lanes.width() * 0.8, y));
+            y += 6.0;
+        }
+        h.remove_cursor();
+        steps(&mut h, 3);
+        h.render().unwrap().save(out.join(format!("previous-run-{name}.png"))).unwrap();
+    }
 }
 
 #[test]

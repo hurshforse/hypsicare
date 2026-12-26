@@ -47,6 +47,8 @@ pub enum Glyph {
     Sun,
     /// A filled crescent: the dark theme.
     MoonFilled,
+    /// A large filled disc: the black theme (a new moon; larger than the recording [`Glyph::Dot`]).
+    NewMoon,
     /// A disc with one half filled: follow the desktop.
     HalfDisc,
     /// Three bars: the navigation menu.
@@ -187,6 +189,9 @@ pub fn paint_glyph(painter: &Painter, rect: Rect, glyph: Glyph, color: Color32) 
                 }
             }
         }
+        Glyph::NewMoon => {
+            painter.circle_filled(c, r * 1.1, color);
+        }
         Glyph::HalfDisc => {
             painter.circle_stroke(c, r, stroke);
             painter.add(PathShape::convex_polygon(arc(c, r, -FRAC_PI_2, FRAC_PI_2, 16), color, Stroke::NONE));
@@ -279,6 +284,7 @@ mod tests {
             Glyph::Diamond,
             Glyph::Sun,
             Glyph::MoonFilled,
+            Glyph::NewMoon,
             Glyph::HalfDisc,
             Glyph::MenuBars,
             Glyph::ChevronLeft,

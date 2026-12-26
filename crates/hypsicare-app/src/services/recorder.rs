@@ -701,6 +701,8 @@ struct Forwarder {
     tx: Sender<(Record, Instant)>,
     counters: Arc<ForwardCounters>,
     stop: CancelToken,
+    /// Dropped to wake the thread out of its wait for a record.
+    wake: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -709,12 +711,13 @@ impl Forwarder {
         let (tx, rx) = crossbeam_channel::bounded::<(Record, Instant)>(capacity.max(1));
         let counters = Arc::new(ForwardCounters::default());
         let stop = CancelToken::new();
+        let (wake, woken) = crossbeam_channel::bounded::<()>(0);
         let (c2, s2) = (Arc::clone(&counters), stop.clone());
         let thread = std::thread::Builder::new()
             .name("hyp-test-records".into())
-            .spawn(move || forward_loop(&socket, &rx, &c2, &s2, retry))
+            .spawn(move || forward_loop(&socket, &rx, &woken, &c2, &s2, retry))
             .ok();
-        Self { tx, counters, stop, thread }
+        Self { tx, counters, stop, wake: Some(wake), thread }
     }
 }
 
@@ -731,6 +734,7 @@ fn is_retriable(e: &ClientError) -> bool {
 fn forward_loop(
     socket: &Path,
     rx: &Receiver<(Record, Instant)>,
+    woken: &Receiver<()>,
     counters: &ForwardCounters,
     stop: &CancelToken,
     retry: Duration,
@@ -741,7 +745,12 @@ fn forward_loop(
     // The record being delivered stays at the head until it is taken or its retry window (counted from the
     // moment it was queued) is over, so the order of the records never changes.
     while !stop.is_cancelled() {
-        let Ok((record, queued_at)) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
+        // blocks without a timeout: between tests there is nothing to do
+        let next = crossbeam_channel::select! {
+            recv(rx) -> r => r.ok(),
+            recv(woken) -> _ => None,
+        };
+        let Some((record, queued_at)) = next else { break };
         loop {
             match client.test_record(record.clone()) {
                 Ok(()) => {
@@ -765,6 +774,7 @@ fn forward_loop(
 impl Drop for Forwarder {
     fn drop(&mut self) {
         self.stop.cancel();
+        self.wake = None;
         if let Some(h) = self.thread.take() {
             let end = Instant::now() + Duration::from_millis(500);
             while !h.is_finished() && Instant::now() < end {
@@ -1024,7 +1034,8 @@ impl RecorderLink for RealRecorder {
             Err(TrySendError::Full(_)) => {
                 fwd.counters.queued.fetch_sub(1, Ordering::SeqCst);
                 let n = fwd.counters.dropped.fetch_add(1, Ordering::SeqCst) + 1;
-                Err(Missing::error(format!("the test-record queue is full; {n} record(s) dropped so far")))
+                let dropped = crate::widgets::chips::count(n, "record", "records");
+                Err(Missing::error(format!("the test-record queue is full; {dropped} dropped so far")))
             }
             Err(TrySendError::Disconnected(_)) => {
                 fwd.counters.queued.fetch_sub(1, Ordering::SeqCst);

@@ -445,8 +445,8 @@ impl DiagnosticTest for StorageWriteTest {
             "read-back was buffered; the page cache was dropped with posix_fadvise(DONTNEED) first, which is best-effort"
         });
         ctx.result_note(format!(
-            "wrote {written_total} bytes in {} pass(es) to a {size}-byte file inside a {cap}-byte budget; the file was removed; storage_write_throughput includes fsync, storage_write_cached_throughput is the page-cache copy rate only",
-            params.patterns.len()
+            "wrote {written_total} bytes in {} to a {size}-byte file inside a {cap}-byte budget; the file was removed; storage_write_throughput includes fsync, storage_write_cached_throughput is the page-cache copy rate only",
+            crate::common::counted(params.patterns.len(), "pass", "passes")
         ));
         let scores = vec![
             // The device rate: bytes written over the time to hand them to the kernel AND flush them

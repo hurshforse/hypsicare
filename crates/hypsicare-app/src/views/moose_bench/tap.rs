@@ -49,6 +49,8 @@ pub struct TapState {
     pub sensors: Vec<(String, f64)>,
     /// Reports received.
     pub reports: u64,
+    /// Counts every change, so that a reader copies the state only when it has to.
+    pub changes: u64,
 }
 
 /// Shared between the test thread (writer) and the UI (reader).
@@ -77,11 +79,20 @@ impl RunTap {
         self.state.lock().clone()
     }
 
+    /// Brings `seen` up to date. The interface does this every frame, so an unchanged state is not copied.
+    pub fn refresh(&self, seen: &mut Arc<TapState>) {
+        let s = self.state.lock();
+        if s.changes != seen.changes {
+            *seen = Arc::new(s.clone());
+        }
+    }
+
     /// Records one progress report.
     pub fn record(&self, p: &TestProgress) {
         let t_ms = self.start.elapsed().as_secs_f64() * 1000.0;
         let mut s = self.state.lock();
         s.reports += 1;
+        s.changes += 1;
         s.phase.clone_from(&p.phase);
         s.fraction = p.fraction;
         let get = |name: &str| p.metrics.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
@@ -114,11 +125,14 @@ impl RunTap {
         let mut s = self.state.lock();
         if s.notes.len() < MAX_NOTES {
             s.notes.push(text);
+            s.changes += 1;
         }
     }
 
     fn mismatch(&self) {
-        self.state.lock().mismatches += 1;
+        let mut s = self.state.lock();
+        s.mismatches += 1;
+        s.changes += 1;
     }
 }
 

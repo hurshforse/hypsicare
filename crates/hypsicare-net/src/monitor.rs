@@ -383,7 +383,10 @@ impl NetMonitor {
                                 self.event(
                                     ts,
                                     Severity::Warning,
-                                    format!("{name}: carrier changed {} time(s) between samples (link flapped)", b - a),
+                                    format!(
+                                        "{name}: carrier changed {} between samples (link flapped)",
+                                        crate::util::counted(b - a, "time", "times")
+                                    ),
                                     &name,
                                     Some(EventTag::NetLinkDown),
                                     "carrier-flap",

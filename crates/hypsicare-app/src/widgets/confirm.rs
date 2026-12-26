@@ -5,8 +5,9 @@
 //! [`crate::views::ViewCtx::confirm`] and reads the answer with [`crate::views::ViewCtx::confirmed`];
 //! nothing runs unless the answer is `true`.
 
-use crate::theme;
-use egui::{Context, Frame, Id, Margin, Modal, RichText};
+use super::layout::primary_button;
+use crate::theme::{self, Tokens};
+use egui::{Atom, Button, Context, CornerRadius, Frame, Id, Margin, Modal, Response, RichText, Stroke, Ui, vec2};
 use std::collections::HashMap;
 
 /// Whether (and how) a password prompt follows the confirmation.
@@ -47,7 +48,7 @@ pub struct ConfirmRequest {
     pub password: PasswordPrompt,
     /// Label of the confirm button.
     pub confirm_label: String,
-    /// Draw the confirm button in the `crit` colour.
+    /// Fill the confirm button in the `crit` colour.
     pub destructive: bool,
 }
 
@@ -103,24 +104,64 @@ impl ConfirmState {
     }
 }
 
+/// The frame of every dialog: more room around the text than a card has.
+pub fn dialog_frame(t: &Tokens) -> Frame {
+    Frame::new()
+        .fill(t.bg_panel)
+        .stroke(Stroke::new(1.0, t.line_control))
+        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+        .inner_margin(Margin::same(4 * theme::SPACE as i8))
+}
+
+/// The width of a dialog's content: about 75 characters, less in a narrow window.
+#[must_use]
+pub fn dialog_width(ctx: &Context) -> f32 {
+    (ctx.content_rect().width() - 56.0).min(460.0)
+}
+
+/// The button that does it: filled, in `crit` when the action destroys something.
+fn action_button(ui: &mut Ui, t: &Tokens, destructive: bool, label: &str) -> Response {
+    if !destructive {
+        return primary_button(ui, t, label);
+    }
+    let text = RichText::new(label).color(t.on_fill(t.crit));
+    let r = ui.add(
+        Button::new((Atom::grow(), text, Atom::grow()))
+            .fill(t.crit)
+            .stroke(Stroke::new(1.0, t.crit))
+            .min_size(vec2(88.0, theme::BUTTON_HEIGHT)),
+    );
+    // the fill is the same in every state, so the outline says where the pointer and the keyboard are
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_stroke(
+            r.rect.expand(2.0),
+            CornerRadius::same(theme::CARD_RADIUS + 2),
+            Stroke::new(1.5, t.crit),
+            egui::StrokeKind::Inside,
+        );
+    }
+    r
+}
+
 /// Shows the dialog if a request is open.
 pub fn confirm_dialog(ctx: &Context, state: &mut ConfirmState) {
     let Some(req) = state.pending.clone() else { return };
     let t = theme::current(ctx).tokens;
     let serial = state.serial;
     let mut decision: Option<bool> = None;
-    let modal = Modal::new(Id::unique("hypsicare-confirm")).show(ctx, |ui| {
+    let modal = Modal::new(Id::unique("hypsicare-confirm")).frame(dialog_frame(&t)).show(ctx, |ui| {
         let screen = ui.ctx().content_rect().size();
-        ui.set_max_width((screen.x - 40.0).min(460.0));
-        ui.label(RichText::new(&req.title).text_style(theme::section_style()));
+        ui.set_width(dialog_width(ui.ctx()));
+        ui.label(RichText::new(&req.title).text_style(theme::section_style()).strong());
         ui.add_space(theme::SPACE);
-        // long explanations scroll, so the buttons stay on a short window
-        egui::ScrollArea::vertical().id_salt(serial).max_height((screen.y - 160.0).max(80.0)).show(ui, |ui| {
+        // long explanations scroll, so the buttons stay on a short window: title, buttons and margins take 102
+        egui::ScrollArea::vertical().id_salt(serial).max_height((screen.y - 136.0).max(80.0)).show(ui, |ui| {
             ui.label(&req.summary);
             if let Some(cmd) = &req.command {
                 ui.add_space(theme::SPACE);
                 ui.label(RichText::new("This will run:").color(t.text_dim));
                 Frame::new().fill(t.bg_raised).inner_margin(Margin::same(8)).corner_radius(4).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(RichText::new(cmd).monospace()).wrap());
                 });
             }
@@ -131,8 +172,7 @@ pub fn confirm_dialog(ctx: &Context, state: &mut ConfirmState) {
         });
         ui.add_space(2.0 * theme::SPACE);
         ui.horizontal(|ui| {
-            let confirm_text = RichText::new(&req.confirm_label).color(if req.destructive { t.crit } else { t.accent });
-            if ui.button(confirm_text).clicked() {
+            if action_button(ui, &t, req.destructive, &req.confirm_label).clicked() {
                 decision = Some(true);
             }
             if ui.button("Cancel").clicked() {

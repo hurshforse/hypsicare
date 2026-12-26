@@ -95,7 +95,10 @@ impl Forwarder {
             }
             Line::Refused { count, why } => {
                 ui.label(small(
-                    format!("The recorder refused {count} test record(s): {why}. The result is kept in Results."),
+                    format!(
+                        "The recorder refused {}: {why}. The result is kept in Results.",
+                        crate::widgets::count(*count, "test record", "test records")
+                    ),
                     t.warn,
                 ));
             }

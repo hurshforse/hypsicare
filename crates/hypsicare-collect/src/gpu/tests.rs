@@ -347,6 +347,8 @@ fn gpu_that_fell_off_the_bus_is_an_error_not_an_absent_device() {
 struct FakeState {
     lost: bool,
     bus_lost: bool,
+    /// How often each query was asked.
+    asked: std::collections::BTreeMap<&'static str, u32>,
 }
 
 struct FakeNvml {
@@ -354,6 +356,10 @@ struct FakeNvml {
 }
 
 impl FakeNvml {
+    fn asked(&self, what: &'static str) {
+        *self.state.lock().asked.entry(what).or_default() += 1;
+    }
+
     fn guard<T>(&self, v: T) -> Reading<T> {
         let st = self.state.lock();
         if st.bus_lost {
@@ -386,9 +392,11 @@ impl Nvml for FakeNvml {
         Reading::Value("NVIDIA GeForce RTX 4090".into())
     }
     fn utilization(&self, _: usize) -> Reading<NvmlUtilization> {
+        self.asked("utilization");
         self.guard(NvmlUtilization { gpu: 88, memory: 40 })
     }
     fn memory(&self, _: usize) -> Reading<NvmlMemory> {
+        self.asked("memory");
         self.guard(NvmlMemory { total: 24 << 30, used: 6 << 30 })
     }
     fn temperature_c(&self, _: usize) -> Reading<u32> {
@@ -410,6 +418,7 @@ impl Nvml for FakeNvml {
         })
     }
     fn throttle_reasons(&self, _: usize) -> Reading<u64> {
+        self.asked("throttle");
         self.guard(throttle::SW_POWER_CAP | throttle::IDLE)
     }
     fn violation_ns(&self, _: usize, p: NvmlPolicy) -> Reading<u64> {
@@ -419,6 +428,7 @@ impl Nvml for FakeNvml {
         })
     }
     fn processes(&self, _: usize) -> Reading<Vec<NvmlProcess>> {
+        self.asked("processes");
         self.guard(vec![
             NvmlProcess { pid: 4242, vram_bytes: Some(1 << 30), kind: NvmlProcessKind::Graphics },
             NvmlProcess { pid: 4242, vram_bytes: Some(2 << 30), kind: NvmlProcessKind::Compute },
@@ -442,6 +452,7 @@ fn nvidia_with_fake_nvml() {
     let g = &c.gpus()[0];
     assert_eq!(g.nvml_index, Some(0));
     assert_eq!(g.name, Reading::Value("NVIDIA GeForce RTX 4090".into()));
+    let usage = c.usage_share();
     let s = c.sample();
     assert_eq!(val(&s, "gpu.0.util"), Reading::Value(88.0));
     assert_eq!(val(&s, "gpu.0.vram.used"), Reading::Value((6u64 << 30) as f64));
@@ -454,7 +465,7 @@ fn nvidia_with_fake_nvml() {
     assert_eq!(val(&s, "gpu.0.violation.power_ms"), Reading::Value(5.0));
     assert_eq!(kind(&val(&s, "gpu.0.fan_pct")), Some(Unavailable::Unsupported));
     // per-process usage: pid 4242 appears in both lists, the larger memory wins; pid 77 has no memory figure
-    let u = c.usage_share().lock().clone();
+    let u = usage.lock().clone();
     assert_eq!(u.len(), 2);
     let p = u.iter().find(|x| x.pid == 4242).expect("4242");
     assert_eq!(p.vram_bytes, Reading::Value(2 << 30));
@@ -497,4 +508,26 @@ fn nvml_only_device_is_kept_and_multi_gpu_indexes() {
     let s = c.sample();
     assert_eq!(val(&s, "gpu.0.util"), Reading::Value(88.0));
     assert_eq!(val(&s, "gpu.1.util"), Reading::Value(37.0));
+}
+
+#[test]
+fn nvml_is_asked_once_per_sample_and_for_processes_only_when_somebody_wants_them() {
+    let f = Fixture::from_fixture("nvidia_no_nvml");
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    let mut c = GpuCollector::with_nvml(&f.root(), Box::new(FakeNvml { state: Arc::clone(&state) }));
+    let asked = || std::mem::take(&mut state.lock().asked).into_iter().collect::<Vec<_>>();
+    let s = c.sample();
+    assert_eq!(asked(), [("memory", 1), ("throttle", 1), ("utilization", 1)]);
+    // every metric made from a shared answer is there
+    for id in ["util", "mem_util", "vram.used", "vram.total", "throttle.reasons", "throttle.hw_slowdown"] {
+        assert!(val(&s, &format!("gpu.0.{id}")).is_value(), "{id}");
+    }
+    let usage = c.usage_share();
+    let _ = c.sample();
+    assert_eq!(asked(), [("memory", 1), ("processes", 1), ("throttle", 1), ("utilization", 1)]);
+    assert_eq!(usage.lock().len(), 2);
+    // nothing is remembered from one sample to the next
+    state.lock().lost = true;
+    let s = c.sample();
+    assert_eq!(kind(&val(&s, "gpu.0.vram.total")), Some(Unavailable::NotPresent));
 }

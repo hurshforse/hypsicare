@@ -17,6 +17,7 @@
 use crate::dns::DnsOutcome;
 use crate::guided::{GuidedReport, ProbeRun};
 use crate::stages::{Stage, StageStatus};
+use crate::util::counted;
 use hypsicare_core::{Confidence, Evidence, Finding, MetricId, Novelty, Reading, Severity, TimeRange};
 
 /// Loss at or above this percentage is a problem.
@@ -46,17 +47,17 @@ fn fmt_opt(v: Option<&f64>, unit: &str) -> String {
 
 fn describe(label: &str, r: &ProbeRun) -> String {
     format!(
-        "{label} {} via {}: {} sent, {} answered, loss {}, rtt avg {} p95 {} max {}, jitter {}, {} outage(s){}",
+        "{label} {} via {}: {} sent, {} answered, loss {}, rtt avg {} p95 {} max {}, jitter {}, {}{}",
         r.address,
         r.method.label(),
         r.summary.sent,
         r.summary.received,
-        fmt_opt(r.summary.loss_pct.value(), "%"),
+        fmt_opt(r.summary.loss_pct.value(), " %"),
         fmt_opt(r.summary.avg_ms.value(), " ms"),
         fmt_opt(r.summary.p95_ms.value(), " ms"),
         fmt_opt(r.summary.max_ms.value(), " ms"),
         fmt_opt(r.summary.jitter_ms.value(), " ms"),
-        r.outages.len(),
+        counted(r.outages.len() as u64, "outage", "outages"),
         if r.refused > 0 {
             format!(", {} answered by TCP reset (host up, port closed)", r.refused)
         } else {
@@ -93,7 +94,8 @@ fn resolution_note(r: &ProbeRun) -> String {
     let k = ((LOSS_BAD_PCT / 100.0) * n as f64).ceil().max(1.0) as u64;
     let miss = binomial_below(n, LOSS_BAD_PCT / 100.0, k) * 100.0;
     format!(
-        " With {n} probes one lost probe is {:.1}% of the run, so smaller loss rates cannot be resolved; a link that really lost {LOSS_BAD_PCT}% of its packets would still look below that threshold in about {miss:.0}% of runs of this size.",
+        " With {} one lost probe is {:.1} % of the run, so smaller loss rates cannot be resolved; a link that really lost {LOSS_BAD_PCT} % of its packets would still look below that threshold in about {miss:.0} % of runs of this size.",
+        counted(n, "probe", "probes"),
         100.0 / n as f64
     )
 }
@@ -104,8 +106,8 @@ fn local_errors_note(r: &ProbeRun) -> String {
         return String::new();
     }
     format!(
-        " {} probe(s) failed locally with: {}. A probe that failed on this host (routing, firewall, buffer space) says nothing about packet loss on the network.",
-        if r.unreachable > 0 { r.unreachable.to_string() } else { "Some".to_string() },
+        " {} failed locally with: {}. A probe that failed on this host (routing, firewall, buffer space) says nothing about packet loss on the network.",
+        if r.unreachable > 0 { counted(r.unreachable, "probe", "probes") } else { "Some probes".to_string() },
         r.local_errors.join("; ")
     )
 }
@@ -126,6 +128,25 @@ fn evidence(rep: &GuidedReport, description: String, metric: &str) -> Evidence {
         events: Vec::new(),
         metrics: vec![(MetricId::new(metric), range(rep))],
         test: Some(rep.run.clone()),
+    }
+}
+
+/// One piece of evidence from several measurements, each with its metric. It links to the first of them.
+fn joined_evidence(rep: &GuidedReport, parts: &[(&str, String)]) -> Evidence {
+    let text = parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("; ");
+    evidence(rep, text, parts.first().map_or("net.guided.gateway.rtt", |(metric, _)| *metric))
+}
+
+/// What the gateway did in a run that lost probes, as a sentence.
+fn gateway_silence(g: &ProbeRun) -> &'static str {
+    if g.summary.received == 0 {
+        "The gateway did not answer any probe."
+    } else if g.outages.iter().any(|o| o.ongoing) {
+        "The gateway stopped answering."
+    } else if !g.outages.is_empty() {
+        "The gateway stopped answering for a time."
+    } else {
+        "The gateway did not answer all probes."
     }
 }
 
@@ -242,9 +263,8 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                 Confidence::Uncertain,
                 Severity::Notice,
                 format!(
-                    "Probes addressed to the gateway itself were lost, yet {} answered normally through it. Many routers rate-limit or ignore probes to their own address (a TCP probe to a filtered port looks exactly like loss), so this is probably not a real link problem. {}",
-                    if dst_flows { "the destination and DNS" } else { "an off-link DNS resolver" },
-                    describe("Gateway", g)
+                    "Probes addressed to the gateway itself were lost, yet {} answered normally through it. Many routers rate-limit or ignore probes to their own address (a TCP probe to a filtered port looks exactly like loss), so this is probably not a real link problem.",
+                    if dst_flows { "the destination and DNS" } else { "an off-link DNS resolver" }
                 ),
                 vec![evidence(rep, describe("Gateway", g), "net.guided.gateway.rtt")],
             );
@@ -262,8 +282,8 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                     Severity::Warning
                 },
                 format!(
-                    "The gateway stopped answering ({}). {}Check the cable or Wi-Fi signal, the router, and the NIC/driver before looking further out.",
-                    describe("Gateway", g),
+                    "{} {}Check the cable or Wi-Fi signal, the router, and the NIC/driver before looking further out.",
+                    gateway_silence(g),
                     if others_bad {
                         "Traffic beyond the gateway failed during the same period, which is consistent with a local fault. "
                     } else {
@@ -289,12 +309,12 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                 evidence(
                     rep,
                     format!(
-                        "resolver {}: {} queries, {} answered, {} timeouts, {} failures, avg {}",
+                        "resolver {}: {}, {} answered, {}, {}, avg {}",
                         r.server,
-                        r.queries,
+                        counted(r.queries, "query", "queries"),
                         r.answered,
-                        r.timeouts,
-                        r.failures,
+                        counted(r.timeouts, "timeout", "timeouts"),
+                        counted(r.failures, "failure", "failures"),
                         fmt_opt(r.summary.avg_ms.value(), " ms")
                     ),
                     "net.guided.dns.resolve_time",
@@ -318,9 +338,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                 if all_resolvers_failing {
                     "Every configured resolver failed to answer reliably".to_string()
                 } else {
-                    format!(
-                        "Resolving the destination name failed ({stage_detail}) although the resolvers answered probes"
-                    )
+                    "Resolving the destination name failed although the resolvers answered probes".to_string()
                 },
                 if gw_ok { " while the gateway answered normally" } else { "" },
                 if stub_only {
@@ -355,7 +373,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             if gw_ok { Confidence::Verified } else { Confidence::Suspected },
             Severity::Warning,
             format!(
-                "{} of {} configured resolver(s) failed at least {DNS_FAIL_BAD_PCT}% of queries or had outages: {list}. Resolution still works through the others but may be slow when the OS tries a failing server first.{gw_note}",
+                "{} of {} configured resolvers failed at least {DNS_FAIL_BAD_PCT} % of queries or had outages: {list}. Resolution still works through the others but may be slow when the OS tries a failing server first.{gw_note}",
                 failing_resolvers.len(),
                 rep.resolvers.len()
             ),
@@ -365,8 +383,11 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                     evidence(
                         rep,
                         format!(
-                            "resolver {}: {} queries, {} timeouts, {} failures",
-                            r.server, r.queries, r.timeouts, r.failures
+                            "resolver {}: {}, {}, {}",
+                            r.server,
+                            counted(r.queries, "query", "queries"),
+                            counted(r.timeouts, "timeout", "timeouts"),
+                            counted(r.failures, "failure", "failures")
                         ),
                         "net.guided.dns.resolve_time",
                     )
@@ -384,7 +405,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             Confidence::Verified,
             Severity::Warning,
             format!(
-                "The configured resolvers answered normally, but they report that `{host}` has no address ({outcome}). Check the spelling of the destination; this is not a network or resolver fault."
+                "The configured resolvers answered normally, but they report that `{host}` has no address. Check the spelling of the destination; this is not a network or resolver fault."
             ),
             vec![evidence(rep, format!("DNS stage for `{host}`: {outcome}"), "net.guided.destination.stage")],
         ));
@@ -397,7 +418,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             Confidence::Uncertain,
             Severity::Warning,
             format!(
-                "Resolving the destination name failed ({detail}) but no resolver was available to probe{why}, so a DNS fault cannot be told apart from a configuration problem."
+                "Resolving the destination name failed but no resolver was available to probe{why}, so a DNS fault cannot be told apart from a configuration problem."
             ),
             vec![evidence(rep, format!("DNS stage: {detail}"), "net.guided.destination.stage")],
         );
@@ -423,21 +444,18 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             },
             if local_errors_explain_loss(d) {
                 format!(
-                    "The destination could not be reached from this host ({}).{} This points at this machine's routing, VPN or firewall rather than at the ISP or a transit network.",
-                    describe("Destination", d),
+                    "The destination could not be reached from this host.{} This points at this machine's routing, VPN or firewall rather than at the ISP or a transit network.",
                     local_errors_note(d)
                 )
             } else if gw_ok {
                 format!(
-                    "The gateway and DNS were healthy but the destination lost probes ({}). The fault is past your router: your ISP, a transit network, or the destination itself. One destination cannot separate those.{}{}",
-                    describe("Destination", d),
+                    "The gateway and DNS were healthy but the destination lost probes. The fault is past your router: your ISP, a transit network, or the destination itself. One destination cannot separate those.{}{}",
                     local_errors_note(d),
                     resolution_note(d)
                 )
             } else {
                 format!(
-                    "The destination lost probes ({}) and DNS {}. The fault may be your local link, your ISP, a transit network or the destination itself.{gw_note}{}",
-                    describe("Destination", d),
+                    "The destination lost probes and DNS {}. The fault may be your local link, your ISP, a transit network or the destination itself.{gw_note}{}",
                     if rep.resolvers.is_empty() { "was not probed" } else { "did not point to a resolver fault" },
                     local_errors_note(d),
                 )
@@ -463,9 +481,8 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             if path_proven { Confidence::Verified } else { Confidence::Suspected },
             Severity::Warning,
             format!(
-                "DNS resolved and the network path works, but the {} stage failed: {}. {}",
+                "DNS resolved and the network path works, but the {} stage failed. {}",
                 failed.label(),
-                res.detail,
                 if cert.is_some() {
                     "The certificate could not be verified against the platform trust store; this is a data point about the server or an interposed device, not necessarily an attack."
                 } else {
@@ -498,41 +515,47 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
 
     // Never fall through to "no fault observed" while a probed target is visibly failing.
     if primary.is_none() && (dst_probe_bad || !failing_resolvers.is_empty() || dst_stage_fail.is_some()) {
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts: Vec<(&str, String)> = Vec::new();
         if let Some(d) = dst.filter(|d| is_bad(d)) {
-            parts.push(describe("Destination", d));
+            parts.push(("net.guided.destination.rtt", describe("Destination", d)));
         }
         for r in &failing_resolvers {
-            parts.push(format!("resolver {}: {} queries, {} answered", r.server, r.queries, r.answered));
+            let queries = counted(r.queries, "query", "queries");
+            parts.push((
+                "net.guided.dns.resolve_time",
+                format!("resolver {}: {queries}, {} answered", r.server, r.answered),
+            ));
         }
         if let (Some(s), Some(f)) = (stages, dst_stage_fail) {
-            parts.push(format!("{} stage: {}", f.label(), s.stage(f).detail));
+            parts.push(("net.guided.destination.stage", format!("{} stage: {}", f.label(), s.stage(f).detail)));
         }
         primary = Some(finding(
             "net.guided.fault_unclassified",
             "A probed target is failing but the cause could not be localised",
             Confidence::Uncertain,
             Severity::Warning,
-            format!("{}.{gw_note}", parts.join("; ")),
-            vec![evidence(rep, parts.join("; "), "net.guided.gateway.rtt")],
+            format!("These measurements do not show where the fault is.{gw_note}"),
+            vec![joined_evidence(rep, &parts)],
         ));
     }
 
     // ---- latency-only observations -------------------------------------------------------------------------
+    let targets = [("Gateway", "net.guided.gateway.rtt", gw), ("Destination", "net.guided.destination.rtt", dst)];
     // Minor loss is its own observation: a latency or jitter finding must not hide it.
     let minor_loss = || {
-        let r = gw.filter(|r| loss_warn(Some(r)).is_some()).or(dst).filter(|r| loss_warn(Some(r)).is_some())?;
+        let (label, metric, r) = targets
+            .into_iter()
+            .find_map(|(label, metric, r)| r.filter(|r| loss_warn(Some(r)).is_some()).map(|r| (label, metric, r)))?;
         Some(finding(
             "net.guided.minor_loss",
             "Minor packet loss observed",
             Confidence::Suspected,
             Severity::Notice,
             format!(
-                "A small share of probes was lost ({}). Below the problem threshold of {LOSS_BAD_PCT}% but not zero.{}",
-                describe("Target", r),
+                "A small share of probes was lost, below the problem threshold of {LOSS_BAD_PCT} % but not zero.{}",
                 resolution_note(r)
             ),
-            vec![evidence(rep, describe("Target", r), "net.guided.gateway.rtt")],
+            vec![evidence(rep, describe(label, r), metric)],
         ))
     };
     let mut extra_minor_loss: Option<Finding> = None;
@@ -546,11 +569,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                 "Round trips to the local gateway are slow",
                 Confidence::Suspected,
                 Severity::Notice,
-                format!(
-                    "Reaching your own router took {} on average ({}). A healthy wired link answers in a few milliseconds; Wi-Fi interference, a weak signal, or a saturated link can raise this.",
-                    fmt_opt(g.summary.avg_ms.value(), " ms"),
-                    describe("Gateway", g)
-                ),
+                "Your own router answers slowly. A healthy wired link answers in a few milliseconds; Wi-Fi interference, a weak signal, or a saturated link can raise this.".to_string(),
                 vec![evidence(rep, describe("Gateway", g), "net.guided.gateway.rtt")],
             ));
         } else if let Some(d) = dst.filter(|d| d.summary.jitter_ms.value().is_some_and(|j| *j > JITTER_WARN_MS)) {
@@ -560,10 +579,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
                 "Destination latency is unsteady",
                 Confidence::Suspected,
                 Severity::Notice,
-                format!(
-                    "Round-trip times to the destination vary a lot ({}). Real-time use (calls, games) will suffer even without packet loss.",
-                    describe("Destination", d)
-                ),
+                "Round-trip times to the destination vary a lot. Real-time use (calls, games) will suffer even without packet loss.".to_string(),
                 vec![evidence(rep, describe("Destination", d), "net.guided.destination.rtt")],
             ));
         } else {
@@ -572,31 +588,31 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
     }
 
     // Probes that failed on this host (routing, firewall, buffers): reported on their own, never as network loss.
-    let local_runs: Vec<(&str, &ProbeRun)> = [("Gateway", gw), ("Destination", dst)]
+    let local_runs: Vec<(&str, &str, &ProbeRun)> = targets
         .into_iter()
-        .filter_map(|(l, r)| r.filter(|r| r.unreachable > 0 || !r.local_errors.is_empty()).map(|r| (l, r)))
+        .filter_map(|(l, m, r)| r.filter(|r| r.unreachable > 0 || !r.local_errors.is_empty()).map(|r| (l, m, r)))
         .collect();
     let local_finding = (!local_runs.is_empty()).then(|| {
-        let text = local_runs
+        let figures = local_runs
             .iter()
-            .map(|(l, r)| {
-                format!(
-                    "{l} {}: {} probes counted, {} answered; failures on this host: {}",
+            .map(|(l, metric, r)| {
+                let text = format!(
+                    "{l} {}: {} counted, {} answered; failures on this host: {}",
                     r.address,
-                    r.summary.sent,
+                    counted(r.summary.sent, "probe", "probes"),
                     r.summary.received,
                     r.local_errors.join("; ")
-                )
+                );
+                evidence(rep, text, metric)
             })
-            .collect::<Vec<_>>()
-            .join(" | ");
+            .collect();
         finding(
             "net.guided.probe_local_errors",
             "Some probes failed on this host",
             Confidence::Uncertain,
             Severity::Notice,
-            format!("{text}. Probes that could not be sent are left out of the loss figures, so the measurement of those targets is incomplete; check this machine's routing, VPN and firewall."),
-            local_runs.iter().map(|(l, r)| evidence(rep, format!("{l} {}: {}", r.address, r.local_errors.join("; ")), "net.guided.gateway.rtt")).collect(),
+            "Probes that could not be sent are left out of the loss figures, so the measurement of those targets is incomplete; check this machine's routing, VPN and firewall.".to_string(),
+            figures,
         )
     });
     let lost_runs: Vec<String> = [("Gateway", gw), ("Destination", dst)]
@@ -604,11 +620,10 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
         .filter_map(|(l, r)| {
             r.filter(|r| r.summary.sent > r.summary.received).map(|r| {
                 format!(
-                    "{l} {}: {} of {} probes lost, {}",
+                    "{l} {}: {} of {} lost",
                     r.address,
                     r.summary.sent - r.summary.received,
-                    r.summary.sent,
-                    fmt_opt(r.summary.loss_pct.value(), "%")
+                    counted(r.summary.sent, "probe", "probes")
                 )
             })
         })
@@ -621,26 +636,26 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
         } else if nothing_measured {
             finding("net.guided.inconclusive", "Nothing could be measured", Confidence::Uncertain, Severity::Notice, "No gateway, DNS server or destination was available to probe.".to_string(), Vec::new())
         } else {
-            let mut parts = Vec::new();
+            let mut parts: Vec<(&str, String)> = Vec::new();
             if let Some(g) = gw {
-                parts.push(describe("Gateway", g));
+                parts.push(("net.guided.gateway.rtt", describe("Gateway", g)));
             }
             for r in &rep.resolvers {
-                parts.push(format!("resolver {}: {} queries, avg {}", r.server, r.queries, fmt_opt(r.summary.avg_ms.value(), " ms")));
+                parts.push(("net.guided.dns.resolve_time", format!("resolver {}: {}, avg {}", r.server, counted(r.queries, "query", "queries"), fmt_opt(r.summary.avg_ms.value(), " ms"))));
             }
             if let Some(d) = dst {
-                parts.push(describe("Destination", d));
+                parts.push(("net.guided.destination.rtt", describe("Destination", d)));
             }
             if let Some(s) = stages {
-                parts.push(format!("stages: {}", s.stages.iter().filter(|x| x.status == StageStatus::Ok).map(|x| format!("{} {}", x.stage.label(), fmt_opt(x.elapsed_ms.value(), " ms"))).collect::<Vec<_>>().join(", ")));
+                parts.push(("net.guided.destination.stage", format!("stages: {}", s.stages.iter().filter(|x| x.status == StageStatus::Ok).map(|x| format!("{} {}", x.stage.label(), fmt_opt(x.elapsed_ms.value(), " ms"))).collect::<Vec<_>>().join(", "))));
             }
             finding(
                 "net.guided.no_fault_observed",
                 "No fault observed in this test window",
                 Confidence::Suspected,
                 Severity::Info,
-                format!("{} This covers only the test duration and the targets chosen; intermittent faults can still occur. {}{}", if lost_runs.is_empty() { "Everything probed answered within normal bounds.".to_string() } else { format!("Nearly everything probed answered, but not all probes did ({}); that is below the levels this test reports as a problem.", lost_runs.join("; ")) }, parts.join("; "), resolution),
-                vec![evidence(rep, parts.join("; "), "net.guided.gateway.rtt")],
+                format!("{} This covers only the test duration and the targets chosen; intermittent faults can still occur.{resolution}", if lost_runs.is_empty() { "Everything probed answered within normal bounds.".to_string() } else { format!("Nearly everything probed answered, but not all probes did ({}); that is below the levels this test reports as a problem.", lost_runs.join("; ")) }),
+                vec![joined_evidence(rep, &parts)],
             )
         }
     });
@@ -665,9 +680,7 @@ pub fn conclude(rep: &GuidedReport) -> Vec<Finding> {
             "Routing or gateway changed during the test",
             Confidence::Verified,
             Severity::Warning,
-            format!(
-                "The routing table or gateway MAC changed while testing ({list}). Measurements before and after the change describe different paths."
-            ),
+            "The routing table or gateway MAC changed while testing. Measurements before and after the change describe different paths.".to_string(),
             vec![evidence(rep, list, "net.guided.route_changes")],
         );
         f.missing = vec!["IPv6 gateway MAC changes are not observable without netlink".to_string()];
@@ -817,6 +830,62 @@ mod tests {
         let f = conclude(&report(Some(run_of(&few)), Some(run_of(&few)), vec![]));
         assert_eq!(f[0].id, "net.guided.local_link");
         assert_eq!(f[0].confidence, Confidence::Suspected, "5 probes cannot support 'verified'");
+        assert!(f[0].evidence[0].description.ends_with("1 outage"), "{}", f[0].evidence[0].description);
+        assert!(!f[0].summary.contains("5 sent"), "the figures are in the evidence: {}", f[0].summary);
+    }
+
+    #[test]
+    fn a_gateway_that_answered_most_probes_did_not_stop_answering() {
+        let summary = |lost: std::ops::Range<usize>, step: usize| {
+            let mut v = vec![Some(4.0); 80];
+            for i in lost.step_by(step) {
+                v[i] = None;
+            }
+            let f = conclude(&report(Some(run_of(&v)), None, vec![])).remove(0);
+            assert_eq!(f.id, "net.guided.local_link");
+            f.summary
+        };
+        // 4 of 80 lost, never two in a row
+        let s = summary(10..50, 10);
+        assert!(s.starts_with("The gateway did not answer all probes. Check"), "{s}");
+        // an outage in the middle, one that lasts to the end, and a gateway that never answered
+        let s = summary(20..40, 1);
+        assert!(s.starts_with("The gateway stopped answering for a time. "), "{s}");
+        let s = summary(60..80, 1);
+        assert!(s.starts_with("The gateway stopped answering. "), "{s}");
+        let s = summary(0..80, 1);
+        assert!(s.starts_with("The gateway did not answer any probe. "), "{s}");
+    }
+
+    #[test]
+    fn evidence_names_and_links_the_target_it_is_about() {
+        let of = |f: &Finding| -> Vec<(String, String)> {
+            f.evidence.iter().map(|e| (e.description.clone(), e.metrics[0].0.as_str().to_string())).collect()
+        };
+        let mut lossy = vec![Some(4.0); 80];
+        lossy[10] = None;
+        lossy[50] = None;
+        // minor loss: the gateway's, then the destination's
+        let f = conclude(&report(Some(run_of(&lossy)), Some(run_of(&healthy())), vec![]));
+        assert_eq!(f[0].id, "net.guided.minor_loss");
+        let (text, metric) = &of(&f[0])[0];
+        assert!(text.starts_with("Gateway 192.0.2.1") && metric == "net.guided.gateway.rtt", "{text}: {metric}");
+        let f = conclude(&report(Some(run_of(&healthy())), Some(run_of(&lossy)), vec![]));
+        assert_eq!(f[0].id, "net.guided.minor_loss");
+        let (text, metric) = &of(&f[0])[0];
+        assert!(text.starts_with("Destination 192.0.2.1"), "{text}");
+        assert_eq!(metric, "net.guided.destination.rtt");
+        // failures on this host, for both targets
+        let mut failed = run_of(&healthy());
+        failed.local_errors = vec!["Operation not permitted (os error 1)".into()];
+        let f = conclude(&report(Some(failed.clone()), Some(failed), vec![]));
+        let f = f.iter().find(|f| f.id == "net.guided.probe_local_errors").expect("the finding");
+        let metrics: Vec<String> = of(f).into_iter().map(|(_, m)| m).collect();
+        assert_eq!(metrics, ["net.guided.gateway.rtt", "net.guided.destination.rtt"]);
+        // no fault, and no gateway that could have been probed
+        let f = conclude(&report(None, Some(run_of(&healthy())), vec![]));
+        assert_eq!(f[0].id, "net.guided.no_fault_observed");
+        assert_eq!(of(&f[0])[0].1, "net.guided.destination.rtt");
     }
 
     #[test]
@@ -852,8 +921,8 @@ mod tests {
         v[50] = None;
         let f = conclude(&report(Some(run_of(&v)), None, vec![]));
         assert_eq!(f[0].id, "net.guided.minor_loss");
-        assert!(f[0].summary.contains("in about 43% of runs"), "{}", f[0].summary);
-        assert!(f[0].summary.contains("1.2% of the run"), "{}", f[0].summary);
+        assert!(f[0].summary.contains("in about 43 % of runs"), "{}", f[0].summary);
+        assert!(f[0].summary.contains("1.2 % of the run"), "{}", f[0].summary);
     }
 
     #[test]

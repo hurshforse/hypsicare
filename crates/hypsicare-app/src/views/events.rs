@@ -18,7 +18,7 @@ use crate::theme::{self, Tokens};
 use crate::units::{format_seconds, format_utc_clock, format_utc_datetime};
 use crate::widgets::{
     MasterDetail, Pane, StateHints, WidthClass, caption, describe_missing, master_detail, open_details, page_header,
-    page_scroll, sanitize_inline, section_heading, severity_dot, state_label,
+    page_scroll, sanitize_inline, section_heading, severity_dot, state_label, text_width,
 };
 use egui::{Align, RichText, Sense, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
@@ -40,6 +40,16 @@ const ALL_COLUMNS_FROM: f32 = 830.0;
 const STRIP_H: f32 = 46.0;
 /// Under this width the filters take rows of their own and the search field comes first.
 const FILTERS_STACK_BELOW: f32 = 900.0;
+/// From this table width the hidden columns are named on the row of the order button.
+const NOTE_BESIDE_FROM: f32 = 600.0;
+/// Width of the range box where there is room: a time picked on the strip fits it.
+const RANGE_WIDTH: f32 = 185.0;
+/// Width of the boot box where there is room.
+const BOOT_WIDTH: f32 = 190.0;
+/// How far a box grows with its text where there is room: the name of a recorded session fits it.
+const NAME_MOST: f32 = 270.0;
+/// The boot and the range box share a row when it has this much for the two of them.
+const BOOT_AND_RANGE_FROM: f32 = 270.0;
 /// From this width the search field stands beside the boot and the range.
 const FILTERS_TWO_ROWS_FROM: f32 = 700.0;
 
@@ -175,6 +185,11 @@ pub struct EventsView {
     total: Option<u64>,
     total_lower_bound: bool,
     notes: Vec<String>,
+    limit: Option<String>,
+    /// How tall the last count sentence was; what stands in its place is as tall, so the filters do not move.
+    answer_height: f32,
+    /// The columns the table left out, for the row above it.
+    hidden_columns: String,
     error: Option<Missing>,
     more_error: Option<Missing>,
     loaded_once: bool,
@@ -258,12 +273,19 @@ impl EventsView {
             order: if self.oldest_first { Order::Oldest } else { Order::Newest },
             cursor,
             limit: PAGE_SIZE,
+            fresh: false,
         })
     }
 
-    /// Reads the first page of what the filters select (and, after it arrived, the strip).
+    /// Shows the first page of what the filters select (and, after it arrived, the strip).
     fn reload(&mut self, ctx: &mut ViewCtx<'_>) {
+        self.read_first_page(ctx, false);
+    }
+
+    /// `fresh` reads the source again; otherwise what was read before may answer.
+    fn read_first_page(&mut self, ctx: &mut ViewCtx<'_>, fresh: bool) {
         let Some(req) = self.request(ctx, None) else { return };
+        let req = PageRequest { fresh, ..req };
         let p = self.provider(ctx);
         self.more.clear();
         self.more_error = None;
@@ -341,6 +363,7 @@ impl EventsView {
                     self.total = p.total;
                     self.total_lower_bound = p.total_is_lower_bound;
                     self.notes = p.notes;
+                    self.limit = p.limit;
                     self.error = None;
                     self.selected = None;
                     if let Some(o) = self.selected_origin.clone() {
@@ -358,6 +381,7 @@ impl EventsView {
                     self.rows.clear();
                     self.next = None;
                     self.total = None;
+                    self.limit = None;
                     self.selected = None;
                     self.density.clear();
                     if !matches!(self.focus, Focus::Idle) {
@@ -487,17 +511,28 @@ impl EventsView {
                 ui.label(RichText::new(c).color(t.text_faint).size(theme::SIZE_CAPTION));
             }
             if self.first.is_loading() || self.more.is_loading() || self.choices.is_loading() {
-                ui.spinner();
+                crate::widgets::spinner(ui);
             }
             if ui.button("Refresh").on_hover_text("Reads the events again").clicked() {
-                self.reload(ctx);
+                self.read_first_page(ctx, true);
             }
         });
     }
 
     /// The plain answer at the top: how many errors and warnings the current selection holds.
-    fn answer(&self, ui: &mut Ui) {
-        if self.error.is_some() || (self.loaded_once && self.rows.is_empty() && !self.first.is_loading()) {
+    fn answer(&mut self, ui: &mut Ui) {
+        // the card below says why nothing could be read
+        if self.error.is_some() {
+            return;
+        }
+        // it stays while nothing matches, so that the filters do not move while one types
+        if self.nothing_to_show() {
+            let none = if self.applied.is_empty() && self.range == RangeChoice::All {
+                "This source holds no events."
+            } else {
+                "No events match these filters."
+            };
+            self.stand_in(ui, none);
             return;
         }
         let ready = !self.first.is_loading() && !self.density.is_loading();
@@ -518,9 +553,31 @@ impl EventsView {
                 let incomplete = !self.choice_notes.is_empty() || !self.notes.is_empty();
                 answer_text(d, self.applied.min_severity, &scope, incomplete)
             }
-            _ => "Counting errors and warnings\u{2026}".to_string(),
+            _ => return self.stand_in(ui, "Counting errors and warnings\u{2026}"),
         };
-        crate::widgets::summary_line(ui, text);
+        let color = ui.visuals().text_color();
+        let r = crate::widgets::prose(ui, RichText::new(text).color(color));
+        self.answer_height = r.rect.height();
+        if self.density.value().is_some_and(|d| d.sampled.is_some())
+            && let Some(limit) = &self.limit
+        {
+            r.on_hover_text(sanitize_inline(limit, 300));
+        }
+    }
+
+    /// A short line where the count sentence goes, as tall as that was.
+    fn stand_in(&self, ui: &mut Ui, text: &str) {
+        let color = ui.visuals().text_color();
+        let r = crate::widgets::prose(ui, RichText::new(text).color(color));
+        let short = self.answer_height - r.rect.height();
+        if short > 0.0 {
+            ui.add_space(short);
+        }
+    }
+
+    /// Whether the source was read and nothing in it matches.
+    fn nothing_to_show(&self) -> bool {
+        self.loaded_once && self.rows.is_empty() && !self.first.is_loading()
     }
 
     /// How many of the filters behind the "Filters" button are set.
@@ -541,67 +598,79 @@ impl EventsView {
         r.on_hover_text("Press Enter to apply").lost_focus()
     }
 
-    fn boot_filter(&mut self, ui: &mut Ui, t: &Tokens, width: f32, reload: &mut bool) {
+    /// Boot and range: on one row, or on two where one leaves too little of both.
+    fn boot_and_range(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>, reload: &mut bool) {
+        let t = ctx.tokens();
+        if let Some((boot, range)) = boot_and_range_widths(ui) {
+            ui.horizontal(|ui| {
+                self.boot_filter(ui, &t, boot, reload);
+                self.range_filter(ui, ctx, range, reload);
+            });
+        } else {
+            let room = ui.available_width();
+            let left = |ui: &Ui, name: &str| room - caption_width(ui, name);
+            ui.horizontal(|ui| self.boot_filter(ui, &t, left(ui, "Boot").min(NAME_MOST), reload));
+            ui.horizontal(|ui| self.range_filter(ui, ctx, left(ui, "Range").min(NAME_MOST), reload));
+        }
+    }
+
+    /// The boot box, never wider than `most`.
+    fn boot_filter(&mut self, ui: &mut Ui, t: &Tokens, most: f32, reload: &mut bool) {
         let labels: Vec<String> =
             self.choices.value().map(|(v, _)| v.iter().map(|c| c.label.clone()).collect()).unwrap_or_default();
         let current = labels.get(self.choice_idx).cloned().unwrap_or_else(|| "Loading sources".into());
-        let cap = ui.label(RichText::new("Boot").color(t.text_faint).size(theme::SIZE_CAPTION));
-        let boot = egui::ComboBox::from_id_salt("events-boot")
-            .selected_text(sanitize_inline(&current, 40))
-            .width(width)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for (i, l) in labels.iter().enumerate() {
-                    if crate::widgets::selectable_label(ui, i == self.choice_idx, l).clicked() && i != self.choice_idx {
-                        self.choice_idx = i;
-                        self.selected = None;
-                        self.selected_origin = None;
-                        *reload = true;
-                    }
+        let cap = ui.label(RichText::new("Boot").color(t.text_faint));
+        let boot = combo(ui, "events-boot", BOOT_WIDTH, most, sanitize_inline(&current, 40), |ui| {
+            for (i, l) in labels.iter().enumerate() {
+                if crate::widgets::selectable_label(ui, i == self.choice_idx, l).clicked() && i != self.choice_idx {
+                    self.choice_idx = i;
+                    self.selected = None;
+                    self.selected_origin = None;
+                    *reload = true;
                 }
-            });
-        boot.response.labelled_by(cap.id).on_hover_text(format!("Which start of the computer: {current}"));
+            }
+        });
+        boot.labelled_by(cap.id).on_hover_text(format!("Which start of the computer: {current}"));
     }
 
-    fn range_filter(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>, width: f32, reload: &mut bool) {
+    /// The range box, never wider than `most`. With other filters behind it on the row that is at most
+    /// [`RANGE_WIDTH`], so that a picked time does not push them aside.
+    fn range_filter(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>, most: f32, reload: &mut bool) {
         let t = ctx.tokens();
         let timeline = ctx.state.time_selection.is_some();
-        let cap = ui.label(RichText::new("Range").color(t.text_faint).size(theme::SIZE_CAPTION));
-        let range = egui::ComboBox::from_id_salt("events-range")
-            .selected_text(self.range.label())
-            .width(width)
-            .truncate()
-            .show_ui(ui, |ui| {
-                let mut options = vec![
-                    RangeChoice::All,
-                    RangeChoice::Last(15),
-                    RangeChoice::Last(60),
-                    RangeChoice::Last(360),
-                    RangeChoice::Last(1440),
-                ];
-                if timeline {
-                    options.push(RangeChoice::Timeline);
+        let cap = ui.label(RichText::new("Range").color(t.text_faint));
+        let current = self.range.label();
+        let range = combo(ui, "events-range", RANGE_WIDTH, most, current.clone(), |ui| {
+            let mut options = vec![
+                RangeChoice::All,
+                RangeChoice::Last(15),
+                RangeChoice::Last(60),
+                RangeChoice::Last(360),
+                RangeChoice::Last(1440),
+            ];
+            if timeline {
+                options.push(RangeChoice::Timeline);
+            }
+            for o in options {
+                if crate::widgets::selectable_label(ui, self.range == o, o.label()).clicked() && self.range != o {
+                    self.range = o;
+                    *reload = true;
                 }
-                for o in options {
-                    if crate::widgets::selectable_label(ui, self.range == o, o.label()).clicked() && self.range != o {
-                        self.range = o;
-                        *reload = true;
-                    }
-                }
-                if !timeline {
-                    ui.add_enabled(false, egui::Button::selectable(false, "Timeline selection (none brushed)"));
-                }
-                if let RangeChoice::Window(..) = self.range {
-                    let _ = crate::widgets::selectable_label(ui, true, self.range.label());
-                }
-            });
-        range.response.labelled_by(cap.id);
+            }
+            if !timeline {
+                ui.add_enabled(false, egui::Button::selectable(false, "Timeline selection (none brushed)"));
+            }
+            if let RangeChoice::Window(..) = self.range {
+                let _ = crate::widgets::selectable_label(ui, true, self.range.label());
+            }
+        });
+        range.labelled_by(cap.id).on_hover_text(format!("Which time the list covers: {current}"));
     }
 
     fn severity_filter(&mut self, ui: &mut Ui, t: &Tokens, width: f32, changed: &mut bool) {
         let sev_text =
             SEVERITIES.iter().find(|(s, _)| *s == self.draft.min_severity).map_or("Any severity", |(_, l)| l);
-        let cap = ui.label(RichText::new("Severity").color(t.text_faint).size(theme::SIZE_CAPTION));
+        let cap = ui.label(RichText::new("Severity").color(t.text_faint));
         let sev = egui::ComboBox::from_id_salt("events-severity")
             .selected_text(sev_text)
             .width(width)
@@ -658,7 +727,7 @@ impl EventsView {
     fn hidden_filters(&mut self, ui: &mut Ui, t: &Tokens, changed: &mut bool) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(RichText::new("Source").color(t.text_faint).size(theme::SIZE_CAPTION));
+            ui.label(RichText::new("Source").color(t.text_faint));
             for (s, l) in SOURCES {
                 let on = self.draft.sources.contains(&s);
                 if toggle_chip(ui, t, l, on, None).clicked() {
@@ -676,6 +745,7 @@ impl EventsView {
             let n = self.draft.tags.len();
             let tags_text = if n == 0 { "Tags".to_string() } else { format!("Tags ({n})") };
             ui.menu_button(tags_text, |ui| {
+                crate::widgets::menu_controls_style(ui);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (tg, l) in TAGS {
                         let mut on = self.draft.tags.contains(&tg);
@@ -726,10 +796,7 @@ impl EventsView {
                 self.filter_buttons(ui, open, true, &mut changed, &mut reload);
             });
             if open {
-                ui.horizontal(|ui| {
-                    self.boot_filter(ui, &t, w, &mut reload);
-                    self.range_filter(ui, ctx, w, &mut reload);
-                });
+                self.boot_and_range(ui, ctx, &mut reload);
                 ui.horizontal(|ui| self.severity_filter(ui, &t, w, &mut changed));
             }
         } else if room < FILTERS_STACK_BELOW {
@@ -739,17 +806,13 @@ impl EventsView {
                     if self.search_field(ui, 200.0, focus_search) {
                         changed = true;
                     }
-                    self.boot_filter(ui, &t, 170.0, &mut reload);
-                    self.range_filter(ui, ctx, 130.0, &mut reload);
+                    self.boot_and_range(ui, ctx, &mut reload);
                 });
             } else {
                 if self.search_field(ui, (room - 12.0).min(420.0), focus_search) {
                     changed = true;
                 }
-                ui.horizontal(|ui| {
-                    self.boot_filter(ui, &t, w, &mut reload);
-                    self.range_filter(ui, ctx, w, &mut reload);
-                });
+                self.boot_and_range(ui, ctx, &mut reload);
             }
             ui.horizontal_wrapped(|ui| {
                 self.severity_filter(ui, &t, w, &mut changed);
@@ -761,8 +824,8 @@ impl EventsView {
                 if self.search_field(ui, 220.0, focus_search) {
                     changed = true;
                 }
-                self.boot_filter(ui, &t, 190.0, &mut reload);
-                self.range_filter(ui, ctx, 130.0, &mut reload);
+                self.boot_filter(ui, &t, NAME_MOST, &mut reload);
+                self.range_filter(ui, ctx, RANGE_WIDTH, &mut reload);
                 self.severity_filter(ui, &t, 130.0, &mut changed);
                 self.filter_buttons(ui, open, false, &mut changed, &mut reload);
             });
@@ -852,7 +915,7 @@ impl EventsView {
                 0.0,
                 theme::Theme::alpha(t.accent, 40),
             );
-            let tip = format!(
+            let mut tip = format!(
                 "{} to {} UTC\n{} errors or worse, {} warnings, {} notices and info, {} debug\nClick to show only this part.",
                 format_utc_datetime(r.start_ms),
                 format_utc_datetime(r.end_ms),
@@ -861,23 +924,20 @@ impl EventsView {
                 b[2],
                 b[3]
             );
+            if let Some(n) = d.sampled {
+                tip.push_str(&format!("\nThe strip is built from the newest {} events only.", group(n as u64)));
+            }
             resp.clone().on_hover_text_at_pointer(tip);
             if resp.clicked() {
-                self.range = RangeChoice::Window(r, "Selected on the strip".into());
+                self.range = RangeChoice::Window(r, window_label(r, ctx.now_ms()));
                 self.reload(ctx);
             }
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format_utc_datetime(d.start_ms)).color(t.text_faint).size(theme::SIZE_CAPTION));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format_utc_datetime(d.end_ms)).color(t.text_faint).size(theme::SIZE_CAPTION));
-                if let Some(n) = d.sampled {
-                    ui.label(
-                        RichText::new(format!("Strip built from the newest {} events only", group(n as u64)))
-                            .color(t.warn)
-                            .size(theme::SIZE_CAPTION),
-                    );
-                }
+                let end = format!("{} UTC", format_utc_datetime(d.end_ms));
+                ui.label(RichText::new(end).color(t.text_faint).size(theme::SIZE_CAPTION));
             });
         });
     }
@@ -885,6 +945,16 @@ impl EventsView {
     fn status(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
         let mut reload = false;
+        // a read limit is said by the count above; here only when that line does not. While the events are read and
+        // counted it is not known yet which of the two it will be, and a line that comes and goes moves the list.
+        let counted = !self.rows.is_empty() && self.density.value().is_some_and(|d| d.sampled.is_some());
+        let settled = !self.first.is_loading() && !self.density.is_loading();
+        if let Some(l) = self.limit.as_ref().filter(|_| settled && !counted) {
+            ui.add(
+                egui::Label::new(RichText::new(sanitize_inline(l, 300)).color(t.text_dim).size(theme::SIZE_CAPTION))
+                    .wrap(),
+            );
+        }
         for n in self.choice_notes.iter().chain(self.notes.iter()) {
             ui.add(
                 egui::Label::new(
@@ -901,11 +971,26 @@ impl EventsView {
             });
             ui.add_space(4.0);
         }
-        ui.horizontal_wrapped(|ui| {
+        // What the table leaves out and what a row offers stands beside the order button, on one line that is
+        // always there: a line of its own above the table would come and go and move the rows. A narrow page has
+        // no panel that narrows the table, and no room beside the buttons.
+        let beside = ui.available_width() >= NOTE_BESIDE_FROM;
+        let hint = if self.rows.is_empty() {
+            String::new()
+        } else {
+            match (self.hidden_columns.as_str(), self.selected.is_some()) {
+                ("", false) => "Select a row for details.".to_owned(),
+                ("", true) => String::new(),
+                (names, false) => format!("Select a row for details. Hidden at this width: {names}."),
+                (names, true) => format!("Hidden at this width: {names} (shown in the details)."),
+            }
+        };
+        let hint = RichText::new(hint).color(t.text_dim).size(theme::SIZE_CAPTION);
+        ui.horizontal(|ui| {
             let (label, tip) = if self.oldest_first {
-                ("Oldest first", "Show the newest events first")
+                ("Order: Oldest first", "Show the newest events first")
             } else {
-                ("Newest first", "Show the oldest events first")
+                ("Order: Newest first", "Show the oldest events first")
             };
             if ui.button(label).on_hover_text(tip).clicked() {
                 self.oldest_first = !self.oldest_first;
@@ -925,12 +1010,13 @@ impl EventsView {
             if let Some(e) = &self.more_error {
                 state_label(ui, &describe_missing(e, &StateHints::thing("the next events")));
             }
-            // where columns are hidden, the table says it on the line about them
-            let merged = ui.max_rect().width() < ALL_COLUMNS_FROM;
-            if !self.rows.is_empty() && self.selected.is_none() && !merged {
-                caption(ui, "Select a row for details.");
+            if beside {
+                ui.add(egui::Label::new(hint.clone()).truncate());
             }
         });
+        if !beside {
+            ui.add(egui::Label::new(hint).wrap());
+        }
         if reload {
             self.reload(ctx);
         }
@@ -997,14 +1083,15 @@ impl EventsView {
             .filter(|(shown, _)| !shown)
             .map(|(_, name)| *name)
             .collect();
-        if !hidden.is_empty() {
-            let names = hidden.join(", ");
-            if self.selected.is_none() {
-                caption(ui, format!("Select a row for details. Hidden at this width: {names}."));
-            } else {
-                caption(ui, format!("Hidden at this width: {names}. Select a row to see them."));
-            }
+        let hidden = hidden.join(", ");
+        if hidden != self.hidden_columns {
+            // the row above was drawn already
+            self.hidden_columns = hidden;
+            ui.ctx().request_repaint();
         }
+        // the names grow with the free width, out of the message's share
+        let unit_width = (124.0 + (width - 900.0) * 0.2).clamp(124.0, 260.0);
+        let process_width = (84.0 + (width - 900.0) * 0.12).clamp(84.0, 160.0);
         let n = self.rows.len();
         let mut want_more = false;
         let mut clicked: Option<usize> = None;
@@ -1037,7 +1124,7 @@ impl EventsView {
                 .cell_layout(egui::Layout::left_to_right(Align::Center))
                 .column(Column::exact(if short_time { 66.0 } else { 160.0 }))
                 .column(Column::exact(if short_time { 68.0 } else { 74.0 }));
-            for (shown, w) in [(show_source, 66.0), (show_unit, 124.0), (show_process, 84.0)] {
+            for (shown, w) in [(show_source, 66.0), (show_unit, unit_width), (show_process, process_width)] {
                 if shown {
                     tb = tb.column(Column::exact(w));
                 }
@@ -1206,55 +1293,41 @@ impl EventsView {
                     .wrap()
                     .selectable(true),
             );
-            ui.add_space(2.0);
-            let entry = ExportEntry::Event(e.origin.clone());
-            let in_export = ctx.export().entries.contains(&entry);
-            if ui
-                .add_enabled(
-                    !in_export,
-                    egui::Button::new(if in_export { "In the export selection" } else { "Add to export selection" }),
-                )
-                .clicked()
-            {
-                let desc = self.description(ctx);
-                let mut applied = self.filter(ctx);
-                applied.range = None;
-                let sel = ctx.export();
-                if sel.add(entry) {
-                    sel.event_filter = Some(applied);
-                    if !sel.filters.contains(&desc) {
-                        sel.filters.push(desc);
-                    }
-                    let n = sel.entries.len();
-                    ctx.toast_ok(format!("Added to the export selection ({})", count_word(n, "entry", "entries")));
-                } else {
-                    ctx.toast_info("Already in the export selection");
-                }
+            if ui.button("Copy message").clicked() {
+                ui.ctx().copy_text(sanitize_inline(&e.message, 4000));
             }
-            if ui.button("Show on timeline").on_hover_text("Opens the Timeline two minutes around this event").clicked()
-            {
-                let range = TimeRange::new(e.ts.wall_ms - 60_000, e.ts.wall_ms + 60_000);
-                ctx.state.open_timeline(None, range, Some(e.origin.clone()));
-            }
-            ui.add_space(4.0);
-            ui.add_space(4.0);
-            kv_text(ui, &t, "Time (UTC)", &format_utc_datetime(e.ts.wall_ms), 40);
-            ui.add_space(4.0);
-            section_heading(ui, "Where it came from");
-            kv_text(ui, &t, "Origin", &e.origin.kind, 40);
-            ui.add(
-                egui::Label::new(RichText::new(sanitize_inline(&e.origin.locator, 200)).monospace().color(t.text_dim))
-                    .wrap(),
-            );
+            ui.add_space(theme::SPACE);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Copy locator").clicked() {
-                    ui.ctx().copy_text(sanitize_inline(&e.origin.locator, 200));
+                let entry = ExportEntry::Event(e.origin.clone());
+                let in_export = ctx.export().entries.contains(&entry);
+                let text = if in_export { "In the export selection" } else { "Add to export selection" };
+                if ui.add_enabled(!in_export, egui::Button::new(text)).clicked() {
+                    let desc = self.description(ctx);
+                    let mut applied = self.filter(ctx);
+                    applied.range = None;
+                    let sel = ctx.export();
+                    if sel.add(entry) {
+                        sel.event_filter = Some(applied);
+                        if !sel.filters.contains(&desc) {
+                            sel.filters.push(desc);
+                        }
+                        let n = sel.entries.len();
+                        ctx.toast_ok(format!("Added to the export selection ({})", count_word(n, "entry", "entries")));
+                    } else {
+                        ctx.toast_info("Already in the export selection");
+                    }
                 }
-                if ui.button("Copy message").clicked() {
-                    ui.ctx().copy_text(sanitize_inline(&e.message, 4000));
+                if ui
+                    .button("Show on timeline")
+                    .on_hover_text("Opens the Timeline two minutes around this event")
+                    .clicked()
+                {
+                    let range = TimeRange::new(e.ts.wall_ms - 60_000, e.ts.wall_ms + 60_000);
+                    ctx.state.open_timeline(None, range, Some(e.origin.clone()));
                 }
             });
-            ui.add_space(2.0);
+            ui.add_space(theme::SPACE);
+            kv_text(ui, &t, "Time (UTC)", &format_utc_datetime(e.ts.wall_ms), 40);
             kv(ui, &t, "Since boot", |ui| {
                 if e.ts.boot_ns > 0 {
                     ui.label(RichText::new(format_seconds(e.ts.boot_ns as f64 / 1e9)).color(t.text));
@@ -1294,6 +1367,16 @@ impl EventsView {
                     tag(ui, tag_label(*tg), t.warn, "Set by the classifier");
                 }
             });
+            ui.add_space(theme::SPACE);
+            section_heading(ui, "Where it came from");
+            kv_text(ui, &t, "Origin", &e.origin.kind, 40);
+            ui.add(
+                egui::Label::new(RichText::new(sanitize_inline(&e.origin.locator, 200)).monospace().color(t.text_dim))
+                    .wrap(),
+            );
+            if ui.button("Copy locator").clicked() {
+                ui.ctx().copy_text(sanitize_inline(&e.origin.locator, 200));
+            }
         });
         if close {
             self.selected = None;
@@ -1330,9 +1413,56 @@ fn answer_text(d: &Density, min: Option<Severity>, scope: &str, incomplete: bool
     text
 }
 
+/// A combo box at least `width` and at most `most` wide: on its own one takes the rest of the row for a long text.
+fn combo(ui: &mut Ui, id: &str, width: f32, most: f32, selected: String, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let size = vec2(most, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(Align::Center), |ui| {
+        let b = egui::ComboBox::from_id_salt(id).selected_text(selected).width(width.min(most)).truncate();
+        b.show_ui(ui, add).response
+    })
+    .inner
+}
+
+/// What the caption `name` takes of a row, with the gap to its box.
+fn caption_width(ui: &Ui, name: &str) -> f32 {
+    text_width(ui, name, &egui::TextStyle::Body) + ui.spacing().item_spacing.x
+}
+
+/// The most the boot and the range box can take of what is left of a row, `None` where that is too little for both.
+fn boot_and_range_widths(ui: &Ui) -> Option<(f32, f32)> {
+    let gap = ui.spacing().item_spacing.x;
+    let boxes = ui.available_width() - caption_width(ui, "Boot") - gap - caption_width(ui, "Range");
+    let range = (boxes / 2.0).min(RANGE_WIDTH);
+    (boxes >= BOOT_AND_RANGE_FROM).then(|| ((boxes - range).min(NAME_MOST), range))
+}
+
 /// Whether the window is too short for every control above the list.
 fn short_window(ui: &Ui) -> bool {
     ui.ctx().content_rect().height() < 600.0
+}
+
+/// A window picked on the strip as the range box names it: its times, with the day when that is not today and with
+/// both days when it is a day or longer.
+fn window_label(r: TimeRange, now_ms: i64) -> String {
+    const DAY_MS: i64 = 86_400_000;
+    // to the minute, unless the window is shorter than that says
+    let short = r.end_ms - r.start_ms < 120_000;
+    let clock = |ms: i64| format_utc_clock(ms).chars().take(if short { 8 } else { 5 }).collect::<String>();
+    // `2026-01-02 03:04:05` -> `01-02 `
+    let day = |ms: i64| format_utc_datetime(ms).chars().skip(5).take(6).collect::<String>();
+    if r.end_ms - r.start_ms >= DAY_MS {
+        return format!("{}{} to {}{} UTC", day(r.start_ms), clock(r.start_ms), day(r.end_ms), clock(r.end_ms));
+    }
+    if r.start_ms.div_euclid(DAY_MS) == now_ms.div_euclid(DAY_MS) {
+        return format!("{} to {} UTC", clock(r.start_ms), clock(r.end_ms));
+    }
+    let day = day(r.start_ms);
+    if short {
+        // two times with seconds and the day do not fit the box: the start names the window
+        format!("{day}{} UTC", clock(r.start_ms))
+    } else {
+        format!("{day}{} to {} UTC", clock(r.start_ms), clock(r.end_ms))
+    }
 }
 
 /// `120000` as `120,000`.
@@ -1351,19 +1481,6 @@ fn group(n: u64) -> String {
 impl View for EventsView {
     fn id(&self) -> ViewId {
         ViewId::Events
-    }
-
-    fn accepts_global_search(&self) -> bool {
-        true
-    }
-
-    fn set_global_search(&mut self, query: &str, ctx: &mut ViewCtx<'_>) {
-        self.draft.text = query.chars().take(200).collect();
-        self.apply_draft(ctx);
-    }
-
-    fn global_search_text(&self) -> Option<String> {
-        Some(self.draft.text.clone())
     }
 
     fn on_show(&mut self, ctx: &mut ViewCtx<'_>) {
@@ -1401,6 +1518,7 @@ impl View for EventsView {
 
 impl EventsView {
     fn page(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        ui.add_space(theme::SPACE);
         self.header(ui, ctx);
         // where the details replace the list they get the room; the list's controls return with the list
         let mut hide = std::mem::take(&mut self.showing_details);

@@ -57,7 +57,8 @@ pub(crate) fn build_roots(trust: &TrustConfig) -> (RootCertStore, Vec<String>) {
                 n += 1;
             }
         }
-        notes.push(format!("{n} extra root certificate(s) from configuration"));
+        let added = crate::util::counted(n, "extra root certificate", "extra root certificates");
+        notes.push(format!("{added} from configuration"));
     }
     (store, notes)
 }

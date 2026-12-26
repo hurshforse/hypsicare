@@ -228,13 +228,18 @@ pub fn read_wifi(root: &SysRoot, runner: &dyn CommandRunner) -> Reading<Vec<Wifi
         let proc = proc_rows.value().and_then(|rows| rows.iter().find(|r| r.iface == name));
         let have_iw = link.as_ref().is_ok_and(|l| l.connected.is_some());
         let l = link.as_ref().ok();
+        // a field that only a connection has: its absence without one is not a failed read
+        let unread = |why: &str| -> Missing {
+            if l.is_some_and(|l| l.connected == Some(false)) {
+                Missing::with_detail(Unavailable::NotPresent, "not associated")
+            } else {
+                iw_reason(why)
+            }
+        };
         let pick = |v: Option<&Option<String>>, why: &str| -> Reading<String> {
             match v {
                 Some(Some(s)) => Reading::Value(s.clone()),
-                _ if l.is_some_and(|l| l.connected == Some(false)) => {
-                    Reading::missing_with(Unavailable::NotPresent, "not associated")
-                }
-                _ => Reading::Unavailable(iw_reason(why)),
+                _ => Reading::Unavailable(unread(why)),
             }
         };
         let signal_dbm = match (l.and_then(|l| l.signal), proc) {
@@ -253,16 +258,7 @@ pub fn read_wifi(root: &SysRoot, runner: &dyn CommandRunner) -> Reading<Vec<Wifi
             None => Reading::missing_with(Unavailable::NotPresent, "interface not listed in /proc/net/wireless"),
         };
         let numeric = |v: Option<f64>, why: &str| -> Reading<f64> {
-            v.map_or_else(
-                || {
-                    if l.is_some_and(|l| l.connected == Some(false)) {
-                        Reading::missing_with(Unavailable::NotPresent, "not associated")
-                    } else {
-                        Reading::Unavailable(iw_reason(why))
-                    }
-                },
-                Reading::Value,
-            )
+            v.map_or_else(|| Reading::Unavailable(unread(why)), Reading::Value)
         };
         let freq = l.and_then(|l| l.freq);
         let source = match (have_iw, proc.is_some()) {
@@ -281,10 +277,10 @@ pub fn read_wifi(root: &SysRoot, runner: &dyn CommandRunner) -> Reading<Vec<Wifi
             link_quality_pct,
             rx_bitrate_mbps: numeric(l.and_then(|l| l.rx_bitrate), "rx bitrate"),
             tx_bitrate_mbps: numeric(l.and_then(|l| l.tx_bitrate), "tx bitrate"),
-            frequency_mhz: freq.map_or_else(|| Reading::Unavailable(iw_reason("frequency")), Reading::Value),
+            frequency_mhz: freq.map_or_else(|| Reading::Unavailable(unread("frequency")), Reading::Value),
             channel: freq
                 .and_then(channel_from_freq)
-                .map_or_else(|| Reading::Unavailable(iw_reason("channel")), Reading::Value),
+                .map_or_else(|| Reading::Unavailable(unread("channel")), Reading::Value),
             source,
             iface: name,
         });
@@ -345,6 +341,20 @@ mod tests {
         let p = v.iter().find(|w| w.iface == "p2p-dev-wlan1").unwrap();
         assert_eq!(p.connected.value(), Some(&false));
         assert_eq!(p.ssid.missing_reason().map(|m| m.kind), Some(Unavailable::NotPresent));
+        for m in [p.frequency_mhz.missing_reason(), p.channel.missing_reason()] {
+            assert_eq!(m.map(|m| (m.kind, m.detail.as_str())), Some((Unavailable::NotPresent, "not associated")));
+        }
+    }
+
+    #[test]
+    fn a_connected_link_without_a_frequency_is_a_read_error() {
+        let (_d, root) = root_with_proc();
+        let r = ScriptedCommandRunner::new();
+        r.ok("iw", &["dev"], "Interface wlan0\n");
+        r.ok("iw", &["dev", "wlan0", "link"], "Connected to AA:BB:CC:DD:EE:01 (on wlan0)\n\tSSID: Home Net\n");
+        let w = read_wifi(&root, &r).into_value().unwrap().remove(0);
+        assert_eq!(w.frequency_mhz.missing_reason().map(|m| m.kind), Some(Unavailable::Error));
+        assert_eq!(w.channel.missing_reason().map(|m| m.kind), Some(Unavailable::Error));
     }
 
     #[test]

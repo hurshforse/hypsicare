@@ -81,8 +81,12 @@ pub(crate) fn run_service_tracker(
                             ts,
                             Severity::Notice,
                             format!(
-                                "{} further service state change(s) in one poll were not recorded individually (limit {MAX_CHANGES_PER_POLL} per poll)",
-                                total - MAX_CHANGES_PER_POLL
+                                "{} in one poll not recorded individually (limit {MAX_CHANGES_PER_POLL} per poll)",
+                                crate::counted(
+                                    total - MAX_CHANGES_PER_POLL,
+                                    "further service state change was",
+                                    "further service state changes were"
+                                )
                             ),
                             "services:overflow",
                         );

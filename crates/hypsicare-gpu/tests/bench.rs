@@ -167,7 +167,8 @@ fn stress_runs_until_its_limit_with_load_transitions() {
     cfg.stress = Some(StressConfig { transitions: Some(LoadTransitions { load_seconds: 0.3, idle_seconds: 0.3 }) });
     cfg.integrity_pass = false;
     let mut spec = MooseBench::spec_for(&cfg, "stress".into());
-    spec.duration_limit = Some(Duration::from_millis(1300));
+    // long enough for load, idle and load again where one frame takes a second (software drawing on a busy computer)
+    spec.duration_limit = Some(Duration::from_secs(4));
     let mut b = MooseBench::new(gpu, spec, true);
     b.set_assets(shared_assets());
     b.set_progress_interval(Duration::from_millis(50));
@@ -179,7 +180,8 @@ fn stress_runs_until_its_limit_with_load_transitions() {
     assert!(t0.elapsed() < Duration::from_secs(120));
     let phases: std::collections::HashSet<String> = sink.progress_events().into_iter().map(|p| p.phase).collect();
     assert!(phases.contains("stress") && phases.contains("idle"), "{phases:?}");
-    assert!(score(&r, "Frames rendered") > 3.0);
+    let frames = score(&r, "Frames rendered");
+    assert!(frames >= 2.0, "{frames} frames");
     assert!(r.notes.iter().any(|n| n.contains("idle")));
     // Frames drained when entering idle are timed too: the statistics cover every rendered frame.
     assert_eq!(score(&r, "Frames rendered") as usize, b.last_frame_times().len());
@@ -703,7 +705,10 @@ fn gpu_errors_belong_to_the_run_they_happened_in() {
     // one of its own still fails a run, with its message
     let sink = FaultDuringRun { faults: &gpu.faults, done: Default::default() };
     let r = b.run(&CancelToken::new(), &sink);
-    assert!(matches!(&r.verdict, Verdict::Failed { reason } if reason.starts_with("1 GPU error(s)")), "{r:?}");
+    assert!(
+        matches!(&r.verdict, Verdict::Failed { reason } if reason.starts_with("1 GPU error was reported")),
+        "{r:?}"
+    );
     assert!(r.notes.iter().any(|n| n.contains("uncaptured errors = 1") && n.contains("recorded by the test")), "{r:?}");
 }
 

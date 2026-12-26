@@ -177,11 +177,11 @@ impl Scope {
             Self::All => "everything retained".to_string(),
             Self::Session { id } => format!("session {id}"),
             Self::CurrentView(v) => format!(
-                "view of session {} from {} to {} ({} metric(s))",
+                "view of session {} from {} to {} ({})",
                 v.session,
                 hypsicare_core::time::format_rfc3339_ms(v.range.start_ms),
                 hypsicare_core::time::format_rfc3339_ms(v.range.end_ms),
-                v.metrics.len()
+                crate::counted(v.metrics.len(), "metric", "metrics")
             ),
         }
     }

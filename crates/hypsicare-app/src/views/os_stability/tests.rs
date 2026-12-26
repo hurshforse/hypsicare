@@ -35,11 +35,19 @@ fn findings_are_grouped_by_novelty_with_counts_and_the_design_names() {
 #[test]
 fn the_routine_group_starts_collapsed_and_opens_on_click() {
     let mut h = loaded(OsStabilityView::demo());
-    assert!(!has(&h, "1 thermal event(s)"));
+    assert!(!has(&h, "1 thermal event"));
     h.get_by_label_contains("Routine background").click();
     h.run_steps(4);
-    assert!(has(&h, "1 thermal event(s)"));
-    assert!(has(&h, "1 storage timeout/I-O error event(s)"));
+    assert!(has(&h, "1 thermal event"));
+    assert!(has(&h, "1 storage timeout or I/O error"));
+}
+
+#[test]
+fn unreadable_logs_do_not_read_as_nothing_found_on_the_rail() {
+    let mut h = harness(OsStabilityView::demo_unreadable(), SIZE);
+    h.state_mut().1.state.set_badge(ViewId::OsStability, Some(Badge::Suspected));
+    wait(&mut h, "the error", |v, _| v.load_error.is_some());
+    assert_eq!(h.state().1.state.badges.get(&ViewId::OsStability), Some(&Badge::Suspected));
 }
 
 #[test]
@@ -59,7 +67,7 @@ fn the_filter_chip_shows_only_the_group_to_look_at_first() {
 fn evidence_links_quote_the_events_and_point_at_them() {
     let h = loaded(OsStabilityView::demo());
     assert!(has(&h, "Out of memory: Killed process 4242 (demo-render)"));
-    assert!(h.query_all_by_label_contains("event 1 (evidence link)").count() >= 3);
+    assert!(h.query_all_by_label_contains("Event 1 (evidence link)").count() >= 3);
     assert!(has(&h, "Missing: Memory use over time is only available while the recorder was running."));
     assert!(has(&h, "Next test: RAM test"));
 }
@@ -81,7 +89,10 @@ fn the_probe_shows_a_seeded_example_with_one_phase_that_could_not_run() {
     assert!(has(&h, "Responsiveness probe"));
     assert!(has(&h, "example, synthetic"));
     assert!(has(&h, "No errors detected"));
-    assert!(has(&h, "118 us"));
+    assert!(has(&h, "0.12 ms") && has(&h, "2.41 ms"), "one unit in all columns");
+    for head in ["Typical", "99 %", "Worst"] {
+        assert!(has(&h, head), "missing column {head:?}");
+    }
     assert!(has(&h, "Process spawn"));
     assert!(has(&h, "spawn phase skipped"));
     assert!(has(&h, "unsupported"));
@@ -130,7 +141,7 @@ fn when_the_engines_do_not_provide_the_probe_the_panel_says_so_and_the_button_is
     h.get_by_role_and_label(Role::Button, "Run probe\u{2026}").click();
     h.run_steps(3);
     assert!(!h.state().1.state.confirm.is_open());
-    assert!(RealStability.probe_blocker().is_none(), "the real probe runs on the shared runner");
+    assert!(RealStability::default().probe_blocker().is_none(), "the real probe runs on the shared runner");
 }
 
 #[test]
@@ -143,6 +154,76 @@ fn the_rail_badge_is_red_for_a_verified_error_near_an_incident() {
     let mut suspected = data(NOW_MS).report.findings;
     suspected.retain(|f| f.id.starts_with("stability.gpu-reset"));
     assert_eq!(badge_for(&suspected), Some(Badge::Suspected));
+    // without a history a serious finding still counts, a note does not
+    let mut unknown = data(NOW_MS).report.findings;
+    unknown.iter_mut().for_each(|f| f.novelty = Novelty::Unknown);
+    assert_eq!(badge_for(&unknown), Some(Badge::Errors));
+    unknown.retain(|f| f.severity == Severity::Notice);
+    assert!(!unknown.is_empty());
+    assert_eq!(badge_for(&unknown), None);
+}
+
+/// The real analysis over the log of a single boot.
+struct OneBoot;
+
+impl StabilityProvider for OneBoot {
+    fn load(&self, _c: &CancelToken) -> Result<StabilityData, Missing> {
+        let boot = hypsicare_core::BootId::parse(&"ab".repeat(16)).expect("a boot id");
+        let line = |n: i64, message: &str| {
+            let mut e = Event::new(
+                hypsicare_core::Timestamp::new(NOW_MS - 600_000 + n * 1000, 0),
+                Severity::Error,
+                hypsicare_core::EventSource::Kernel,
+                message,
+                EventOrigin::new("kernel", n.to_string()),
+            );
+            e.boot_id = Some(boot.clone());
+            e
+        };
+        let mut events = vec![
+            line(1, "Out of memory: Killed process 77 (java) total-vm:1kB, anon-rss:1kB, file-rss:0kB"),
+            line(200, "WARNING: CPU: 3 PID: 812 at drivers/demo/demo.c:123 demo_probe+0x4f/0x80"),
+            line(300, "an ordinary line"),
+        ];
+        let crash = "demo-app[77]: segfault at 0 ip 00000000004011 sp 00007ffd error 4 in demo-app[400000+1000]";
+        events.extend((0..10).map(|n| line(400 + n, crash)));
+        let gaps = vec!["kernel ring buffer: permission denied".to_string()];
+        let mut input = StabilityInput::new(&events);
+        input.source_gaps = gaps.clone();
+        let report = analyze_stability(&input, &StabilityConfig::default());
+        let pressure = Reading::Unavailable(Missing::unsupported("no PSI"));
+        Ok(StabilityData { events: cited(events, &report), report, boot: None, pressure, gaps })
+    }
+    fn probe_blocker(&self) -> Option<String> {
+        None
+    }
+    fn is_demo(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn with_a_single_boot_nothing_is_called_new_and_what_all_findings_lack_is_said_once() {
+    let h = loaded(OsStabilityView::with_provider(Arc::new(OneBoot)));
+    assert!(has(&h, "3 findings in this boot. The log entries that were read hold no earlier boot"), "{:?}", texts(&h));
+    assert!(!has(&h, "Look here first") && !has(&h, "New near an incident"));
+    assert!(!has(&h, "Only new near an incident"), "a filter that can only empty the page");
+    // the group without history is there and open
+    assert!(has(&h, "No history to compare (3)"));
+    assert!(has(&h, "1 out-of-memory kill") && has(&h, "1 kernel warning"));
+    assert!(has(&h, "UTC") && has(&h, "Killed process 77 (java)"), "the log line is quoted with its time");
+    for line in ["No incident time given", "Kernel ring buffer: permission denied", "Only one boot is present"] {
+        assert_eq!(h.query_all_by_label_contains(line).count(), 1, "{line:?}: {:?}", texts(&h));
+    }
+    assert!(!has(&h, "Missing: "), "no card repeats what they all lack");
+    assert_eq!(h.state().1.state.badges.get(&ViewId::OsStability), Some(&Badge::Errors), "the rail still says so");
+    assert_eq!(h.state().0.load.value().expect("data").events.len(), 12, "only cited events are kept");
+    // ten log lines are not ten links
+    for (n, shown) in [(1, 3), (4, 1), (5, 0), (6, 0), (7, 1), (10, 1)] {
+        let links = h.query_all_by_label(&format!("Event {n} (evidence link)")).count();
+        assert_eq!(links, shown, "the first and the last events are linked: {n}");
+    }
+    assert!(has(&h, "2 more"));
 }
 
 #[test]
@@ -180,9 +261,12 @@ fn probe_phases_without_scores_are_states_not_zeros() {
 }
 
 #[test]
-fn latencies_use_the_unit_that_reads_best() {
-    assert_eq!(format_latency(118.0), "118 us");
-    assert_eq!(format_latency(1850.0), "1.9 ms");
+fn latencies_share_a_unit_so_that_a_column_can_be_compared() {
+    assert_eq!(format_latency(118.0), "0.12 ms");
+    assert_eq!(format_latency(1850.0), "1.85 ms");
+    assert_eq!(format_latency(48_200.0), "48.20 ms");
+    assert_eq!(format_latency(0.4), "< 0.01 ms", "a measured time is never drawn as zero");
+    assert_eq!(format_latency(0.0), "0.00 ms");
     assert!(format_latency(2_500_000.0).contains('s'));
 }
 
@@ -234,12 +318,73 @@ fn the_plain_answer_counts_every_group() {
     let only = |n: Novelty| {
         let mut f = all[0].clone();
         f.novelty = n;
-        answer_text(&[f])
+        answer_text(&[f], true)
     };
     let (text, urgent) = only(Novelty::Unknown);
     assert!(text.contains("1 with no earlier data"), "{text}");
     assert!(!urgent && !text.contains("nothing to report"), "{text}");
     let (text, urgent) = only(Novelty::New);
     assert!(urgent && text.contains("new or close to"), "{text}");
-    assert!(answer_text(&[]).0.contains("nothing to report"));
+    assert!(answer_text(&[], true).0.contains("nothing to report"));
+    let mut two = all[..2].to_vec();
+    two.iter_mut().for_each(|f| f.novelty = Novelty::Unknown);
+    let (text, urgent) = answer_text(&two, false);
+    assert_eq!(text, "2 findings in this boot. The log entries that were read hold no earlier boot to compare with.");
+    assert!(!urgent);
+}
+
+#[test]
+fn a_log_with_more_than_the_page_reads_says_how_far_back_it_goes() {
+    let event = |ms: i64| {
+        let origin = EventOrigin::new("kernel", ms.to_string());
+        let time = hypsicare_core::Timestamp::new(ms, 0);
+        Event::new(time, Severity::Info, hypsicare_core::EventSource::Kernel, "line", origin)
+    };
+    let read = |events: usize, malformed: u64, truncated: bool| UnifiedResult {
+        events: vec![event(NOW_MS), event(NOW_MS - 1000), event(NOW_MS + 1)],
+        sources: vec![SourceStatus {
+            source: "journal".into(),
+            events,
+            unavailable: None,
+            malformed,
+            truncated,
+            notes: Vec::new(),
+            skipped_as_fallback: false,
+        }],
+    };
+    assert_eq!(cut_note(&read(EVENT_LIMIT - 1, 0, false)), None, "the whole log was read");
+    // a line that could not be parsed counts against the limit too, and the output of the tool has a cap
+    assert!(cut_note(&read(EVENT_LIMIT - 1, 1, false)).is_some());
+    assert!(cut_note(&read(5, 0, true)).is_some());
+    let note = cut_note(&read(EVENT_LIMIT, 0, false)).expect("a note");
+    assert!(note.contains("newest 3 log entries") && note.ends_with(" UTC"), "{note}");
+    assert!(note.contains(&format_utc_datetime(NOW_MS - 1000)), "{note}");
+}
+
+/// Answers once and fails from then on.
+struct OnlyOnce(std::sync::atomic::AtomicBool);
+
+impl StabilityProvider for OnlyOnce {
+    fn load(&self, _c: &CancelToken) -> Result<StabilityData, Missing> {
+        if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(Missing::error("journalctl timed out"));
+        }
+        Ok(data(NOW_MS))
+    }
+    fn probe_blocker(&self) -> Option<String> {
+        None
+    }
+    fn is_demo(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_findings_and_says_that_they_are_the_earlier_ones() {
+    let mut h = loaded(OsStabilityView::with_provider(Arc::new(OnlyOnce(false.into()))));
+    assert!(has(&h, "New near an incident (3)") && !has(&h, "earlier result"));
+    h.get_by_label("Refresh").click();
+    wait(&mut h, "the failed reading", |v, _| v.load.error().is_some());
+    assert!(has(&h, "earlier result") && has(&h, "journalctl timed out"), "{:#?}", texts(&h));
+    assert!(has(&h, "New near an incident (3)"), "the findings are still there");
 }

@@ -17,8 +17,9 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - The window can now be as small as 480 x 480 (before: 1100 x 700), and every view rearranges itself to fit: the side
   rail becomes a menu, lists and their details take turns, tables leave out the least important columns and say which,
   and pages scroll.
-- Theme: System, Light or Dark, from the status bar (the menu in a small window) or Settings. System follows the
-  desktop's colour scheme.
+- Theme: System, Light, Dark or Black, from the status bar (the menu in a small window) or Settings. System follows
+  the desktop's colour scheme. Black ("Deep night") is darker than Dark, with a true black window; `--theme black`
+  selects it.
 - Interface size: automatic, or 75 % to 200 %, with `Ctrl` and `+`, `-` or `0`.
 - Easier to see and hit: outlines around buttons, checkboxes and text fields; one button height; stronger text colours;
   a selected row or choice is marked by more than its tint.
@@ -44,6 +45,38 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - On a small or scaled screen the first window opens maximised.
 - A Hypsi Bench run whose GPU temperature sensor stops answering now says so, with the times at which the 90 C
   limit was not enforced. Before, only a stress run with a sensor that never answered was reported.
+- Hypsi Bench has **Expand**, which fills the program window with the picture, and **Full screen** (also `F11`), which
+  fills the monitor. `Esc` goes back one step. The control strip stays during a run.
+- Timeline and Previous run show the details of a clicked item in a strip above the lanes. The strip keeps its height,
+  so the lanes do not move.
+- Previous run's headline reads "Power loss or hard reset". How sure the analysis is shows in a chip of its own.
+- The top bar has no search box of its own. `Ctrl+F` goes to the search field of the screen.
+- Overview cards say what their big figure is: used (Memory and VRAM), busy time (Disk) or download (Network).
+- Processes leaves out columns that this computer has no source for, and names the columns it hides at the current
+  width.
+- Hardware labels each PCIe link as `full link`, `slot limit` or `degraded`.
+- Stability keeps its Start button and the sentence beside it in a foot below the setup.
+- OS stability has a group for findings with no earlier boot to compare with.
+- OS stability names the crashed program when the audit log writes its name in hexadecimal. Before, such a crash was
+  reported as one of "audit".
+- Demo data is marked with a `demo data` chip wherever it is shown.
+- Layout: scroll bars sit in the page margin, a list's details panel is at most 400 points wide, a disabled main
+  button is grey rather than amber, cards in one row are equally tall, and headings use the strongest text colour.
+- In a narrow number column a state shows only its sign; its words are in the tooltip.
+- The program uses less processor time. It draws the window only when something has changed, and draws nothing while
+  it is hidden or minimised (it still collects its samples). It reads `/proc` and `/sys` more cheaply. While the
+  sampler runs, Processes uses the process scan it already makes. The GPU driver lookup at start waits until the
+  window is up.
+- Closing the window waits up to 3 seconds for settings and test results that are still being saved.
+- **Refresh** in Events reads the log again, and a link to an event logged since then finds it.
+- OS stability and the Crash tag recognise core dumps and general protection faults of programs with a space in their
+  name.
+- Settings: an invalid `[recorder]` or `[privacy]` section of `config.toml` can be repaired with **Save**.
+- Snapshot comparison in Hardware tells devices with the same name apart and names what a changed value belongs to.
+- A process or container that cannot be read no longer empties the process list. Values that cannot be read show as
+  unavailable.
+- Devices no longer reports no failures when the kernel log cannot be read. The rail badge shows no count instead.
+- A failed Refresh in OS stability keeps the earlier result on screen and says so.
 
 ## 0.1.0 - first release
 

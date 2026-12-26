@@ -166,7 +166,7 @@ fn is_volatile(path: &str) -> bool {
 }
 
 fn summarize(entity: &Value) -> String {
-    const PREFERRED: [&str; 12] = [
+    const PREFERRED: [&str; 14] = [
         "name",
         "model",
         "product",
@@ -177,8 +177,10 @@ fn summarize(entity: &Value) -> String {
         "mem_type",
         "version",
         "vendor_id",
+        "product_id",
         "device_id",
         "class_name",
+        "description",
     ];
     let mut parts = Vec::new();
     if let Value::Object(o) = entity {

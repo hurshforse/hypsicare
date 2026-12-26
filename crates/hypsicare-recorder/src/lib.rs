@@ -54,3 +54,8 @@ pub mod spawn;
 pub mod status;
 pub mod watchdog;
 mod writer;
+
+/// `1 record`, `3 records`: a number with the words that fit it.
+pub(crate) fn counted<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == N::from(1) { one } else { many })
+}

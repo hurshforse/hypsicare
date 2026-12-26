@@ -20,22 +20,22 @@ pub fn coverage_sentence(covered_bytes: u64, installed: &Reading<u64>, inaccessi
     let words = |m: &hypsicare_core::Missing, thing: &str| describe_missing(m, &StateHints::thing(thing)).words;
     match (installed, inaccessible) {
         (Reading::Value(i), Reading::Value(z)) => format!(
-            "covered {c} of {} installed; {} not accessible while Linux is running",
+            "Covered {c} of {} installed; {} not accessible while Linux is running",
             format_bytes(*i as f64),
             format_bytes(*z as f64)
         ),
         (Reading::Value(i), Reading::Unavailable(m)) => format!(
-            "covered {c} of {} installed; the part not accessible while Linux is running is unknown ({})",
+            "Covered {c} of {} installed; the part not accessible while Linux is running is unknown ({})",
             format_bytes(*i as f64),
             words(m, "inaccessible memory")
         ),
         (Reading::Unavailable(m), Reading::Value(z)) => format!(
-            "covered {c} of an unknown amount installed ({}); {} not accessible while Linux is running",
+            "Covered {c} of an unknown amount installed ({}); {} not accessible while Linux is running",
             words(m, "installed memory"),
             format_bytes(*z as f64)
         ),
         (Reading::Unavailable(m), Reading::Unavailable(_)) => format!(
-            "covered {c}; installed memory is unknown ({}), so the part not accessible while Linux is running is unknown too",
+            "Covered {c}; installed memory is unknown ({}), so the part not accessible while Linux is running is unknown too",
             words(m, "installed memory")
         ),
     }
@@ -57,7 +57,7 @@ pub fn finished_coverage_sentence(res: &TestResult, installed: &Reading<u64>) ->
         Some(Coverage { covered_bytes, inaccessible_bytes, .. }) => {
             coverage_sentence(*covered_bytes, installed, inaccessible_bytes)
         }
-        None => "no memory was covered: the test ended before it tested any".to_string(),
+        None => "No memory was covered: the test ended before it tested any".to_string(),
     }
 }
 
@@ -86,12 +86,44 @@ pub fn lane_rates(lane: &RunningTest) -> Vec<(String, String)> {
         _ => {
             for (name, value) in lane.metrics.iter().take(3) {
                 if value.is_finite() {
-                    v.push((name.replace('_', " "), format!("{value:.1}")));
+                    v.push(metric_words(name, *value));
                 }
             }
         }
     }
     v
+}
+
+/// Any other metric of an engine in words: `("bytes_written", 1048576.0)` is "Written 1.0 MiB".
+fn metric_words(name: &str, value: f64) -> (String, String) {
+    if let Some(what) = name.strip_suffix("_mib_per_s") {
+        (readable(&format!("{what}_rate")), format!("{}/s", format_bytes(value * MIB)))
+    } else if let Some(what) = name.strip_suffix("_mib") {
+        (readable(what), format_bytes(value * MIB))
+    } else if let Some(what) = name.strip_prefix("bytes_") {
+        (readable(what), format_bytes(value))
+    } else if value.fract() == 0.0 {
+        (readable(name), format!("{value:.0}"))
+    } else {
+        (readable(name), format!("{value:.1}"))
+    }
+}
+
+/// An engine's identifier as words: `walking_ones` is "Walking ones", `ram_verify_throughput` "RAM verify throughput".
+#[must_use]
+pub fn readable(identifier: &str) -> String {
+    let words = identifier.replace('_', " ");
+    match words.split_once(' ') {
+        Some((first @ ("cpu" | "ram" | "gpu" | "vram"), rest)) => format!("{} {rest}", first.to_uppercase()),
+        _ => sentence(&words),
+    }
+}
+
+/// `text` with a capital first letter.
+#[must_use]
+pub fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map_or(String::new(), |first| first.to_uppercase().chain(c).collect())
 }
 
 /// Elapsed and planned time of a lane: `00:02:18 of 00:05:00`.
@@ -103,6 +135,12 @@ pub fn elapsed_text(lane: &RunningTest, now_ms: i64) -> String {
         Some(d) => format!("{} of {}", format_clock(el), format_clock(d.as_secs())),
         None => format_clock(el),
     }
+}
+
+/// What stands in the place of the progress bar of a lane whose test gives no fraction.
+#[must_use]
+pub fn no_percentage(lane: &RunningTest) -> &'static str {
+    if lane.updated_ms.is_some() { "This test reports no percentage" } else { "Waiting for the first progress report" }
 }
 
 /// `1 min 34 s`-style time to the first error of a lane, `None` while there was no error.
@@ -139,7 +177,7 @@ mod tests {
     #[test]
     fn the_coverage_sentence_has_the_design_wording() {
         let s = coverage_sentence(8 << 30, &Reading::new(32 << 30), &Reading::new(24 << 30));
-        assert_eq!(s, "covered 8.0 GiB of 32.0 GiB installed; 24.0 GiB not accessible while Linux is running");
+        assert_eq!(s, "Covered 8.0 GiB of 32.0 GiB installed; 24.0 GiB not accessible while Linux is running");
     }
 
     #[test]
@@ -156,7 +194,7 @@ mod tests {
     fn a_live_ram_lane_derives_what_it_cannot_reach_from_the_installed_memory() {
         let l = lane(TestKind::Ram, &[("covered_mib", 2048.0)]);
         let s = live_coverage_sentence(&l, &Reading::new(8 << 30)).expect("sentence");
-        assert_eq!(s, "covered 2.0 GiB of 8.0 GiB installed; 6.0 GiB not accessible while Linux is running");
+        assert_eq!(s, "Covered 2.0 GiB of 8.0 GiB installed; 6.0 GiB not accessible while Linux is running");
         assert!(
             live_coverage_sentence(&lane(TestKind::Ram, &[]), &Reading::new(8 << 30)).is_none(),
             "no metric, no claim"
@@ -173,6 +211,22 @@ mod tests {
         assert!(lane_rates(&lane(TestKind::CpuStress, &[])).is_empty());
         let r = lane(TestKind::Ram, &[("verify_mib_per_s", 5120.0)]);
         assert_eq!(lane_rates(&r)[0].1, "5.0 GiB/s");
+    }
+
+    #[test]
+    fn engine_names_and_metrics_read_as_words() {
+        assert_eq!(readable("walking_ones"), "Walking ones");
+        assert_eq!(readable("ram_verify_throughput"), "RAM verify throughput");
+        assert_eq!(readable("Average FPS"), "Average FPS");
+        assert_eq!(readable(""), "");
+        let words = |n, v| {
+            let (a, b) = metric_words(n, v);
+            format!("{a} {b}")
+        };
+        assert_eq!(words("bytes_written", 1_048_576.0), "Written 1.0 MiB");
+        assert_eq!(words("read_mib_per_s", 512.0), "Read rate 512.0 MiB/s");
+        assert_eq!(words("tested_mib", 2048.0), "Tested 2.0 GiB");
+        assert_eq!(words("dispatches", 1200.0), "Dispatches 1200");
     }
 
     #[test]
@@ -197,6 +251,6 @@ mod tests {
             hypsicare_core::Timestamp::new(1, 0),
             hypsicare_core::Verdict::Failed { reason: "x".into() },
         );
-        assert!(finished_coverage_sentence(&r, &Reading::new(1 << 30)).starts_with("no memory was covered"));
+        assert!(finished_coverage_sentence(&r, &Reading::new(1 << 30)).starts_with("No memory was covered"));
     }
 }

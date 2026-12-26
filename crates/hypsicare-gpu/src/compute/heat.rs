@@ -170,7 +170,7 @@ mod tests {
         let sample = || {
             gpu.queue.submit([k.encode(&gpu.device, 2)]);
             let bytes = read_buffer(&gpu.device, &gpu.queue, &k.state, 0, 256, None, Some(&gpu.faults)).expect("read");
-            assert!(bytes.chunks_exact(4).all(|v| f32::from_ne_bytes(v.try_into().unwrap()).is_finite()));
+            assert!(bytes.as_chunks().0.iter().all(|v| f32::from_ne_bytes(*v).is_finite()));
             bytes
         };
         assert_ne!(sample(), sample());

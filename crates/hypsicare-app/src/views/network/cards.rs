@@ -8,13 +8,15 @@ use crate::services::history::Histories;
 use crate::theme::{self, Tokens};
 use crate::units::{UnitPrefs, format_value};
 use crate::widgets::{
-    StateHints, chip, describe_missing, reading_label, reading_value, sanitize_inline, section_heading, state_label,
+    StateHints, card_grid, chip, describe_missing, reading_label, reading_value, sanitize_inline, section_heading,
+    state_label, text_width,
 };
-use egui::{RichText, Ui};
+use egui::{Align, Layout, RichText, TextStyle, Ui, vec2};
 use hypsicare_core::{Reading, Unit};
 use hypsicare_net::NetworkSnapshot;
-use hypsicare_net::iface::{InterfaceInfo, InterfaceKind, OperState};
+use hypsicare_net::iface::{IfAddr, InterfaceInfo, InterfaceKind, OperState};
 use hypsicare_net::wifi::WifiInfo;
+use std::net::IpAddr;
 
 /// What the cards are drawn with.
 #[derive(Clone, Copy)]
@@ -87,6 +89,28 @@ fn pair(
     }
 }
 
+/// The row of a [`pair`] of rates, or a row for each of them in a `narrow` card.
+fn rate_rows(
+    ui: &mut Ui,
+    t: &Tokens,
+    label: &str,
+    narrow: bool,
+    [a, b]: [(&str, &Reading<f64>, &str); 2],
+    fmt: impl Fn(f64) -> String,
+) {
+    let one_state = matches!((a.1, b.1), (Reading::Unavailable(x), Reading::Unavailable(y)) if x.kind == y.kind);
+    if !narrow || one_state {
+        row(ui, t, label, |ui| pair(ui, t, (a.0, a.1), (b.0, b.1), (a.2, b.2), fmt));
+        return;
+    }
+    for (label, (name, r, hint)) in [(label, a), ("", b)] {
+        row(ui, t, label, |ui| {
+            ui.label(RichText::new(name).size(theme::SIZE_CAPTION).color(t.text_dim));
+            value_or_state(ui, r, t.text, &StateHints::thing(hint), &fmt);
+        });
+    }
+}
+
 fn row(ui: &mut Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut Ui)) {
     let name = ui.label(RichText::new(label).size(theme::SIZE_CAPTION).color(t.text_dim));
     let help = match label {
@@ -114,7 +138,44 @@ fn masked(show: bool, s: &str) -> String {
     if show { sanitize_inline(s, 40) } else { "******** (hidden)".to_string() }
 }
 
-fn wifi_rows(ui: &mut Ui, t: &Tokens, w: &WifiInfo, show_ssid: bool, prefs: UnitPrefs) {
+/// How little an address says about the way out of this machine: 0 for a global (or private) IPv4 address, then
+/// global IPv6, then the link-local ones and loopback.
+fn address_rank(a: &IpAddr) -> u8 {
+    match a {
+        a if a.is_loopback() => 4,
+        IpAddr::V4(v4) => 2 * u8::from(v4.is_link_local()),
+        IpAddr::V6(v6) => 1 + 2 * u8::from(v6.is_unicast_link_local()),
+    }
+}
+
+fn address_text(a: &IfAddr) -> String {
+    a.prefix_len.map_or_else(|| a.address.to_string(), |p| format!("{}/{p}", a.address))
+}
+
+/// The address a person looks for, how many more there are, and all of them in the tooltip.
+fn address_cell(ui: &mut Ui, t: &Tokens, addresses: &[IfAddr]) {
+    let mut sorted: Vec<&IfAddr> = addresses.iter().collect();
+    sorted.sort_by_key(|a| address_rank(&a.address));
+    let Some(first) = sorted.first().map(|a| address_text(a)) else {
+        ui.label(RichText::new("none assigned").color(t.text_faint));
+        return;
+    };
+    let all = sorted.iter().map(|a| address_text(a)).collect::<Vec<_>>().join("\n");
+    let more = if sorted.len() > 1 { format!("+{} more", sorted.len() - 1) } else { String::new() };
+    // a long IPv6 address is cut rather than widening the card
+    let beside = if more.is_empty() { 0.0 } else { text_width(ui, &more, &TextStyle::Small) + 12.0 };
+    let width = text_width(ui, &first, &TextStyle::Monospace).ceil().min(ui.available_width() - beside).max(40.0);
+    let size = vec2(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let text = RichText::new(first).monospace();
+        ui.add(egui::Label::new(text).truncate().show_tooltip_when_elided(false)).on_hover_text(&all);
+    });
+    if !more.is_empty() {
+        ui.label(RichText::new(more).size(theme::SIZE_CAPTION).color(t.text_dim)).on_hover_text(all);
+    }
+}
+
+fn wifi_rows(ui: &mut Ui, t: &Tokens, w: &WifiInfo, show_ssid: bool, narrow: bool, prefs: UnitPrefs) {
     let mbit = |v: f64| format_value(Unit::BitsPerSec, v * 1e6, prefs);
     row(ui, t, "Association", |ui| {
         reading_label(ui, &w.connected, &StateHints::thing("association state"), |c| {
@@ -133,16 +194,8 @@ fn wifi_rows(ui: &mut Ui, t: &Tokens, w: &WifiInfo, show_ssid: bool, prefs: Unit
             ui.label(RichText::new(format!("quality {q:.0} %")).size(theme::SIZE_CAPTION).color(t.text_dim));
         }
     });
-    row(ui, t, "Bitrate", |ui| {
-        pair(
-            ui,
-            t,
-            ("rx", &w.rx_bitrate_mbps),
-            ("tx", &w.tx_bitrate_mbps),
-            ("receive bitrate", "transmit bitrate"),
-            mbit,
-        );
-    });
+    let bitrates = [("rx", &w.rx_bitrate_mbps, "receive bitrate"), ("tx", &w.tx_bitrate_mbps, "transmit bitrate")];
+    rate_rows(ui, t, "Bitrate", narrow, bitrates, mbit);
     row(ui, t, "Channel", |ui| {
         let ch = w.channel.clone().map(f64::from);
         let mhz = w.frequency_mhz.clone().map(f64::from);
@@ -159,6 +212,8 @@ fn interface_card(ui: &mut Ui, ctx: &ViewCtx<'_>, i: &InterfaceInfo, wifi: Optio
     let t = ctx.tokens();
     let prefs = ctx.prefs();
     let h: &Histories = &ctx.services.histories;
+    // by the width of the card, not of the figures: a row that changed its height with them would move the rest
+    let narrow = ui.available_width() < MIN_CARD_WIDTH;
     card(ui, &t, |ui| {
         ui.horizontal(|ui| {
             section_heading(ui, &sanitize_inline(&i.name, 24));
@@ -179,13 +234,21 @@ fn interface_card(ui: &mut Ui, ctx: &ViewCtx<'_>, i: &InterfaceInfo, wifi: Optio
         });
         ui.add_space(theme::SPACE);
         egui::Grid::new(("net-card", &i.name)).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+            // a radio without a network has nothing to say about name, signal and channel; some drivers
+            // report a carrier all the same
+            let unconnected = wifi.is_some_and(|w| w.connected.value() == Some(&false));
             row(ui, &t, "Link", |ui| {
+                if unconnected {
+                    ui.label(RichText::new("Not connected to a network").color(t.text_dim));
+                    return;
+                }
                 reading_label(ui, &i.carrier, &StateHints::thing("carrier state"), |c| {
                     if *c { "connected".to_string() } else { "no carrier".to_string() }
                 });
             });
             match (i.kind, wifi) {
-                (InterfaceKind::Wifi, Some(w)) => wifi_rows(ui, &t, w, opts.show_ssid, prefs),
+                (InterfaceKind::Wifi, Some(_)) if unconnected => {}
+                (InterfaceKind::Wifi, Some(w)) => wifi_rows(ui, &t, w, opts.show_ssid, narrow, prefs),
                 (InterfaceKind::Wifi, None) => {
                     row(ui, &t, "Wi-Fi details", |ui| {
                         state_label(
@@ -243,27 +306,11 @@ fn interface_card(ui: &mut Ui, ctx: &ViewCtx<'_>, i: &InterfaceInfo, wifi: Optio
             row(ui, &t, "Reconnects", |ui| {
                 value_or_state(ui, &count(&i.carrier_changes), t.text, &StateHints::thing("link change counter"), n);
             });
-            row(ui, &t, "Traffic", |ui| {
-                pair(
-                    ui,
-                    &t,
-                    ("down", &h.latest(&format!("net.{}.rx_bps", hypsicare_core::MetricId::net_segment(&i.name)))),
-                    ("up", &h.latest(&format!("net.{}.tx_bps", hypsicare_core::MetricId::net_segment(&i.name)))),
-                    ("receive rate", "transmit rate"),
-                    rate,
-                );
-            });
-            row(ui, &t, "Address", |ui| {
-                if i.addresses.is_empty() {
-                    ui.label(RichText::new("none assigned").color(t.text_faint));
-                } else {
-                    let a = &i.addresses[0];
-                    let more =
-                        if i.addresses.len() > 1 { format!(" +{}", i.addresses.len() - 1) } else { String::new() };
-                    let p = a.prefix_len.map_or(String::new(), |p| format!("/{p}"));
-                    ui.label(RichText::new(format!("{}{p}{more}", a.address)).monospace());
-                }
-            });
+            let segment = hypsicare_core::MetricId::net_segment(&i.name);
+            let (down, up) = (h.latest(&format!("net.{segment}.rx_bps")), h.latest(&format!("net.{segment}.tx_bps")));
+            let traffic = [("down", &down, "receive rate"), ("up", &up, "transmit rate")];
+            rate_rows(ui, &t, "Traffic", narrow, traffic, rate);
+            row(ui, &t, "Address", |ui| address_cell(ui, &t, &i.addresses));
             row(ui, &t, "Driver", |ui| {
                 reading_label(ui, &i.driver, &StateHints::thing("driver link"), |d| sanitize_inline(d, 24));
                 reading_label(ui, &i.mtu, &StateHints::thing("MTU"), |m| format!("MTU {m}"));
@@ -273,13 +320,8 @@ fn interface_card(ui: &mut Ui, ctx: &ViewCtx<'_>, i: &InterfaceInfo, wifi: Optio
 }
 
 /// Narrowest an interface card may get before a column is dropped: the widest row (Wi-Fi bitrate, traffic)
-/// needs about this much.
-const MIN_CARD_WIDTH: f32 = 340.0;
-
-/// How many cards fit side by side in `width` points: three at most, one at least.
-fn columns_for(width: f32) -> usize {
-    ((width / MIN_CARD_WIDTH).floor() as usize).clamp(1, 3)
-}
+/// needs about this much. In a window narrower than this the two rates of such a row get a row each.
+const MIN_CARD_WIDTH: f32 = 334.0;
 
 /// The interface cards, as many per row as fit at their minimum width (three at most).
 pub(super) fn show(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &NetworkSnapshot, opts: CardOptions) {
@@ -296,16 +338,13 @@ pub(super) fn show(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &NetworkSnapshot, opts:
                 ui.label(RichText::new("Tick Show virtual interfaces to see the others.").color(t.text_faint));
                 return;
             }
-            let n = columns_for(ui.available_width());
-            for chunk in shown.chunks(n) {
-                ui.columns(n, |cols| {
-                    for (col, i) in cols.iter_mut().zip(chunk) {
-                        let w = snap.wifi.value().and_then(|ws| ws.iter().find(|w| w.iface == i.name));
-                        interface_card(col, ctx, i, w, opts);
-                    }
-                });
-                ui.add_space(theme::SPACE * 2.0);
-            }
+            // two cards share the row; one alone does not stretch over all of it
+            card_grid(ui, shown.len(), MIN_CARD_WIDTH, shown.len().clamp(2, 3), |ui, n| {
+                let i = shown[n];
+                let w = snap.wifi.value().and_then(|ws| ws.iter().find(|w| w.iface == i.name));
+                interface_card(ui, ctx, i, w, opts);
+            });
+            ui.add_space(theme::SPACE * 2.0);
         }
     }
     if let Reading::Unavailable(m) = &snap.wifi {
@@ -322,11 +361,64 @@ mod tests {
 
     #[test]
     fn cards_drop_to_fewer_columns_instead_of_overlapping() {
+        let columns_for = |width| crate::widgets::columns_for(width, MIN_CARD_WIDTH, 3);
         assert_eq!(columns_for(1400.0), 3);
         assert_eq!(columns_for(1020.0), 3);
         assert_eq!(columns_for(880.0), 2, "the content width of a 1100 px window");
         assert_eq!(columns_for(500.0), 1);
         assert_eq!(columns_for(0.0), 1, "never zero columns");
         assert_eq!(columns_for(f32::NAN), 1);
+    }
+
+    #[test]
+    fn a_radio_without_a_network_says_so_once() {
+        let texts = super::super::drawn(400.0, |ui, ctx| {
+            let snap = super::super::demo::demo_snapshot(0);
+            let i = snap.interfaces.value().and_then(|l| l.iter().find(|i| i.name == "wlp3s0")).expect("the demo");
+            let mut w = snap.wifi.value().and_then(|l| l.iter().find(|w| w.iface == i.name)).expect("the demo").clone();
+            w.connected = Reading::Value(false);
+            // what a driver answers when there is no channel to read
+            w.channel = Reading::missing_with(hypsicare_core::Unavailable::Error, "wext: EINVAL");
+            interface_card(ui, ctx, i, Some(&w), CardOptions { show_ssid: false, show_virtual: false });
+        });
+        let all: Vec<&str> = texts.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(all.contains(&"Not connected to a network"), "{all:?}");
+        assert!(!all.iter().any(|s| s.contains("read failed") || *s == "Channel" || *s == "Network name"), "{all:?}");
+    }
+
+    #[test]
+    fn two_rates_stand_under_each_other_in_a_narrow_card() {
+        // the card of a window of 320 points; 16 are the margin of the harness
+        for (width, stacked) in [(296.0, true), (400.0, false)] {
+            let texts = super::super::drawn(width + 16.0, |ui, ctx| {
+                let snap = super::super::demo::demo_snapshot(0);
+                let i = snap.interfaces.value().and_then(|l| l.iter().find(|i| i.name == "wlp3s0")).expect("the demo");
+                let w = snap.wifi.value().and_then(|l| l.iter().find(|w| w.iface == i.name)).expect("the demo");
+                interface_card(ui, ctx, i, Some(w), CardOptions { show_ssid: false, show_virtual: false });
+            });
+            for (s, r) in &texts {
+                assert!(r.right() <= 8.0 + width + 0.5, "{s:?} ends at {} of {}", r.right(), 8.0 + width);
+            }
+            let mut rates: Vec<egui::Rect> =
+                texts.iter().filter(|(s, _)| s.ends_with(" Mbit/s")).map(|(_, r)| *r).collect();
+            // a label and the text run inside it are both in the list
+            rates.dedup();
+            let [rx, tx] = rates[..] else { panic!("the bitrates: {texts:?}") };
+            assert_eq!(tx.top() >= rx.bottom(), stacked, "{rx:?} {tx:?} in {width}");
+            // clear of the rows above and below
+            let place = |name: &str| texts.iter().find(|(s, _)| s == name).expect(name).1;
+            assert!(rx.top() >= place("Signal").bottom() && tx.bottom() <= place("Channel").top(), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_address_that_leads_out_comes_first() {
+        let mut list: Vec<IpAddr> = ["::1", "fe80::1", "169.254.3.4", "2001:db8::7", "192.168.50.9"]
+            .iter()
+            .map(|a| a.parse().expect("an address"))
+            .collect();
+        list.sort_by_key(address_rank);
+        let sorted: Vec<String> = list.iter().map(ToString::to_string).collect();
+        assert_eq!(sorted, ["192.168.50.9", "2001:db8::7", "169.254.3.4", "fe80::1", "::1"]);
     }
 }

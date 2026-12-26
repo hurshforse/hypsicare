@@ -10,7 +10,7 @@
 
 ### Question 1: what changed before the failure?
 
-Inventory: first against last snapshot of this session (1 notable change(s) in total, at most 1 listed).
+Inventory: first against last snapshot of this session (1 notable change in total, at most 1 listed).
 
 | Path | Kind | Before | After | Class |
 | --- | --- | --- | --- | --- |
@@ -20,19 +20,19 @@ Service changes in the window:
 
 | Time (UTC) | Boot time | Unit | From | To | Store position |
 | --- | --- | --- | --- | --- | --- |
-| 2025-10-09T08:54:05.000Z | up 00:00:50.000 | `sshd.service` | `active/running` | `failed/failed` | `1:8118` |
+| 2025-10-09T08:54:05.000Z | up 00:00:50.000 | `sshd.service` | `active/running` | `failed/failed` | `1:8119` |
 
 ### Question 2: which measurements and events support it?
 
 - **Test "RAM known-answer" found verified errors** — Verified · severity error · near the incident · id `test-verified-errors.run-1000-1`
-  - Summary: The test compared results with known answers and recorded 1 mismatch(es), the first after 6 s. A mismatch is a deterministic fact; which component caused it is not shown by the test alone.
-  - Evidence: 1 verified mismatch(es)
+  - Summary: The test compared results with known answers and recorded 1 mismatch, the first after 6 s. A mismatch is a deterministic fact; which component caused it is not shown by the test alone.
+  - Evidence: 1 verified mismatch
     - test run `run-1000-1` — [test results](tests.md#session-s1-tests)
     - test run `run-1000-1` — [test results](tests.md#session-s1-tests)
   - Next test: rerun.run-1000-1
 - **Storage timeouts or resets** — Suspected · severity warning · unknown · id `storage-timeout`
-  - Summary: a storage command timed out or the link was reset: 1 report(s) between 2025-10-09T08:53:50.000Z and 2025-10-09T08:53:50.000Z. This is what the log says happened; it does not by itself show which part is at fault.
-  - Evidence: 1 matching log event(s)
+  - Summary: a storage command timed out or the link was reset: 1 report between 2025-10-09T08:53:50.000Z and 2025-10-09T08:53:50.000Z. This is what the log says happened; it does not by itself show which part is at fault.
+  - Evidence: 1 matching log event
     - [S1-E000002](events-001.md#session-s1-events-001) `journal: 20251009T085321Z-00000001-1760000030000`
   - Missing: the log line does not name a usable device, so no device-specific test is suggested
 - **Test "Storage read" was running when the recording ended** — Uncertain · severity notice · near the incident · id `test-unfinished.run-1000-3`
@@ -42,12 +42,12 @@ Service changes in the window:
     - test run `run-1000-3` — [test results](tests.md#session-s1-tests)
   - Missing: the test's outcome
 - **Corrected PCIe errors reported** — Uncertain · severity error · unknown · id `pcie-corrected`
-  - Summary: a PCIe device reported a bus error: 1 report(s) between 2025-10-09T08:53:51.000Z and 2025-10-09T08:53:51.000Z. This is what the log says happened; it does not by itself show which part is at fault.
-  - Evidence: 1 matching log event(s)
+  - Summary: a PCIe device reported a bus error: 1 report between 2025-10-09T08:53:51.000Z and 2025-10-09T08:53:51.000Z. This is what the log says happened; it does not by itself show which part is at fault.
+  - Evidence: 1 matching log event
     - [S1-E000003](events-001.md#session-s1-events-001) `journal: 20251009T085321Z-00000001-1760000031000`
   - Next test: gpu\_stress.transitions
 - **A service failed (sshd.service)** — Uncertain · severity notice · unknown · id `unit-failed.610c12e8525b6836`
-  - Summary: sshd.service entered the failed state 1 time(s) in the window. A failed service is usually a software problem; it matters here only because of when it happened.
+  - Summary: sshd.service entered the failed state 1 time in the window. A failed service is usually a software problem; it matters here only because of when it happened.
   - Evidence: service state changes
     - `recorder: service_change` (not an event row of this export)
   - Missing: why the unit failed is in its own log, which this report does not read

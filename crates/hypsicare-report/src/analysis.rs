@@ -4,7 +4,8 @@
 //! clipboard, so the wording is identical everywhere.
 
 use crate::fmt::{
-    NA, confidence_label, duration_ms, format_number, iso, novelty_label, severity_label, unavailable_label, uptime,
+    NA, confidence_label, counted, duration_ms, format_number, iso, novelty_label, severity_label, unavailable_label,
+    uptime,
 };
 use crate::md::{heading, table};
 use crate::parts::part_link;
@@ -212,9 +213,9 @@ pub(crate) fn incident(s: &Scrub<'_>, links: &Links, r: &IncidentReport, h: usiz
     if let Some(inv) = &w.inventory {
         any = true;
         o.push_str(&format!(
-            "Inventory: {} ({} notable change(s) in total, at most {} listed).\n\n",
+            "Inventory: {} ({} in total, at most {} listed).\n\n",
             s.plain(&inv.compared),
-            inv.notable,
+            counted(inv.notable, "notable change", "notable changes"),
             inv.changes.len()
         ));
         if !inv.changes.is_empty() {
@@ -240,7 +241,7 @@ pub(crate) fn incident(s: &Scrub<'_>, links: &Links, r: &IncidentReport, h: usiz
                     s.cell_n(m.metric.as_str(), NARROW),
                     match m.basis {
                         ShiftBasis::BaselineWindow => "baseline window".to_string(),
-                        ShiftBasis::EarlierBoots { boots } => format!("{boots} earlier boot(s)"),
+                        ShiftBasis::EarlierBoots { boots } => counted(boots, "earlier boot", "earlier boots"),
                     },
                     format_number(m.baseline_median),
                     format_number(m.window_median),
@@ -492,7 +493,8 @@ pub(crate) fn previous_run(s: &Scrub<'_>, links: &Links, r: &PreviousRunReport, 
         let (rows, more) = aligned_rows(s, &r.recorded_events, MAX_ALIGNED_ROWS);
         o.push_str(&table(&ALIGNED_COLS, &rows));
         if more > 0 {
-            o.push_str(&format!("{more} more event(s) are not shown here; they are in the events files.\n\n"));
+            let left = counted(more, "more event is", "more events are");
+            o.push_str(&format!("{left} not shown here; see the events files.\n\n"));
         }
     }
 
@@ -500,10 +502,11 @@ pub(crate) fn previous_run(s: &Scrub<'_>, links: &Links, r: &PreviousRunReport, 
     match &r.previous_boot_logs {
         PreviousBootLogs::Available { boot_id, events, truncated, dropped_other_boot, malformed, notes } => {
             o.push_str(&format!(
-                "Boot {}: {} event(s){}; {dropped_other_boot} entries of other boots dropped, {malformed} malformed.\n\n",
+                "Boot {}: {}{}; {} of other boots dropped, {malformed} malformed.\n\n",
                 s.code(boot_id.as_str()),
-                events.len(),
-                if *truncated { " (more existed and were not read)" } else { "" }
+                counted(events.len(), "event", "events"),
+                if *truncated { " (more existed and were not read)" } else { "" },
+                counted(*dropped_other_boot, "entry", "entries")
             ));
             for n in notes {
                 o.push_str(&format!("- {}\n", s.plain(n)));
@@ -513,7 +516,8 @@ pub(crate) fn previous_run(s: &Scrub<'_>, links: &Links, r: &PreviousRunReport, 
                 o.push_str(&table(&ALIGNED_COLS, &rows));
             }
             if more > 0 {
-                o.push_str(&format!("{more} more journal event(s) are not shown.\n\n"));
+                let left = counted(more, "more journal event is", "more journal events are");
+                o.push_str(&format!("{left} not shown.\n\n"));
             }
         }
         PreviousBootLogs::Unavailable { reason, detail } => {
@@ -696,8 +700,8 @@ pub(crate) fn test(s: &Scrub<'_>, links: &Links, t: &TestView<'_>, h: usize, out
     }
     match t.errors {
         Some(n) => out.push_str(&format!(
-            "- Errors recorded: {n} ({} mismatch detail(s) kept; the stored list is capped)\n",
-            t.mismatches.len()
+            "- Errors recorded: {n} ({} kept; the stored list is capped)\n",
+            counted(t.mismatches.len(), "mismatch detail", "mismatch details")
         )),
         None => out.push_str("- Errors recorded: unknown\n"),
     }
@@ -719,14 +723,14 @@ pub(crate) fn test(s: &Scrub<'_>, links: &Links, t: &TestView<'_>, h: usize, out
     }
     if let Some(p) = t.last_progress {
         out.push_str(&format!(
-            "- Last progress report: {} \u{b7} phase {} \u{b7} {} \u{b7} {} error(s)\n",
+            "- Last progress report: {} \u{b7} phase {} \u{b7} {} \u{b7} {}\n",
             at(&p.ts),
             s.plain(&p.phase),
             p.fraction.map_or_else(
                 || "fraction unknown".to_string(),
                 |f| format!("{} %", format_number(f64::from(f) * 100.0))
             ),
-            p.errors
+            counted(p.errors, "error", "errors")
         ));
     }
     if let Some(spec) = t.spec {
@@ -774,10 +778,9 @@ pub(crate) fn test(s: &Scrub<'_>, links: &Links, t: &TestView<'_>, h: usize, out
             .collect();
         out.push_str(&table(&["Time (UTC)", "Boot time", "Worker", "Location", "Expected", "Actual", "Detail"], &rows));
         if t.mismatches.len() > MAX_MISMATCH_ROWS {
-            out.push_str(&format!(
-                "{} more mismatch detail(s) are not shown.\n\n",
-                t.mismatches.len() - MAX_MISMATCH_ROWS
-            ));
+            let left =
+                counted(t.mismatches.len() - MAX_MISMATCH_ROWS, "more mismatch detail is", "more mismatch details are");
+            out.push_str(&format!("{left} not shown.\n\n"));
         }
     }
     if !t.findings.is_empty() {

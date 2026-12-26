@@ -276,7 +276,8 @@ fn a_torn_tail_is_stated_as_possibly_missing_the_newest_data_in_analysis_and_mar
     let dest = home.path().join("export");
     let res = export(&home.store(), &req, &dest, &CancelToken::new(), &mut |_| {}).unwrap();
     let md: String = res.files.iter().map(|f| std::fs::read_to_string(dest.join(&f.path)).unwrap()).collect();
-    assert!(md.contains(&format!("{torn} torn byte(s)")), "the export states the torn bytes");
+    let unit = if torn == 1 { "byte" } else { "bytes" };
+    assert!(md.contains(&format!("{torn} torn {unit}")), "the export states the torn bytes");
     assert!(md.contains("may be missing"), "the export says data may be missing");
     assert!(
         res.missing.iter().any(|m| m.detail.contains("may be missing") || m.detail.contains("torn")),

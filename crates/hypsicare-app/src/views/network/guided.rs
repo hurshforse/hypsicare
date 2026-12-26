@@ -17,11 +17,11 @@ use crate::theme::{self, Theme};
 use crate::widgets::chips::severity_color;
 use crate::widgets::{
     ConfirmRequest, Glyph, PasswordPrompt, StateHints, WidthClass, caption, card_grid, columns_for, confidence_chip,
-    describe_missing, evidence_link, glyph, primary_button_enabled, prose, sanitize_inline, section_heading,
+    count, describe_missing, evidence_link, glyph, primary_button_enabled, prose, sanitize_inline, section_heading,
     state_label, verdict_chip,
 };
 use egui::{RichText, Ui};
-use hypsicare_core::{Finding, Reading, Severity, TestKind, TestSpec, Unavailable};
+use hypsicare_core::{Confidence, Evidence, Finding, Reading, TestKind, TestSpec, Unavailable};
 use hypsicare_net::GuidedConfig;
 use hypsicare_net::conclude::{LOSS_BAD_PCT, LOSS_WARN_PCT};
 use hypsicare_net::guided::{GuidedReport, ProbeRun, ResolverReport};
@@ -73,25 +73,71 @@ fn headline(f: &Finding) -> String {
         "net.guided.destination_name_not_found" => {
             "The destination name does not exist: check the spelling".to_string()
         }
-        "net.guided.upstream_or_destination" => {
-            "The gateway is fine but the destination is not reachable: upstream or the destination itself".to_string()
-        }
         "net.guided.dns" => "DNS lookups fail while the network itself works: resolver problem".to_string(),
         _ => sanitize_inline(&f.title, 140),
     }
 }
 
-fn evidence_links(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
+/// What an evidence link to one of this test's metrics is called.
+fn metric_name(id: &str) -> String {
+    known_metric(id).map_or_else(|| format!("Metric {id}"), str::to_string)
+}
+
+/// The words for a metric of the guided test, if `id` is one.
+pub(in crate::views) fn known_metric(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "net.guided.gateway.rtt" => "Gateway latency",
+        "net.guided.destination.rtt" => "Destination latency",
+        "net.guided.dns.resolve_time" => "DNS lookup time",
+        "net.guided.destination.stage" => "Connection stages",
+        "net.guided.route_changes" => "Route changes",
+        _ => return None,
+    })
+}
+
+/// The text of a report as a sentence on screen: `17.5%` with the space the rest of the page has, and
+/// `+8000 ms:` as the time into the test.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut words = text.split(' ').peekable();
+    while let Some(word) = words.next() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let (open, rest) = word.split_at(word.len() - word.trim_start_matches('(').len());
+        if let (Some(ms), Some("ms:")) = (rest.strip_prefix('+').and_then(|n| n.parse().ok()), words.peek().copied()) {
+            words.next();
+            out.push_str(&format!("{open}at {}:", span_text(ms)));
+        } else if let Some((figure, tail)) = word.split_once('%').filter(|(figure, tail)| {
+            // `fe80::1%2` is an address with its interface
+            figure.ends_with(|c: char| c.is_ascii_digit()) && !tail.starts_with(|c: char| c.is_ascii_alphanumeric())
+        }) {
+            out.push_str(&format!("{figure} %{tail}"));
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+/// What stands beside the links of a piece of evidence; nothing when the summary says it already.
+fn evidence_text(summary: &str, ev: &Evidence) -> Option<String> {
+    let text = tidy(&ev.description);
+    (!text.is_empty() && !summary.contains(&text)).then_some(text)
+}
+
+fn evidence_links(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding, summary: &str) {
     if f.evidence.is_empty() {
         caption(ui, "No linked evidence beyond the probe results shown here.");
         return;
     }
     for ev in f.evidence.iter().take(3) {
-        ui.horizontal_wrapped(|ui| {
+        let text = evidence_text(summary, ev).map(|text| sanitize_inline(&text, 600));
+        let below = ui.horizontal_wrapped(|ui| {
             for (metric, range) in ev.metrics.iter().take(2) {
                 ctx.evidence_link(
                     ui,
-                    &format!("Metric {}", metric.0),
+                    &metric_name(&metric.0),
                     &EvidenceTarget::Metric { metric: metric.clone(), range: *range },
                 );
             }
@@ -101,8 +147,18 @@ fn evidence_links(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
             if let Some(run) = &ev.test {
                 ctx.evidence_link(ui, "Test record", &EvidenceTarget::TestRun(run.clone()));
             }
-            caption(ui, sanitize_inline(&ev.description, 140));
+            // beside the links where it fits, else on lines of its own instead of running on under them
+            let text = text?;
+            let width = crate::widgets::text_width(ui, &text, &egui::TextStyle::Small);
+            if width > ui.available_size_before_wrap().x {
+                return Some(text);
+            }
+            caption(ui, text);
+            None
         });
+        if let Some(text) = below.inner {
+            caption(ui, text);
+        }
     }
 }
 
@@ -116,10 +172,13 @@ fn loss_color(t: &crate::theme::Tokens, v: f64) -> egui::Color32 {
     }
 }
 
+/// Space between the rows of figures in a lane.
+const LANE_ROW_GAP: f32 = 3.0;
+
 /// Metrics grid shared by the gateway and destination lanes.
 fn probe_metrics(ui: &mut Ui, t: &crate::theme::Tokens, id: &str, run: &ProbeRun) {
     let s = &run.summary;
-    egui::Grid::new(("lane-metrics", id)).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+    egui::Grid::new(("lane-metrics", id)).num_columns(2).spacing([12.0, LANE_ROW_GAP]).show(ui, |ui| {
         // one value per row: three lanes side by side leave each about 250 points
         key(ui, t, "Latency avg");
         value_or_state(ui, &s.avg_ms, t.text, &StateHints::thing("average latency"), ms);
@@ -164,24 +223,24 @@ fn probe_lane(
 ) {
     let t = th.tokens;
     card(ui, &t, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             section_heading(ui, title);
             if !sub.is_empty() {
-                ui.label(RichText::new(sanitize_inline(sub, 40)).monospace().color(t.text_dim));
+                // cut rather than wrapped: a second line would push the figures out of line with the other lanes
+                let text = RichText::new(sanitize_inline(sub, 60)).monospace().color(t.text_dim);
+                ui.add(egui::Label::new(text).truncate());
             }
         });
         match run {
             Reading::Value(r) => {
-                ui.label(
-                    RichText::new(format!("{} to {}", r.method.label(), r.address))
-                        .size(theme::SIZE_CAPTION)
-                        .color(t.text_faint),
-                )
-                .on_hover_text(sanitize_inline(&r.method_note, 200));
-                ui.add_space(theme::SPACE);
+                let how = caption(ui, format!("{} to {}", r.method.label(), r.address))
+                    .on_hover_text(sanitize_inline(&r.method_note, 200));
+                // as tall as the row of servers in the DNS lane, so that the figures of the lanes line up
+                let row = ui.spacing().interact_size.y + LANE_ROW_GAP;
+                ui.add_space((row - how.rect.height() - ui.spacing().item_spacing.y).max(0.0));
                 probe_metrics(ui, &t, title, r);
                 ui.add_space(theme::SPACE);
-                timeline_strip(ui, th, title, title, &r.samples, &r.outages, span_ms);
+                timeline_strip(ui, th, title, &r.samples, &r.outages, span_ms);
                 for o in r.outages.iter().take(2) {
                     caption(ui, format!("Outage {}", outage_text(o)));
                 }
@@ -200,64 +259,138 @@ fn probe_lane(
     let _ = ctx;
 }
 
-fn resolver_block(ui: &mut Ui, th: &Theme, i: usize, r: &ResolverReport, span_ms: f64) {
-    let t = th.tokens;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(r.server.to_string()).monospace());
-        if r.is_local_stub {
-            ui.label(RichText::new("local stub").size(theme::SIZE_CAPTION).color(t.text_faint));
+/// An address in a column `width` points wide. Its end tells two servers of one network apart, so a long one
+/// loses its beginning.
+fn server_text(ui: &Ui, server: &std::net::SocketAddr, font: &egui::FontId, width: f32) -> String {
+    let whole = server.ip().to_string();
+    ui.fonts_mut(|f| {
+        let mut fits =
+            |s: &str| f.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x <= width;
+        if fits(&whole) {
+            return whole;
         }
-    });
-    egui::Grid::new(("dns-metrics", i)).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-        key(ui, &t, "Lookup avg");
-        value_or_state(ui, &r.summary.avg_ms, t.text, &StateHints::thing("average lookup time"), ms);
-        ui.end_row();
-        key(ui, &t, "Lookup p95");
-        value_or_state(ui, &r.summary.p95_ms, t.text, &StateHints::thing("95th percentile lookup time"), ms);
-        ui.end_row();
-        key(ui, &t, "Jitter");
-        value_or_state(ui, &r.summary.jitter_ms, t.text, &StateHints::thing("jitter"), ms);
-        ui.end_row();
-        key(ui, &t, "Failures");
-        value_or_state(
-            ui,
-            &r.summary.loss_pct,
-            loss_color(&t, r.summary.loss_pct.value().copied().unwrap_or(0.0)),
-            &StateHints::thing("lookup failure rate"),
-            |v| format!("{v:.1} %"),
-        );
-        ui.end_row();
-        key(ui, &t, "Queries");
-        ui.label(RichText::new(format!("{} sent, {} answered", r.queries, r.answered)).monospace());
-        ui.end_row();
-        key(ui, &t, "Timed out");
-        ui.label(RichText::new(r.timeouts.to_string()).monospace());
-        ui.end_row();
-    });
-    ui.add_space(2.0);
-    timeline_strip(ui, th, ("dns", i), &format!("DNS {}", r.server.ip()), &[], &r.outages, span_ms);
-    for o in r.outages.iter().take(1) {
-        caption(ui, format!("Outage {}", outage_text(o)));
+        let cuts = whole.char_indices().skip(1).map(|(i, _)| format!("\u{2026}{}", &whole[i..]));
+        cuts.into_iter().find(|s| fits(s)).unwrap_or_default()
+    })
+}
+
+/// A figure of one resolver in its colour. Without one: the state in `words`, or a dash with the state as its
+/// tooltip where the columns are too narrow for them.
+fn figure(
+    ui: &mut Ui,
+    t: &crate::theme::Tokens,
+    font: &egui::FontId,
+    r: &Reading<f64>,
+    thing: &str,
+    words: bool,
+    show: impl Fn(f64) -> (String, egui::Color32),
+) {
+    match r {
+        Reading::Value(v) => {
+            let (text, color) = show(*v);
+            ui.label(RichText::new(text).font(font.clone()).color(color));
+        }
+        Reading::Unavailable(m) if words => {
+            state_label(ui, &describe_missing(m, &StateHints::thing(thing)));
+        }
+        Reading::Unavailable(m) => {
+            let state = describe_missing(m, &StateHints::thing(thing));
+            ui.label(RichText::new("\u{2014}").color(t.text_faint))
+                .on_hover_text(format!("{}: {}\n{}", thing, state.words, state.tooltip));
+        }
     }
+}
+
+/// The resolvers side by side: one column each, with the rows of the lanes beside it.
+fn resolver_table(ui: &mut Ui, t: &crate::theme::Tokens, list: &[ResolverReport]) {
+    let plain = |v: f64| (ms(v), t.text);
+    let words = list.len() == 1;
+    let keys = crate::widgets::text_width(ui, "Lookup p95", &egui::TextStyle::Small);
+    let column = |gap: f32| (ui.available_width() - keys) / list.len().max(1) as f32 - gap;
+    let small = egui::FontId::monospace(theme::SIZE_CAPTION);
+    // three columns in a narrow lane: smaller figures, closer together, rather than figures over the edge
+    let tight = column(12.0) < crate::widgets::text_width(ui, "000.0 ms", &egui::TextStyle::Monospace);
+    let gap = if tight { 8.0 } else { 12.0 };
+    let column = column(gap);
+    let font = if tight { small.clone() } else { egui::TextStyle::Monospace.resolve(ui.style()) };
+    egui::Grid::new("dns-metrics").num_columns(list.len() + 1).spacing([gap, LANE_ROW_GAP]).show(ui, |ui| {
+        key(ui, t, if list.len() == 1 { "Server" } else { "Servers" });
+        for r in list {
+            let text = RichText::new(server_text(ui, &r.server, &small, column)).font(small.clone());
+            let stub = if r.is_local_stub {
+                "\nA resolver on this machine: it measures the cache, not the network."
+            } else {
+                ""
+            };
+            ui.label(text).on_hover_text(format!("{}{stub}", r.server));
+        }
+        ui.end_row();
+        key(ui, t, "Lookup avg");
+        for r in list {
+            figure(ui, t, &font, &r.summary.avg_ms, "average lookup time", words, plain);
+        }
+        ui.end_row();
+        key(ui, t, "Lookup p95");
+        for r in list {
+            figure(ui, t, &font, &r.summary.p95_ms, "95th percentile lookup time", words, plain);
+        }
+        ui.end_row();
+        key(ui, t, "Jitter");
+        for r in list {
+            figure(ui, t, &font, &r.summary.jitter_ms, "jitter", words, plain);
+        }
+        ui.end_row();
+        key(ui, t, "Failures");
+        for r in list {
+            figure(ui, t, &font, &r.summary.loss_pct, "lookup failure rate", words, |v| {
+                (format!("{v:.1} %"), loss_color(t, v))
+            });
+        }
+        ui.end_row();
+        key(ui, t, "Answered");
+        for r in list {
+            ui.label(RichText::new(format!("{} / {}", r.answered, r.queries)).font(font.clone()))
+                .on_hover_text(format!("{} of {} queries were answered.", r.answered, r.queries));
+        }
+        ui.end_row();
+        key(ui, t, "Timed out");
+        for r in list {
+            ui.label(RichText::new(r.timeouts.to_string()).font(font.clone()));
+        }
+        ui.end_row();
+    });
 }
 
 fn dns_lane(ui: &mut Ui, th: &Theme, rep: &GuidedReport, span_ms: f64) {
     let t = th.tokens;
     card(ui, &t, |ui| {
-        section_heading(ui, "DNS");
+        ui.horizontal(|ui| {
+            section_heading(ui, "DNS");
+            if let [only] = rep.resolvers.as_slice()
+                && only.is_local_stub
+            {
+                ui.label(RichText::new("local stub").color(t.text_dim));
+            }
+        });
         if let Some(m) = &rep.dns_unavailable {
             state_label(ui, &describe_missing(m, &StateHints::thing("DNS resolvers")));
             detail_prose(ui, sanitize_inline(&m.detail, 200));
         }
-        for (i, r) in rep.resolvers.iter().take(3).enumerate() {
-            if i > 0 {
-                ui.add_space(theme::SPACE);
-                ui.separator();
+        let list = &rep.resolvers[..rep.resolvers.len().min(3)];
+        if !list.is_empty() {
+            resolver_table(ui, &t, list);
+        }
+        for r in list.iter().filter(|r| !r.outages.is_empty()) {
+            let server = r.server.ip();
+            ui.add_space(theme::SPACE);
+            timeline_strip(ui, th, &format!("DNS {server}"), &[], &r.outages, span_ms);
+            for o in r.outages.iter().take(1) {
+                let whose = if list.len() > 1 { format!("{server}: outage") } else { "Outage".to_string() };
+                caption(ui, format!("{whose} {}", outage_text(o)));
             }
-            resolver_block(ui, th, i, r, span_ms);
         }
         if rep.resolvers.len() > 3 {
-            caption(ui, format!("+{} more resolvers", rep.resolvers.len() - 3));
+            caption(ui, format!("+{}", count((rep.resolvers.len() - 3) as u64, "more resolver", "more resolvers")));
         }
         for n in rep.dns_notes.iter().take(2) {
             caption(ui, sanitize_inline(n, 160));
@@ -274,15 +407,15 @@ fn finding_row(ui: &mut Ui, ctx: &mut ViewCtx<'_>, f: &Finding) {
         ui.label(RichText::new(sanitize_inline(&f.title, 120)).strong());
         confidence_chip(ui, f.confidence);
     });
-    prose(ui, RichText::new(sanitize_inline(&f.summary, 600)).color(t.text_dim));
-    evidence_links(ui, ctx, f);
+    let summary = tidy(&f.summary);
+    prose(ui, RichText::new(sanitize_inline(&summary, 600)).color(t.text_dim));
+    evidence_links(ui, ctx, f, &summary);
     for m in f.missing.iter().take(3) {
-        detail_prose(ui, format!("Missing: {}", sanitize_inline(m, 200)));
+        detail_prose(ui, format!("Missing: {}", sanitize_inline(&tidy(m), 200)));
     }
     for n in f.next_tests.iter().take(2) {
         detail_prose(ui, format!("Next: {}", sanitize_inline(n, 200)));
     }
-    ui.add_space(theme::SPACE);
 }
 
 impl GuidedPanel {
@@ -425,7 +558,7 @@ impl GuidedPanel {
                         for (metric, range) in ev.metrics.iter().take(2) {
                             ctx.evidence_link(
                                 ui,
-                                &format!("Metric {}", metric.0),
+                                &metric_name(&metric.0),
                                 &EvidenceTarget::Metric { metric: metric.clone(), range: *range },
                             );
                         }
@@ -568,7 +701,7 @@ impl GuidedPanel {
                             );
                         }
                         None => {
-                            ui.spinner();
+                            crate::widgets::spinner(ui);
                         }
                     }
                     ui.label(if p.phase.is_empty() { "starting".to_string() } else { sanitize_inline(&p.phase, 80) });
@@ -622,15 +755,13 @@ impl GuidedPanel {
                     probe_lane(ui, ctx, &th, "Destination", &sub, &rep.destination, span_ms);
                 }
             };
-            // in two columns the tall DNS card stands alone, beside the two short ones
-            if columns_for(ui.available_width(), 260.0, 3) == 2 {
-                ui.columns(2, |cols| {
-                    lane(&mut cols[0], ctx, 0);
-                    lane(&mut cols[0], ctx, 2);
-                    lane(&mut cols[1], ctx, 1);
-                });
-            } else {
-                card_grid(ui, 3, 260.0, 3, |ui, i| lane(ui, ctx, i));
+            // where two fit side by side the third has a row of its own, over the whole width
+            // three resolvers need a wider lane
+            let min = if rep.resolvers.len() > 2 { 300.0 } else { 260.0 };
+            let two = columns_for(ui.available_width(), min, 3) == 2;
+            card_grid(ui, if two { 2 } else { 3 }, min, 3, |ui, i| lane(ui, ctx, i));
+            if two {
+                lane(ui, ctx, 2);
             }
             ui.add_space(theme::SPACE * 2.0);
             section_heading(ui, "Connection stages");
@@ -661,20 +792,28 @@ impl GuidedPanel {
             }
             ui.add_space(theme::SPACE * 2.0);
             section_heading(ui, "Findings");
-            for f in rep.findings.iter().take(6) {
+            for (n, f) in rep.findings.iter().take(6).enumerate() {
+                if n > 0 {
+                    ui.add_space(theme::SPACE);
+                }
                 finding_row(ui, ctx, f);
             }
             if rep.findings.len() > 6 {
                 caption(ui, format!("+{} more findings in the test record", rep.findings.len() - 6));
             }
-            if rep.findings.iter().any(|f| f.severity.is_at_least(Severity::Warning)) {
+            if rep.findings.iter().any(|f| f.confidence != Confidence::Verified) {
+                ui.add_space(theme::SPACE);
                 small_prose(
                     ui,
                     t.text_faint,
                     "A suspected finding is not proof: the evidence points this way but other causes remain possible.",
                 );
             }
-            for c in rep.route_changes.iter().take(3) {
+            // only what no finding above says
+            let said = |detail: &str| {
+                rep.findings.iter().take(6).flat_map(|f| &f.evidence).any(|e| e.description.contains(detail))
+            };
+            for c in rep.route_changes.iter().filter(|c| !said(&c.detail)).take(3) {
                 detail_prose(
                     ui,
                     format!("Route change at {}: {}", span_text(c.at_ms), sanitize_inline(&c.detail, 140)),
@@ -682,5 +821,79 @@ impl GuidedPanel {
             }
             self.forward.show(ui, ctx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_text_is_tidied_for_the_screen() {
+        assert_eq!(tidy("loss 17.5%, jitter 0.7 ms, 1 outage"), "loss 17.5 %, jitter 0.7 ms, 1 outage");
+        assert_eq!(tidy("1 of 3 configured resolvers failed 5% of"), "1 of 3 configured resolvers failed 5 % of");
+        assert_eq!(tidy("(+8000 ms: default route; +400 ms: gone)"), "(at 8.0 s: default route; at 400 ms: gone)");
+        assert_eq!(tidy("a%20b (s) + 3"), "a%20b (s) + 3");
+        // the interface of a link-local address is part of it
+        assert_eq!(tidy("resolver [fe80::1%2]:53: 20 queries"), "resolver [fe80::1%2]:53: 20 queries");
+        assert_eq!(tidy("fe80::1%enp4s0 lost 5%"), "fe80::1%enp4s0 lost 5 %");
+        assert_eq!(tidy(""), "");
+    }
+
+    #[test]
+    fn three_resolvers_stay_inside_a_narrow_lane() {
+        // the narrowest lane of three, and the one of a window of 320 points; 16 are the margin of the harness
+        for width in [300.0 + 16.0, 278.0 + 16.0] {
+            let texts = super::super::drawn(width, |ui, ctx| {
+                let mut rep = super::super::demo::seeded_guided(0).expect("a demo run").report;
+                rep.resolvers.push(rep.resolvers[1].clone());
+                for (n, r) in rep.resolvers.iter_mut().enumerate() {
+                    r.server = format!("[2001:db8:1111:2222:3333:4444:5555:{}]:53", n + 1).parse().expect("an address");
+                }
+                rep.resolvers[1].summary.jitter_ms = Reading::missing(Unavailable::NotSampled);
+                rep.resolvers[2].summary.p95_ms = Reading::Value(142.0);
+                dns_lane(ui, &ctx.theme(), &rep, 20_000.0);
+            });
+            let left = |end: &str| {
+                let found = texts.iter().find(|(s, _)| s.starts_with('\u{2026}') && s.ends_with(end));
+                found.unwrap_or_else(|| panic!("{end}: {texts:?}")).1.left()
+            };
+            // the end that tells them apart stays
+            assert!(left(":1") < left(":2") && left(":2") < left(":3"), "{texts:?}");
+            // the margin of the harness and of the card
+            let edge = width - 8.0 - 13.0;
+            for (s, r) in &texts {
+                assert!(r.right() <= edge + 0.5, "{s:?} ends at {} of {edge}", r.right());
+            }
+            assert!(texts.iter().any(|(s, _)| s == "142.0 ms"), "{texts:?}");
+            assert!(texts.iter().any(|(s, _)| s == "\u{2014}"), "a missing figure is a dash: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_lanes_line_up() {
+        let texts = super::super::drawn(700.0, |ui, ctx| {
+            let rep = super::super::demo::seeded_guided(0).expect("a demo run").report;
+            card_grid(ui, 2, 260.0, 2, |ui, i| match i {
+                0 => probe_lane(ui, ctx, &ctx.theme(), "Gateway", "enp5s0", &rep.gateway, 20_000.0),
+                _ => dns_lane(ui, &ctx.theme(), &rep, 20_000.0),
+            });
+        });
+        let place = |name: &str| texts.iter().find(|(s, _)| s == name).unwrap_or_else(|| panic!("{name}: {texts:?}")).1;
+        for (left, right) in [("Gateway", "DNS"), ("Latency avg", "Lookup avg"), ("Loss", "Failures")] {
+            let (a, b) = (place(left).center().y, place(right).center().y);
+            assert!((a - b).abs() < 0.1, "{left} at {a}, {right} at {b}");
+        }
+    }
+
+    #[test]
+    fn a_measurement_is_said_once() {
+        let mut f = super::super::demo::seeded_guided(0).expect("a demo run").report.findings[0].clone();
+        let summary = tidy(&f.summary);
+        assert!(!summary.contains("80 sent"), "{summary}");
+        assert!(evidence_text(&summary, &f.evidence[0]).is_some_and(|t| t.contains("80 sent")));
+        // what the summary says already is not repeated beside the links
+        f.evidence[0].description = "HTTP status 503".into();
+        assert_eq!(evidence_text("The answer HTTP status 503 came from the server.", &f.evidence[0]), None);
     }
 }

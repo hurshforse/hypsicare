@@ -175,7 +175,7 @@ fn widening_a_selection_that_names_no_recording_stays_on_the_one_the_card_names(
     click_button(&mut h, "Export the whole recording, with these reports");
     assert_eq!(h.state().state.export.entries, vec![ExportEntry::Session(id.clone())], "{named}");
     assert!(!has_part(&h, "Nothing is selected."), "{:?}", texts(&h));
-    assert!(pump(&mut h, |h| preview_ready(h) && has_part(h, "1 session(s)")), "{:?}", texts(&h));
+    assert!(pump(&mut h, |h| preview_ready(h) && has_part(h, "1 session,")), "{:?}", texts(&h));
     click_button(&mut h, "Export");
     assert!(pump(&mut h, |h| has(h, "Exported")), "{:?}", texts(&h));
     let text = all_text(&dest);
@@ -198,7 +198,7 @@ fn a_selected_export_holds_exactly_the_picked_events_and_the_preview_is_what_is_
     assert!(has(&h, "Selected"));
     assert!(has_part(&h, "3 collected entries"), "{:?}", texts(&h));
     assert!(has_part(&h, "Events: 2 picked by hand"), "{:?}", texts(&h));
-    assert!(has_part(&h, "1 session(s), 2 event(s)"), "the preview counts the picked events only: {:?}", texts(&h));
+    assert!(has_part(&h, "1 session, 2 events"), "the preview counts the picked events only: {:?}", texts(&h));
     assert!(has_part(&h, "Hand-picked entries narrow the export"));
     assert!(!dest.exists(), "previewing writes nothing");
 
@@ -220,10 +220,10 @@ fn a_selected_export_holds_exactly_the_picked_events_and_the_preview_is_what_is_
     for f in &files {
         assert_eq!(count(&h, f), 4, "{f} is listed once in the preview and once in the result: {:?}", texts(&h));
         let len = std::fs::metadata(dest.join(f)).unwrap().len();
-        assert!(texts(&h).iter().filter(|t| **t == format_bytes(len as f64)).count() >= 2, "size of {f}");
+        assert!(texts(&h).iter().filter(|t| t.trim_start() == format_bytes(len as f64)).count() >= 2, "size of {f}");
     }
     assert!(has_part(&h, &format!("Files to be written ({})", files.len())));
-    assert!(has_part(&h, &format!("{} file(s), ", files.len())), "{:?}", texts(&h));
+    assert!(has_part(&h, &format!("in {} file", files.len())), "{:?}", texts(&h));
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn the_timeline_brush_and_filter_decide_the_events_of_a_selected_export() {
     });
     assert!(pump(&mut h, preview_ready), "{:?}", texts(&h));
     assert!(has_part(&h, "Events: warning or worse"), "{:?}", texts(&h));
-    assert!(has_part(&h, "2 event(s), 1 metric series"), "{:?}", texts(&h));
+    assert!(has_part(&h, "2 events, 1 metric series"), "{:?}", texts(&h));
     click_button(&mut h, "Export");
     assert!(pump(&mut h, |h| has(h, "Exported")), "{:?}", texts(&h));
     let text = all_text(&dest);
@@ -402,9 +402,11 @@ fn demo_mode_renders_the_preview_and_a_simulated_result_without_writing() {
 #[test]
 #[ignore = "writes screenshots under target/ui-shots; run on purpose"]
 fn shots() {
-    for (name, theme) in
-        [("dark", hypsicare_app::theme::Theme::dark()), ("light", hypsicare_app::theme::Theme::light())]
-    {
+    for (name, theme) in [
+        ("dark", hypsicare_app::theme::Theme::dark()),
+        ("light", hypsicare_app::theme::Theme::light()),
+        ("black", hypsicare_app::theme::Theme::black()),
+    ] {
         let home = Home::new();
         let w = recording(&home);
         let dest = dest_in(&home, "shot");

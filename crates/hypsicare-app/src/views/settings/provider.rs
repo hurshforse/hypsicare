@@ -554,6 +554,7 @@ struct DemoInner {
     free: Reading<u64>,
     notices: Option<String>,
     problem: Option<String>,
+    privacy_problem: Option<String>,
     fail_saves: bool,
     calls: Vec<String>,
 }
@@ -579,6 +580,7 @@ impl Default for DemoSettings {
                         .to_string(),
                 ),
                 problem: None,
+                privacy_problem: None,
                 fail_saves: false,
                 calls: Vec::new(),
             }),
@@ -623,6 +625,12 @@ impl DemoSettings {
         self.inner.lock().problem = p;
     }
 
+    /// Makes `load` report a problem with `[privacy]`.
+    #[cfg(test)]
+    pub(super) fn set_privacy_problem(&self, p: Option<String>) {
+        self.inner.lock().privacy_problem = p;
+    }
+
     /// The recorder settings as last saved.
     #[cfg(test)]
     pub(super) fn saved_recorder(&self) -> DaemonSettings {
@@ -645,7 +653,7 @@ impl SettingsProvider for DemoSettings {
             recorder: g.recorder.clone(),
             recorder_problem: g.problem.clone(),
             privacy: g.privacy.clone(),
-            privacy_problem: None,
+            privacy_problem: g.privacy_problem.clone(),
             file_error: None,
         })
     }
@@ -771,5 +779,27 @@ mod notices_tests {
         // an empty file is no notices
         std::fs::write(prefix.path().join("bin").join(NOTICES_FILE), "  \n").expect("write");
         assert_ne!(found(&exe).as_deref(), Some("  \n"));
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn saving_the_defaults_repairs_a_recorder_table_the_recorder_refuses() {
+        for bad in ["[recorder]\ninterval_ms = \"fast\"\n", "recorder = 5\n"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::under(dir.path());
+            let file = paths.config_file();
+            std::fs::create_dir_all(file.parent().expect("dir")).expect("mkdir");
+            std::fs::write(&file, format!("{bad}\n[ui]\nkept = true\n")).expect("write");
+            let c = load_config(&paths).expect("load");
+            assert!(c.recorder_problem.is_some(), "{bad}");
+            write_recorder(&paths, &c.recorder).expect("save");
+            let c = load_config(&paths).expect("load");
+            assert_eq!((c.recorder_problem, c.recorder), (None, DaemonSettings::default()), "{bad}");
+            assert!(std::fs::read_to_string(&file).expect("read").contains("kept = true"), "{bad}");
+        }
     }
 }

@@ -667,7 +667,7 @@ mod tests {
         let f = "/lib/modules/6.8.0-test/extra/nvidia.ko.xz";
         r.ok("modinfo", &["nvidia"], &format!("filename: {f}\n"));
         r.ok("rpm", &["-qf", "--queryformat", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n", "--", f], "kmod-nvidia\t1-1\n");
-        r.exit("dnf", &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia"], 0, "", "");
+        r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 0, "", "");
         let s = scanner(&fx, r);
         let snap = s.scan(&DeviceScanOptions::default(), &CancelToken::new());
         let ups = s.check_updates(&snap, 10, &CancelToken::new());

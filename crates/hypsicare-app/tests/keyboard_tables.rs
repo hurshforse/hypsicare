@@ -115,7 +115,7 @@ fn in_a_narrow_window_enter_opens_the_details_and_arrows_do_not() {
 #[test]
 fn processes_has_one_search_box_when_narrow_and_ctrl_f_reaches_it_from_the_details_too() {
     let (mut h, _home) = open(ViewId::Processes, (480.0, 480.0));
-    assert_eq!(h.query_all_by_label("Search (Ctrl+F)").count(), 0, "no second box in the top bar");
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::TextInput).count(), 1);
     let typing = |h: &H| focused(h).is_some_and(|(_, r)| r == "TextInput");
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F);
     h.run_steps(12);

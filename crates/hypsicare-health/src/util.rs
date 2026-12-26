@@ -3,6 +3,11 @@
 use hypsicare_core::{Missing, Reading};
 use serde_json::Value;
 
+/// `n` with the noun that fits it: `1 sector`, `2 sectors`.
+pub(crate) fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// Walks `path` through nested JSON objects. Returns `None` when any step is absent or not an object.
 pub(crate) fn dig<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
     let mut cur = v;

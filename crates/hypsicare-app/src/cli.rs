@@ -27,8 +27,8 @@ pub enum CliError {
     /// `--view` named no view.
     #[error("unknown view `{0}`; the views are: {1}")]
     UnknownView(String, String),
-    /// `--theme` was not `system`, `dark` or `light`.
-    #[error("unknown theme `{0}`; use `system`, `dark` or `light`")]
+    /// `--theme` was not `system`, `dark`, `light` or `black`.
+    #[error("unknown theme `{0}`; use `system`, `dark`, `light` or `black`")]
     UnknownTheme(String),
     /// `--scale` was not `auto` or a percentage in range.
     #[error("`{0}` is not a scale; use `auto` or a percentage from 50 to 300")]
@@ -165,6 +165,7 @@ impl Cli {
                         "system" => ThemePreference::System,
                         "dark" => ThemePreference::Dark,
                         "light" => ThemePreference::Light,
+                        "black" | "darker" => ThemePreference::Black,
                         _ => return Err(CliError::UnknownTheme(v.chars().take(20).collect())),
                     });
                 }
@@ -203,7 +204,7 @@ pub fn help_text() -> String {
          \x20   --session <id>                     Select a recorded session\n\
          \x20   --view <name>                      Start on a view: {views}\n\
          \x20   --demo                             Use synthetic data; nothing is read from or written to the machine\n\
-         \x20   --theme system|dark|light          Override the saved theme for this run\n\
+         \x20   --theme system|dark|light|black    Override the saved theme for this run\n\
          \x20   --scale <percent|auto>             Override the saved interface scale for this run (50 to 300)\n\
          \x20   --screenshot <view> <out.png> <WxH>  Render a view offscreen (no window) and exit\n\
          \x20   --version, -V                      Print the version\n\
@@ -236,6 +237,10 @@ mod tests {
         assert_eq!(c.view, Some(ViewId::MooseBench));
         assert_eq!(c.theme, Some(ThemePreference::Light));
         assert_eq!(p(&["--theme", "system"]).expect("parses").theme, Some(ThemePreference::System));
+        for name in ["black", "darker"] {
+            assert_eq!(p(&["--theme", name]).expect("parses").theme, Some(ThemePreference::Black), "{name}");
+        }
+        assert!(help_text().contains("system|dark|light|black"));
         assert_eq!(p(&["--scale", "150"]).expect("parses").scale, Some(UiScale::Percent(150)));
         assert_eq!(p(&["--scale", "auto"]).expect("parses").scale, Some(UiScale::Auto));
         assert!(matches!(p(&["--scale", "9000"]), Err(CliError::BadScale(_))));

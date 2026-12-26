@@ -60,7 +60,8 @@ fn every_unavailable_state_is_spelled_out_and_none_is_a_number() {
 fn sparklines_come_from_the_live_histories_where_they_exist() {
     let (h, _home) = open_board();
     assert!(h.query_all_by_role_and_label(Role::Image, "sensor history").count() >= 2);
-    assert!(has(&h, "no history"), "channels without a series say so");
+    assert!(!has(&h, "no history"), "a dash is enough for a channel without a series");
+    assert_eq!(h.query_all_by_label("History").count(), 4, "one column in every table");
 }
 
 #[test]

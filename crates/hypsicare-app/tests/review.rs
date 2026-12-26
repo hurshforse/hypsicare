@@ -56,6 +56,31 @@ fn a_config_that_is_not_toml_is_never_overwritten() {
     assert_eq!(std::fs::read_to_string(home.paths.config_file()).expect("read"), "theme = [[[ nope");
 }
 
+/// The last change is queued as a job, and every worker can be busy with something slow when the window closes.
+#[test]
+fn a_setting_changed_right_before_closing_is_saved_though_no_worker_is_free() {
+    let home = Home::new(false);
+    write_config(&home, "theme = \"dark\"\n");
+    let mut h = settled(realistic_init(&home, "worker"));
+    let app = h.state_mut().app.as_mut().expect("app");
+    let busy: Vec<_> = (0..8)
+        .map(|_| {
+            app.services.jobs.spawn("busy", |_| {
+                std::thread::sleep(Duration::from_secs(8));
+                Ok(())
+            })
+        })
+        .collect();
+    app.state.set_theme(ThemeKind::Black);
+    h.run_steps(3);
+    let app = h.state_mut().app.as_mut().expect("app");
+    assert!(!app.state.settings_dirty, "the save is on its way to a worker");
+    app.shutdown();
+    let table: toml::Table = std::fs::read_to_string(home.paths.config_file()).expect("read").parse().expect("toml");
+    assert_eq!(table["theme"].as_str(), Some("black"));
+    drop(busy);
+}
+
 #[test]
 fn the_theme_override_is_not_persisted() {
     let home = Home::new(false);
@@ -122,7 +147,7 @@ fn recorder_pill_uses_the_design_wording() {
         bytes: hypsicare_core::Reading::Value(12_400_000),
         last_saved_ms: Some(NOW_MS - 3_000),
     });
-    h.get_by_label_contains("Recording 01:23:45 \u{b7} 12.4 MB \u{b7} saved 3 s ago");
+    h.get_by_label_contains("Recording 01:23:45 \u{b7} 11.8 MiB \u{b7} saved 3 s ago");
 }
 
 #[test]
@@ -231,8 +256,8 @@ fn clicking_every_rail_item_shows_that_view_with_its_title() {
 // ---- screenshots of a stub view -----------------------------------------------------------------------
 
 #[test]
-fn a_stub_view_renders_offscreen_in_both_themes_at_1280x720() {
-    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+fn a_stub_view_renders_offscreen_in_every_theme_at_1280x720() {
+    for kind in ThemeKind::ALL {
         let home = Home::new(true);
         let (init, _) = demo_init(&home);
         let img = render_view(init, ViewId::Processes, (1280, 720), Some(kind)).expect("software render");

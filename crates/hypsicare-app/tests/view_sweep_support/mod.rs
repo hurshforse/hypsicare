@@ -122,6 +122,9 @@ fn cases() -> Vec<((f32, f32), u16, ThemePreference)> {
         v.push(((1280.0, 800.0), 150, theme));
         v.push(((1280.0, 800.0), 200, theme));
     }
+    // black differs from dark in colour only: a narrow and a usual size are enough
+    v.push(((480.0, 480.0), 100, ThemePreference::Black));
+    v.push(((1280.0, 800.0), 100, ThemePreference::Black));
     v
 }
 
@@ -164,14 +167,16 @@ pub(crate) fn picture_app(init: hypsicare_app::app::AppInit) -> H {
     h
 }
 
-/// Saves the window at `size` in both themes as `<HYPSI_SHOTS or target/ui-shots>/<name>_<w>x<h>_<theme>.png`.
+/// Saves the window at `size` in every theme as `<HYPSI_SHOTS or target/ui-shots>/<name>_<w>x<h>_<theme>.png`.
 pub(crate) fn picture(h: &mut H, name: &str, size: (f32, f32)) {
     let dir = std::env::var_os("HYPSI_SHOTS").map_or_else(
         || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots"),
         std::path::PathBuf::from,
     );
     std::fs::create_dir_all(&dir).expect("dir");
-    for (theme, tag) in [(ThemePreference::Dark, "dark"), (ThemePreference::Light, "light")] {
+    for (theme, tag) in
+        [(ThemePreference::Dark, "dark"), (ThemePreference::Light, "light"), (ThemePreference::Black, "black")]
+    {
         resize(h, size, 100, theme);
         let img = h.render().expect("render");
         img.save(dir.join(format!("{name}_{}x{}_{tag}.png", size.0, size.1))).expect("save");

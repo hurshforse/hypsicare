@@ -162,8 +162,8 @@ pub fn correlate(
             lines.sort();
             out.push(Evidence {
                 description: format!(
-                    "{header}: {} event(s) coincide (coincidence, not proof of cause): {}",
-                    near.len(),
+                    "{header}: {} (coincidence, not proof of cause): {}",
+                    crate::util::counted(near.len() as u64, "event coincides", "events coincide"),
                     lines.join(" | ")
                 ),
                 events: near.iter().map(|e| e.origin.clone()).collect(),

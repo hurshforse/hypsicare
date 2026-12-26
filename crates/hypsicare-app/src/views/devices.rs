@@ -14,12 +14,14 @@ pub(crate) const APPLY_NOT_PROVIDED: &str = "Hypsicare does not apply driver cha
 
 pub(in crate::views) mod demo;
 
-use super::services::ui::{card, command_block, kv, kv_text, tag, toggle_chip};
+use super::services::ui::{
+    card, command_block, event_line, hidden_note, kv, kv_text, refresh_spinner, tag, toggle_button,
+};
 use super::{View, ViewCtx};
 use crate::nav::{Badge, EvidenceTarget, ViewId};
 use crate::services::jobs::Async;
+use crate::services::source::package_answers;
 use crate::theme::{self, Tokens};
-use crate::units::format_utc_clock;
 use crate::widgets::{
     Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
     confidence_chip, describe_missing, master_detail, page_header, page_scroll, reading_label, sanitize_inline,
@@ -55,12 +57,20 @@ pub(crate) struct DevicesData {
     pub updates: Vec<PackageUpdateInfo>,
     /// The kernel log lines the analysis looked at.
     pub events: Vec<Event>,
+    /// Why there are none, when the log could not be read: then nothing is known about failed loads.
+    pub log_gap: Option<Missing>,
 }
 
 /// What the Devices view needs from the system.
 pub(crate) trait DevicesProvider: Send + Sync {
     /// Scans devices and analyses them. `Err` says why nothing could be read.
     fn load(&self, cancel: &CancelToken) -> Result<DevicesData, Missing>;
+    /// How many problems [`Self::load`] would find, for the rail badge: without the parts only the page shows.
+    fn problems(&self, cancel: &CancelToken) -> Result<usize, Missing> {
+        self.load(cancel).map(|d| count_problems(&d.analysis))
+    }
+    /// Makes the next [`Self::load`] ask anew for what is remembered (the package manager's list of updates).
+    fn forget(&self) {}
     /// Why changes cannot be applied from here (`None` when they can).
     fn apply_blocker(&self) -> Option<String>;
     /// Applies an approved change. Only called after the confirmation dialog was accepted.
@@ -74,28 +84,67 @@ pub(crate) trait DevicesProvider: Send + Sync {
 /// The real machine.
 struct RealDevices;
 
-impl DevicesProvider for RealDevices {
-    fn load(&self, cancel: &CancelToken) -> Result<DevicesData, Missing> {
-        let root = SysRoot::real();
-        let runner = Arc::new(RealCommandRunner);
-        let scanner = DeviceScanner::new(&root, runner.clone());
-        let snapshot = scanner.scan(&DeviceScanOptions::default(), cancel);
+/// The kernel log lines of this boot, or why they could not be read.
+fn kernel_log(
+    runner: Arc<dyn hypsicare_core::CommandRunner>,
+    root: &SysRoot,
+    cancel: &CancelToken,
+) -> (Vec<Event>, Option<Missing>) {
+    let query = EventQuery {
+        boot: hypsicare_sysmgmt::events::BootSelector::Current,
+        kernel_only: true,
+        limit: EVENT_LIMIT,
+        ..EventQuery::default()
+    };
+    let unified = UnifiedEvents::new()
+        .with_source(Box::new(JournalReader::new(runner)))
+        .add_fallback(Box::new(KmsgReader::new(root)));
+    let read = unified.read(&query, cancel);
+    let gaps: Vec<String> =
+        read.sources.iter().filter_map(|s| s.unavailable.as_ref().map(|m| format!("{}: {m}", s.source))).collect();
+    let gap = (read.events.is_empty() && !gaps.is_empty()).then(|| Missing::error(gaps.join("; ")));
+    (read.events, gap)
+}
+
+impl RealDevices {
+    /// The scan, and the kernel log lines of this boot or why they could not be read.
+    fn read(
+        &self,
+        root: &SysRoot,
+        scanner: &DeviceScanner,
+        options: &DeviceScanOptions,
+        cancel: &CancelToken,
+    ) -> Result<(DeviceSnapshot, Vec<Event>, Option<Missing>), Missing> {
+        let snapshot = scanner.scan(options, cancel);
         if snapshot.devices.is_empty() && !snapshot.notes.is_empty() {
             return Err(Missing::error(snapshot.notes.join("; ")));
         }
-        let query = EventQuery {
-            boot: hypsicare_sysmgmt::events::BootSelector::Current,
-            kernel_only: true,
-            limit: EVENT_LIMIT,
-            ..EventQuery::default()
-        };
-        let unified = UnifiedEvents::new()
-            .with_source(Box::new(JournalReader::new(runner)))
-            .add_fallback(Box::new(KmsgReader::new(&root)));
-        let events = unified.read(&query, cancel).events;
+        let (events, log_gap) = kernel_log(Arc::new(RealCommandRunner), root, cancel);
+        Ok((snapshot, events, log_gap))
+    }
+}
+
+impl DevicesProvider for RealDevices {
+    fn load(&self, cancel: &CancelToken) -> Result<DevicesData, Missing> {
+        let root = SysRoot::real();
+        let scanner = DeviceScanner::new(&root, package_answers());
+        let (snapshot, events, log_gap) = self.read(&root, &scanner, &DeviceScanOptions::default(), cancel)?;
         let updates = scanner.check_updates(&snapshot, UPDATE_LIMIT, cancel);
         let analysis = analyze_devices(&snapshot, &events, &updates);
-        Ok(DevicesData { snapshot, analysis, updates, events })
+        Ok(DevicesData { snapshot, analysis, updates, events, log_gap })
+    }
+
+    /// No `modinfo` and no package manager: neither versions nor updates are problems.
+    fn problems(&self, cancel: &CancelToken) -> Result<usize, Missing> {
+        let root = SysRoot::real();
+        let scanner = DeviceScanner::new(&root, Arc::new(RealCommandRunner));
+        let options = DeviceScanOptions { run_modinfo: false, ..DeviceScanOptions::default() };
+        let (snapshot, events, log_gap) = self.read(&root, &scanner, &options, cancel)?;
+        known_problems(count_problems(&analyze_devices(&snapshot, &events, &[])), log_gap.as_ref())
+    }
+
+    fn forget(&self) {
+        package_answers().forget();
     }
 
     fn apply_blocker(&self) -> Option<String> {
@@ -163,28 +212,35 @@ fn pci_class(code: u32) -> &'static str {
         0x04 => "Multimedia",
         0x06 => "Bridge",
         0x07 => "Communication",
+        0x08 => "System",
         0x0c => "Serial bus",
         0x0d => "Wireless",
         _ => "PCI device",
     }
 }
 
+/// What a device is, in words. A class name of the kernel ("i2c-dev") is shown only where nothing better is known;
+/// "wakeup" and "pci_bus" say nothing about the device.
 fn class_name(d: &DeviceRecord) -> String {
-    if let Some(c) = d.class_devices.first() {
-        return match c.class.as_str() {
-            "drm" => "Display".into(),
-            "net" => "Network".into(),
-            "nvme" | "block" => "Storage".into(),
-            "sound" => "Audio".into(),
-            "video4linux" => "Camera".into(),
-            "bluetooth" => "Bluetooth".into(),
-            other => sanitize_inline(other, 16),
-        };
+    let word = |c: &str| match c {
+        "drm" => Some("Display"),
+        "net" => Some("Network"),
+        "nvme" | "block" => Some("Storage"),
+        "sound" => Some("Audio"),
+        "video4linux" => Some("Camera"),
+        "bluetooth" => Some("Bluetooth"),
+        _ => None,
+    };
+    if let Some(w) = d.class_devices.iter().find_map(|c| word(&c.class)) {
+        return w.into();
     }
     match (d.bus.as_str(), d.class_code) {
         ("pci", Some(c)) => pci_class(c).into(),
         ("usb", _) => "USB device".into(),
-        (b, _) => sanitize_inline(b, 16),
+        (b, _) => {
+            let other = d.class_devices.iter().map(|c| c.class.as_str()).find(|c| !matches!(*c, "wakeup" | "pci_bus"));
+            sanitize_inline(other.unwrap_or(b), 16)
+        }
     }
 }
 
@@ -210,6 +266,14 @@ fn issue_word(k: DeviceIssueKind) -> &'static str {
     }
 }
 
+fn issue_color(k: DeviceIssueKind, t: &Tokens) -> egui::Color32 {
+    match k {
+        DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed => t.crit,
+        _ if is_problem(k) => t.warn,
+        _ => t.info,
+    }
+}
+
 fn is_problem(k: DeviceIssueKind) -> bool {
     matches!(
         k,
@@ -218,6 +282,23 @@ fn is_problem(k: DeviceIssueKind) -> bool {
             | DeviceIssueKind::FirmwareLoadFailed
             | DeviceIssueKind::SuspectedConflict
     )
+}
+
+fn count_problems(a: &DeviceAnalysis) -> usize {
+    a.findings.iter().filter(|f| is_problem(f.kind)).count()
+}
+
+/// The number of problems found, unless that is none and the kernel log could not be read: failed loads are only seen
+/// there, so "no problems" would be a guess.
+fn known_problems(found: usize, log_gap: Option<&Missing>) -> Result<usize, Missing> {
+    match log_gap {
+        Some(m) if found == 0 => Err(m.clone()),
+        _ => Ok(found),
+    }
+}
+
+fn badge_for(problems: usize) -> Option<Badge> {
+    u32::try_from(problems).ok().filter(|n| *n > 0).map(Badge::Count)
 }
 
 fn names_in(subject: &str) -> Vec<&str> {
@@ -236,7 +317,20 @@ fn no_candidates(modalias: &Reading<String>, list_read: bool) -> Missing {
     }
 }
 
-/// Turns a scan into table rows with the findings linked to them. Pure.
+/// Where a row stands before the user sorts the list: what is wrong first, then what a person plugs in or
+/// buys, and the firmware's own objects, of which a computer has hundreds, last.
+fn row_order(r: &Row) -> (u8, u8, String) {
+    let issue = r.issues.first().map_or(u8::MAX, |k| issue_rank(*k));
+    let bus = match r.key.split(':').next().unwrap_or_default() {
+        "pci" => 0,
+        "usb" => 1,
+        "acpi" | "platform" | "pnp" => 3,
+        _ => 2,
+    };
+    (issue, bus, r.device.to_lowercase())
+}
+
+/// Turns a scan into table rows with the findings linked to them, in [`row_order`]. Pure.
 fn build_rows(data: &DevicesData) -> Vec<Row> {
     let snap = &data.snapshot;
     let an = &data.analysis;
@@ -254,7 +348,10 @@ fn build_rows(data: &DevicesData) -> Vec<Row> {
         let module: Reading<String> = match (&d.binding, &module_name, &candidates) {
             (_, Some(m), _) => Reading::Value(m.clone()),
             (DriverBinding::Bound { .. }, None, _) => Reading::Value("built in".into()),
-            (_, _, Some((c, true))) if !c.is_empty() => Reading::Value(format!("{} (not loaded)", c[0])),
+            (DriverBinding::Unbound { candidates, candidates_known: true }, ..) if !candidates.is_empty() => {
+                let c = &candidates[0];
+                Reading::Value(format!("{} ({})", c.module, if c.loaded { "loaded" } else { "not loaded" }))
+            }
             (_, _, Some((_, known))) => Reading::Unavailable(no_candidates(&d.modalias, *known)),
             _ => Reading::Unavailable(Missing::not_present("no module claims this device")),
         };
@@ -332,7 +429,7 @@ fn build_rows(data: &DevicesData) -> Vec<Row> {
         if !linked {
             let (class, device) = match f.kind {
                 DeviceIssueKind::KernelTaint => ("Kernel", "Kernel taint".to_string()),
-                _ => ("Kernel module", sanitize_inline(&f.subject, 60)),
+                _ => ("Module", sanitize_inline(&f.subject, 60)),
             };
             rows.push(Row {
                 key: format!("finding:{fi}"),
@@ -355,6 +452,7 @@ fn build_rows(data: &DevicesData) -> Vec<Row> {
         r.issues.sort_by_key(|k| issue_rank(*k));
         r.issues.dedup();
     }
+    rows.sort_by_cached_key(row_order);
     rows
 }
 
@@ -364,14 +462,26 @@ fn driver_cell(ui: &mut Ui, r: &Row) {
         Driver::Bound(d) => {
             ui.add(egui::Label::new(RichText::new(sanitize_inline(d, 40)).color(t.text)).truncate());
         }
-        Driver::None if r.device_index.is_some() => {
+        Driver::None if r.issues.contains(&DeviceIssueKind::NoDriver) => {
             ui.label(RichText::new("none bound").color(t.warn)).on_hover_text("No driver is bound to this device.");
+        }
+        Driver::None if r.device_index.is_some() => {
+            ui.label(RichText::new("none").color(t.text_dim)).on_hover_text("No driver is bound; none is expected.");
         }
         Driver::None => {}
     }
 }
 
 fn module_cell(ui: &mut Ui, r: &Row) {
+    // most drivers have the name of their module: said once, the few that differ stand out
+    if let (Driver::Bound(d), Some(m)) = (&r.driver, &r.module_name)
+        && d == m
+    {
+        let t = theme::current(ui.ctx()).tokens;
+        ui.label(RichText::new("same").color(t.text_faint))
+            .on_hover_text(format!("The module has the name of the driver: {}", sanitize_inline(m, 40)));
+        return;
+    }
     reading_label(ui, &r.module, &StateHints::thing("kernel module"), |v| sanitize_inline(v, 40));
 }
 
@@ -409,13 +519,7 @@ fn state_cell(ui: &mut Ui, r: &Row) {
         return;
     }
     let Some(k) = r.issues.first() else { return };
-    let color = if matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed) {
-        t.crit
-    } else if is_problem(*k) {
-        t.warn
-    } else {
-        t.info
-    };
+    let color = issue_color(*k, &t);
     // the count of further issues keeps its room; the word truncates in what is left
     let more = r.issues.len() - 1;
     if more == 0 {
@@ -428,7 +532,10 @@ fn state_cell(ui: &mut Ui, r: &Row) {
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| state_word(ui, *k, color),
     );
-    ui.label(RichText::new(format!("+{more}")).color(t.text_faint));
+    ui.label(RichText::new(format!("+{more}")).color(t.text_faint)).on_hover_ui(|ui| {
+        let words: Vec<&str> = r.issues.iter().skip(1).map(|k| issue_word(*k)).collect();
+        ui.label(format!("Also: {}", words.join(", ")));
+    });
 }
 
 fn state_word(ui: &mut Ui, k: DeviceIssueKind, color: egui::Color32) {
@@ -436,15 +543,15 @@ fn state_word(ui: &mut Ui, k: DeviceIssueKind, color: egui::Color32) {
         .on_hover_text(format!("{}\nSee the detail panel for the evidence and the proposed change.", issue_word(k)));
 }
 
-/// Which columns go first on a narrow list: Version, Firmware, Class, Module, Address, Driver. Device and
-/// State always stay; everything dropped is in the details panel.
-const COLUMN_PRIORITIES: [u8; 8] = [u8::MAX, 3, 5, 6, 4, 2, 1, u8::MAX];
+/// Which columns go first on a narrow list: Module (which mostly repeats the driver), Version, Firmware, Class,
+/// Address, Driver. Device and State always stay; everything dropped is in the details panel.
+const COLUMN_PRIORITIES: [u8; 8] = [u8::MAX, 4, 5, 6, 1, 3, 2, u8::MAX];
 
 /// The name is what a device is found by: the other columns go before it gets narrower than this.
-const COLUMN_MIN_WIDTHS: [f32; 8] = [200.0, 72.0, 122.0, 88.0, 90.0, 84.0, 84.0, 100.0];
+const COLUMN_MIN_WIDTHS: [f32; 8] = [200.0, 72.0, 122.0, 88.0, 90.0, 100.0, 84.0, 100.0];
 
 /// How wide the columns may get on a wide window: the long names first. State takes the rest.
-const COLUMN_MAX_WIDTHS: [f32; 8] = [480.0, 130.0, 240.0, 200.0, 280.0, 150.0, 200.0, 124.0];
+const COLUMN_MAX_WIDTHS: [f32; 8] = [400.0, 110.0, 180.0, 160.0, 330.0, 130.0, 160.0, 124.0];
 
 fn columns() -> Vec<Column<Row>> {
     vec![
@@ -460,7 +567,7 @@ fn columns() -> Vec<Column<Row>> {
         },
         Column {
             title: "Class",
-            width: 60.0,
+            width: 72.0,
             cmp: Some(|a: &Row, b: &Row| a.class.cmp(&b.class)),
             cell: |ui: &mut Ui, r: &Row| {
                 let t = theme::current(ui.ctx()).tokens;
@@ -470,17 +577,19 @@ fn columns() -> Vec<Column<Row>> {
         },
         Column {
             title: "Address",
-            width: 132.0,
+            width: 124.0,
             cmp: Some(|a: &Row, b: &Row| a.addr.cmp(&b.addr)),
             cell: |ui: &mut Ui, r: &Row| {
                 let t = theme::current(ui.ctx()).tokens;
-                ui.add(egui::Label::new(RichText::new(&r.addr).monospace().color(t.text_dim)).truncate());
+                // a device without a name is called by its address, which then says nothing new
+                let color = if r.addr == r.device { t.text_faint } else { t.text_dim };
+                ui.add(egui::Label::new(RichText::new(&r.addr).monospace().color(color)).truncate());
             },
             right: false,
         },
         Column {
             title: "Driver",
-            width: 80.0,
+            width: 88.0,
             cmp: Some(|a: &Row, b: &Row| format!("{:?}", a.driver).cmp(&format!("{:?}", b.driver))),
             cell: driver_cell,
             right: false,
@@ -492,7 +601,7 @@ fn columns() -> Vec<Column<Row>> {
             cell: module_cell,
             right: false,
         },
-        Column { title: "Firmware", width: 78.0, cmp: None, cell: firmware_cell, right: false },
+        Column { title: "Firmware", width: 100.0, cmp: None, cell: firmware_cell, right: false },
         Column {
             title: "Version",
             width: 84.0,
@@ -651,26 +760,30 @@ impl DevicesView {
 
     fn start_load(&mut self, ctx: &mut ViewCtx<'_>) {
         let p = self.provider(ctx);
+        self.badge_probe.yield_to_view();
         self.load.start(&ctx.services.jobs, "devices-scan", move |cancel| p.load(cancel));
     }
 
-    fn badge(&self, ctx: &mut ViewCtx<'_>) {
-        let n = self.load.value().map_or(0, |d| d.analysis.findings.iter().filter(|f| is_problem(f.kind)).count());
-        ctx.state.set_badge(ViewId::Devices, u32::try_from(n).ok().filter(|n| *n > 0).map(Badge::Count));
+    fn badge(&mut self, ctx: &mut ViewCtx<'_>) {
+        // a scan that failed says nothing about problems: the badge stays as it was
+        if self.load.error().is_none()
+            && let Some(d) = self.load.value()
+            && let Ok(n) = known_problems(count_problems(&d.analysis), d.log_gap.as_ref())
+        {
+            ctx.state.set_badge(ViewId::Devices, badge_for(n));
+            self.badge_probe.answered(super::BADGE_DEVICES);
+        }
     }
 
     fn poll(&mut self, ctx: &mut ViewCtx<'_>) {
         if self.load.poll() {
+            self.load_error = self.load.error().cloned();
             match self.load.value() {
                 Some(d) => {
                     self.rows = build_rows(d);
                     self.ev_index = d.events.iter().enumerate().map(|(i, e)| (e.origin.clone(), i)).collect();
-                    self.load_error = None;
                 }
-                None => {
-                    self.rows.clear();
-                    self.load_error = self.load.error().cloned();
-                }
+                None => self.rows.clear(),
             }
             self.rows_dirty = true;
             self.loaded_once = true;
@@ -735,6 +848,11 @@ impl DevicesView {
         self.sync_selection_index();
     }
 
+    /// `rows` is a list that was read, now or before a refresh that failed: only then do its counts mean anything.
+    fn listed(&self) -> bool {
+        self.loaded_once && self.load.value().is_some()
+    }
+
     fn sync_selection_index(&mut self) {
         self.tstate.selected = self
             .selected
@@ -747,14 +865,10 @@ impl DevicesView {
     }
 
     fn request_apply(&mut self, ctx: &mut ViewCtx<'_>, change: &ProposedChange) {
-        let mut summary = change.description.clone();
-        if change.requires_privilege {
-            summary.push_str(" Your system password will be needed.");
-        }
         ctx.confirm(ConfirmRequest {
             id: "devices-apply".into(),
             title: "Apply this change?".into(),
-            summary,
+            summary: change.description.clone(),
             command: Some(change.display_command()),
             password: if change.requires_privilege { PasswordPrompt::Pkexec } else { PasswordPrompt::None },
             confirm_label: "Apply".into(),
@@ -782,10 +896,9 @@ impl DevicesView {
             format!("{} devices \u{b7} {kernel}{taint}", d.snapshot.devices.len())
         });
         page_header(ui, &t, "Devices", &summary, |ui| {
-            if self.load.is_loading() {
-                ui.spinner();
-            }
+            refresh_spinner(ui, self.load.is_loading() && self.listed());
             if ui.button("Refresh").on_hover_text("Reads devices, drivers and the kernel log again").clicked() {
+                self.provider(ctx).forget();
                 self.start_load(ctx);
             }
         });
@@ -794,11 +907,13 @@ impl DevicesView {
     fn filter_bar(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
         let t = ctx.tokens();
         let focus_search = ctx.state.focus_search;
+        let listed = self.listed();
+        let count = |f: fn(DeviceIssueKind) -> bool| listed.then(|| self.count(f));
         let counts = [
-            self.count(|k| k == DeviceIssueKind::NoDriver),
-            self.count(|k| matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed)),
-            self.count(|k| k == DeviceIssueKind::SuspectedConflict),
-            self.count(|k| k == DeviceIssueKind::UpdateAvailable),
+            count(|k| k == DeviceIssueKind::NoDriver),
+            count(|k| matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed)),
+            count(|k| k == DeviceIssueKind::SuspectedConflict),
+            count(|k| k == DeviceIssueKind::UpdateAvailable),
         ];
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -809,27 +924,26 @@ impl DevicesView {
                 r.request_focus();
             }
             changed |= r.changed();
-            let chips: [(&str, &mut bool, usize); 4] = [
+            let chips: [(&str, &mut bool, Option<usize>); 4] = [
                 ("No driver bound", &mut self.f_nodriver, counts[0]),
                 ("Load failures", &mut self.f_load, counts[1]),
                 ("Suspected conflicts", &mut self.f_conflict, counts[2]),
                 ("Updates available", &mut self.f_update, counts[3]),
             ];
             for (label, on, count) in chips {
-                if toggle_chip(ui, &t, label, *on, Some(count)).clicked() {
+                let r = ui.add_enabled(listed, toggle_button(&t, label, *on, count));
+                if r.on_disabled_hover_text("The device list has not been read").clicked() {
                     *on = !*on;
                     changed = true;
                 }
             }
+            // a list without a match has the same button under its sentence
+            let nothing = listed && self.table.is_empty();
             if (self.f_nodriver || self.f_load || self.f_conflict || self.f_update || !self.search.is_empty())
+                && !nothing
                 && ui.button("Clear filters").clicked()
             {
-                self.f_nodriver = false;
-                self.f_load = false;
-                self.f_conflict = false;
-                self.f_update = false;
-                self.search.clear();
-                changed = true;
+                self.clear_filters();
             }
         });
         if changed {
@@ -838,18 +952,31 @@ impl DevicesView {
         }
     }
 
+    fn clear_filters(&mut self) {
+        self.f_nodriver = false;
+        self.f_load = false;
+        self.f_conflict = false;
+        self.f_update = false;
+        self.search.clear();
+        self.rows_dirty = true;
+        self.to_list = true;
+    }
+
     /// Draws the list. Returns `true` when the user clicked a row.
-    fn table_area(&mut self, ui: &mut Ui) -> bool {
-        if self.load.is_loading() && !self.loaded_once {
+    fn table_area(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
+        if self.load.is_loading() && !self.listed() {
             ui.add_space(16.0);
             crate::widgets::loading(ui, "Reading the device list\u{2026}");
             return false;
         }
-        if let Some(m) = &self.load_error {
+        if let Some(m) = self.load_error.as_ref().filter(|_| self.load.value().is_none()) {
             ui.add_space(8.0);
             state_label(ui, &describe_missing(m, &StateHints::thing("device list")));
             if !m.detail.is_empty() {
                 caption(ui, sanitize_inline(&m.detail, 240));
+            }
+            if ui.button("Try again").clicked() {
+                self.start_load(ctx);
             }
             return false;
         }
@@ -860,7 +987,10 @@ impl DevicesView {
         }
         if self.table.is_empty() {
             ui.add_space(8.0);
-            caption(ui, "No device matches the filters.");
+            ui.label("No device matches the search and filters.");
+            if ui.button("Clear search and filters").clicked() {
+                self.clear_filters();
+            }
             return false;
         }
         let r = ui
@@ -903,8 +1033,12 @@ impl DevicesView {
         let blocker = self.provider.as_ref().and_then(|p| p.apply_blocker());
         let mut to_apply: Option<ProposedChange> = None;
         let busy = self.running.is_some();
+        let hidden = self.tstate.selected.is_none();
 
         egui::ScrollArea::vertical().id_salt("devices-detail").auto_shrink([false, false]).show(ui, |ui| {
+            if hidden {
+                hidden_note(ui);
+            }
             ui.add(egui::Label::new(RichText::new(&row.device).text_style(theme::section_style())).wrap());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&row.class).color(t.text_dim));
@@ -915,19 +1049,15 @@ impl DevicesView {
             if !row.issues.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for k in &row.issues {
-                        let c = if matches!(k, DeviceIssueKind::ModuleLoadFailed | DeviceIssueKind::FirmwareLoadFailed)
-                        {
-                            t.crit
-                        } else if is_problem(*k) {
-                            t.warn
-                        } else {
-                            t.info
-                        };
-                        tag(ui, issue_word(*k), c, "A finding of the analysis");
+                        tag(ui, issue_word(*k), issue_color(*k, &t), "A finding of the analysis");
                     }
                 });
             }
-            ui.add_space(6.0);
+            // what is wrong comes before what could be done about it
+            for f in &findings {
+                ui.add_space(8.0);
+                finding_card(ui, ctx, &t, &f.finding);
+            }
             let proposals: Vec<&ProposedChange> = findings.iter().flat_map(|f| f.proposed.iter()).collect();
             if !proposals.is_empty() {
                 ui.add_space(8.0);
@@ -993,51 +1123,30 @@ impl DevicesView {
             }
             if self.running.is_some() {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::widgets::spinner(ui);
                     caption(ui, "Applying\u{2026}");
                 });
             }
-            for f in &findings {
-                ui.add_space(8.0);
-                finding_card(ui, ctx, &t, &f.finding);
-            }
-
             if !related.is_empty() {
                 ui.add_space(8.0);
                 section_heading(ui, "Related events");
                 for (origin, e) in &related {
-                    ui.horizontal_wrapped(|ui| {
-                        match e {
-                            Some(e) => {
-                                severity_dot(ui, e.severity);
-                                ui.label(
-                                    RichText::new(format_utc_clock(e.ts.wall_ms))
-                                        .monospace()
-                                        .color(t.text_faint)
-                                        .size(theme::SIZE_CAPTION),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(sanitize_inline(&e.message, 140)).size(theme::SIZE_CAPTION + 0.5),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            None => {
-                                ui.label(RichText::new("event no longer in the log").color(t.text_faint));
-                            }
-                        }
-                        ctx.evidence_link(ui, "open event", &EvidenceTarget::Event(origin.clone()));
-                    });
+                    event_line(ui, ctx, origin, e.as_ref());
                 }
             }
 
+            if device.is_none() && module.is_none() && updates.is_empty() {
+                return;
+            }
             ui.add_space(8.0);
             egui::CollapsingHeader::new(RichText::new("Device details").strong()).default_open(true).show(ui, |ui| {
                 if let Some(d) = &device {
-                    kv(ui, &t, "Modalias", |ui| {
-                        reading_label(ui, &d.modalias, &StateHints::thing("modalias"), |v| sanitize_inline(v, 90));
-                    });
+                    match &d.modalias {
+                        Reading::Value(v) => kv_text(ui, &t, "Modalias", v, 120),
+                        Reading::Unavailable(m) => kv(ui, &t, "Modalias", |ui| {
+                            state_label(ui, &describe_missing(m, &StateHints::thing("modalias")));
+                        }),
+                    }
                     if let (Some(v), Some(i)) = (&d.vendor_id, &d.device_id) {
                         kv_text(ui, &t, "Vendor:device", &format!("{v}:{i}"), 20);
                     }
@@ -1139,11 +1248,13 @@ fn finding_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, f: &Finding) {
         for e in &f.evidence {
             ui.add_space(2.0);
             caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 200)));
-            ui.horizontal_wrapped(|ui| {
-                for (i, o) in e.events.iter().enumerate() {
-                    ctx.evidence_link(ui, &format!("event {}", i + 1), &EvidenceTarget::Event(o.clone()));
-                }
-            });
+            if !e.events.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, o) in e.events.iter().enumerate() {
+                        ctx.evidence_link(ui, &format!("Event {}", i + 1), &EvidenceTarget::Event(o.clone()));
+                    }
+                });
+            }
         }
         for m in &f.missing {
             caption(ui, format!("Missing: {}", sanitize_inline(m, 200)));
@@ -1159,19 +1270,6 @@ impl View for DevicesView {
         ViewId::Devices
     }
 
-    fn accepts_global_search(&self) -> bool {
-        true
-    }
-
-    fn set_global_search(&mut self, query: &str, _ctx: &mut ViewCtx<'_>) {
-        self.search = query.chars().take(200).collect();
-        self.rows_dirty = true;
-    }
-
-    fn global_search_text(&self) -> Option<String> {
-        Some(self.search.clone())
-    }
-
     fn on_show(&mut self, ctx: &mut ViewCtx<'_>) {
         self.start_load(ctx);
     }
@@ -1181,12 +1279,8 @@ impl View for DevicesView {
     fn background_tick(&mut self, ctx: &mut ViewCtx<'_>) {
         let p = self.provider(ctx);
         let mut probe = std::mem::take(&mut self.badge_probe);
-        probe.tick(ctx, ViewId::Devices, super::BADGE_REFRESH_SLOW, move |_| {
-            Some(Box::new(move |cancel| {
-                let d = p.load(cancel)?;
-                let n = d.analysis.findings.iter().filter(|f| is_problem(f.kind)).count();
-                Ok(u32::try_from(n).ok().filter(|n| *n > 0).map(Badge::Count))
-            }))
+        probe.tick(ctx, ViewId::Devices, super::BADGE_DEVICES, move |_| {
+            Some(Box::new(move |cancel| p.problems(cancel).map(badge_for)))
         });
         self.badge_probe = probe;
     }
@@ -1198,17 +1292,34 @@ impl View for DevicesView {
         }
         let t = ctx.tokens();
         page_scroll(ui, "devices-page", 440.0, |ui| {
+            ui.add_space(theme::SPACE);
             self.header(ui, ctx);
             ui.add_space(4.0);
             self.filter_bar(ui, ctx);
             ui.add_space(4.0);
+            if let Some(d) = self.load.value() {
+                if let Some(m) = &self.load_error {
+                    super::services::ui::earlier_result(ui, &t, m);
+                    ui.add_space(4.0);
+                }
+                if let Some(m) = &d.log_gap {
+                    let why = sanitize_inline(&m.to_string(), 240);
+                    let text = format!(
+                        "Failed firmware and module loads are not listed: the kernel log could not be read. {why}"
+                    );
+                    super::services::ui::notice(ui, t.warn, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap())
+                    });
+                    ui.add_space(4.0);
+                }
+            }
             let name =
                 self.selected.as_ref().and_then(|k| self.rows.iter().find(|r| &r.key == k)).map(|r| r.device.clone());
             let layout = MasterDetail::new("devices", name.as_deref()).panel_width(272.0).min_list_width(520.0);
             let to_list = std::mem::take(&mut self.to_list);
             master_detail(ui, &t, layout, |ui, pane, details| match pane {
                 Pane::List => {
-                    if self.table_area(ui) {
+                    if self.table_area(ui, ctx) {
                         details.open();
                     }
                 }

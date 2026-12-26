@@ -101,10 +101,34 @@ pub const MSAA: [u32; 4] = [1, 2, 4, 8];
 /// Range of the frame count of a custom benchmark.
 pub const FRAMES_RANGE: std::ops::RangeInclusive<u32> = 300..=36_000;
 
-/// Text of a shadow choice, for example `Key + rims 2048 px`.
+/// Text of a shadow choice, for example `Key light 2048 px`.
 #[must_use]
 pub fn shadow_name(s: ShadowSettings) -> String {
-    format!("{} {} px", if s.key_and_rims { "Key + rims" } else { "Key" }, s.resolution)
+    format!("{} {} px", if s.key_and_rims { "Key + rims" } else { "Key light" }, s.resolution)
+}
+
+/// A number with its thousands marked: `36,000`.
+#[must_use]
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// An estimated amount of memory, no more exact than an estimate is: `250 MiB`, `1.3 GiB`.
+#[must_use]
+pub fn rough_bytes(bytes: u64) -> String {
+    let tens = (bytes as f64 / (10.0 * 1_048_576.0)).round() as u64;
+    match tens {
+        1..100 => format!("{} MiB", tens * 10),
+        _ => crate::units::format_bytes(bytes as f64),
+    }
 }
 
 /// Text of a reflection choice.
@@ -268,16 +292,31 @@ impl UiSettings {
     #[must_use]
     pub fn summary(&self) -> String {
         let q = &self.quality;
-        format!(
-            "{} \u{b7} {} strands \u{b7} simulation {} \u{b7} shadows {} \u{b7} reflections {} \u{b7} lighting {} \u{b7} MSAA \u{d7}{}",
+        let parts = [
             resolution_name(q.width, q.height),
-            q.density.name(),
-            sim_name(q.sim).to_lowercase(),
-            shadow_name(q.shadows),
-            reflection_name(q.reflection).to_lowercase(),
-            lighting_name(q.lighting).to_lowercase(),
-            q.msaa
-        )
+            format!("{} strand density", q.density.name().to_lowercase()),
+            match q.sim {
+                SimMode::Off => "no simulation",
+                SimMode::Guard => "outer barbs simulated",
+                SimMode::Full => "all barbs simulated",
+            }
+            .to_string(),
+            format!(
+                "{} shadows of {} px",
+                if q.shadows.key_and_rims { "key and rim light" } else { "key light" },
+                q.shadows.resolution
+            ),
+            match q.reflection {
+                ReflectionMode::Off => "no reflections",
+                ReflectionMode::Body => "body reflections",
+                ReflectionMode::BodyAndFur => "body and barb reflections",
+            }
+            .to_string(),
+            format!("{} lighting", lighting_name(q.lighting).to_lowercase()),
+            format!("MSAA \u{d7}{}", q.msaa),
+        ];
+        // commas, not dots: this wraps, and a line must not start with a dot
+        parts.join(", ")
     }
 }
 
@@ -387,5 +426,20 @@ mod tests {
             }
         }
         assert!(UiSettings::default().vram_estimate() > 0);
+    }
+
+    #[test]
+    fn numbers_read_as_text() {
+        for (n, text) in [(0, "0"), (999, "999"), (1800, "1,800"), (600_000, "600,000"), (1_234_567, "1,234,567")] {
+            assert_eq!(grouped(n), text);
+        }
+        let mib = 1_048_576;
+        for (bytes, text) in [(248 * mib, "250 MiB"), (12 * mib, "10 MiB"), (3 * mib, "3.0 MiB")] {
+            assert_eq!(rough_bytes(bytes), text);
+        }
+        assert_eq!(rough_bytes(1300 * mib), "1.3 GiB");
+        assert_eq!(rough_bytes(998 * mib), "998.0 MiB");
+        let text = UiSettings::default().summary();
+        assert!(text.contains("strand density") && text.contains("key light shadows of"), "{text}");
     }
 }

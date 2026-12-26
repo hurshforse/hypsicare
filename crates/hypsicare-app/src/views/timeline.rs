@@ -19,17 +19,15 @@ use crate::services::jobs::{Async, AsyncStatus};
 use crate::state::ExportEntry;
 use crate::theme;
 use crate::units::{format_hms_short, format_utc_clock, format_utc_datetime};
-use crate::widgets::chips::verdict_chip;
 use crate::widgets::{
     StateHints, caption, chip, describe_missing, page_header, sanitize_inline, severity_dot, state_label, text_width,
+    verdict_chip_short,
 };
 use egui::{RichText, Ui};
 use hypsicare_analyze::query::{MetricEntry, SessionSummary, TestState};
 use hypsicare_analyze::timeline::{EventLaneMode, RecordingState, Timeline, TimelineRequest, build_timeline};
 use hypsicare_analyze::{AnalyzeError, Query, Scope};
-use hypsicare_core::{
-    CancelToken, EventOrigin, MetricId, Missing, Paths, SessionId, Severity, TimeRange, Unavailable, Verdict,
-};
+use hypsicare_core::{CancelToken, EventOrigin, MetricId, Missing, Paths, SessionId, Severity, TimeRange, Unavailable};
 use hypsicare_store::{SessionState, Store};
 use lanes::{LaneOptions, LaneState, Picked};
 use std::sync::Arc;
@@ -178,16 +176,25 @@ struct Ask {
 
 /// Severity floors the picker offers.
 const SEVERITY_CHOICES: [(Severity, &str); 5] = [
-    (Severity::Info, "Info and worse"),
-    (Severity::Notice, "Notice and worse"),
-    (Severity::Warning, "Warning and worse"),
-    (Severity::Error, "Error and worse"),
-    (Severity::Critical, "Critical and worse"),
+    (Severity::Info, "Info or worse"),
+    (Severity::Notice, "Notice or worse"),
+    (Severity::Warning, "Warning or worse"),
+    (Severity::Error, "Error or worse"),
+    (Severity::Critical, "Critical or worse"),
 ];
 
 /// The word for a severity floor, as used in "at Warning or worse".
 fn floor_name(floor: Severity) -> &'static str {
-    SEVERITY_CHOICES.iter().find(|c| c.0 == floor).map_or("Warning", |c| c.1.trim_end_matches(" and worse"))
+    SEVERITY_CHOICES.iter().find(|c| c.0 == floor).map_or("Warning", |c| c.1.trim_end_matches(" or worse"))
+}
+
+/// A stretch of time in words: `850 ms`, `9 s`, `12 min 4 s`, `1 h 23 min`.
+pub(crate) fn span_text(ms: i64) -> String {
+    match ms.max(0) {
+        ms @ 0..1000 => format!("{ms} ms"),
+        ms @ 1000..60_000 => format!("{} s", ms / 1000),
+        ms => format_hms_short(ms.unsigned_abs() / 1000),
+    }
 }
 
 /// How many events of the loaded lane lie in `window`, in words, and whether that is exactly one. A lane that
@@ -222,7 +229,7 @@ pub struct TimelineView {
     catalogue: Async<Vec<MetricEntry>>,
     catalogue_for: Option<SessionId>,
     /// The loaded lanes with the severity floor they were read with (the picker may already say another).
-    timeline: Async<(Severity, Timeline)>,
+    timeline: Async<(Severity, Arc<Timeline>)>,
     asked: Option<Ask>,
     asked_at: f64,
     session: Option<SessionId>,
@@ -418,6 +425,7 @@ impl TimelineView {
         let window = TimeRange::new(range.start_ms.saturating_sub(pad), range.end_ms.saturating_add(pad));
         let window = window.intersect(&span).unwrap_or(span);
         self.lanes.show_range(window, (span.start_ms as f64, span.end_ms as f64));
+        self.lanes.picked = None;
         self.query_range = Some(window);
         self.selection = range.intersect(&span);
         ctx.state.time_selection = self.selection;
@@ -447,8 +455,9 @@ impl TimelineView {
             req.metrics = ask.metrics.clone();
             let data = self.provider(ctx);
             let floor = ask.min_severity;
-            self.timeline
-                .start(&ctx.services.jobs, "timeline-lanes", move |c| data.timeline(&req, c).map(|tl| (floor, tl)));
+            self.timeline.start(&ctx.services.jobs, "timeline-lanes", move |c| {
+                data.timeline(&req, c).map(|tl| (floor, Arc::new(tl)))
+            });
             self.asked = Some(ask);
             self.asked_at = now;
         }
@@ -488,7 +497,7 @@ impl TimelineView {
                 .find(|s| Some(&s.id) == current.as_ref())
                 .map_or_else(|| "none".to_string(), session_label);
             let mut picked: Option<SessionId> = None;
-            labelled_combo(ui, "Recording", 300.0, shown, |ui| {
+            labelled_combo(ui, "Recording", 320.0, shown, |ui| {
                 for s in &sessions {
                     let is = Some(&s.id) == current.as_ref();
                     if crate::widgets::selectable_label(ui, is, session_label(s)).clicked() {
@@ -500,7 +509,7 @@ impl TimelineView {
                 self.choose_session(ctx, id);
             }
             let before = self.min_severity;
-            let name = SEVERITY_CHOICES.iter().find(|c| c.0 == self.min_severity).map_or("Warning and worse", |c| c.1);
+            let name = SEVERITY_CHOICES.iter().find(|c| c.0 == self.min_severity).map_or("Warning or worse", |c| c.1);
             labelled_combo(ui, "Events", 150.0, name.to_string(), |ui| {
                 for (sev, label) in SEVERITY_CHOICES {
                     crate::widgets::selectable_value(ui, &mut self.min_severity, sev, label);
@@ -519,6 +528,7 @@ impl TimelineView {
             egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let wide = (ui.ctx().content_rect().width() - 40.0).min(340.0);
         let (button, _) = egui::containers::menu::MenuButton::new(label).config(config).ui(ui, |ui| {
+            crate::widgets::menu_controls_style(ui);
             ui.set_min_width(wide);
             ui.add(
                 egui::TextEdit::singleline(&mut self.metric_filter)
@@ -566,7 +576,8 @@ impl TimelineView {
                     self.metrics.push(m);
                 }
             }
-            if ui.button("Clear all").clicked() {
+            // in a row of its own: across the whole menu it would look like the search field
+            if ui.horizontal(|ui| ui.button("Clear all")).inner.clicked() {
                 self.metrics_touched = true;
                 self.metrics.clear();
             }
@@ -607,14 +618,19 @@ impl TimelineView {
                 self.query_range = None;
                 changed = true;
             }
+            let to_selection = ui
+                .add_enabled(self.selection.is_some(), egui::Button::new("Zoom to selection"))
+                .on_disabled_hover_text("Drag across the lanes to select a range first");
+            if to_selection.clicked()
+                && let Some(sel) = self.selection
+            {
+                self.lanes.show_range(sel, bounds);
+                changed = true;
+            }
             if changed {
                 self.view_changed_at = Some(ui.input(|i| i.time));
             }
         });
-        caption(
-            ui,
-            "Drag across the lanes to select a range. Ctrl+scroll zooms; scroll sideways or drag with the right button to pan; click a mark for its details.",
-        );
     }
 
     /// The plain answer before the lanes: the time on screen and what it holds.
@@ -632,7 +648,7 @@ impl TimelineView {
             "Showing {} to {} UTC ({})",
             format_utc_clock(seen.start_ms),
             format_utc_clock(seen.end_ms),
-            format_hms_short((seen.len_ms() / 1000).max(0) as u64),
+            span_text(seen.len_ms()),
         );
         let read = tl.range.start_ms <= seen.start_ms.saturating_add(5)
             && tl.range.end_ms >= seen.end_ms.saturating_sub(if at_end { slack } else { 5 });
@@ -674,48 +690,44 @@ impl TimelineView {
         crate::widgets::summary_line(ui, text);
     }
 
-    fn selection_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, span: TimeRange) {
-        let t = ctx.tokens();
-        let Some(sel) = self.selection else {
-            caption(ui, "No range selected. Drag across the lanes to select one.");
-            return;
-        };
-        card(ui, &t, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Selected").strong());
-                ui.label(format!(
-                    "{} to {} UTC ({})",
-                    format_utc_clock(sel.start_ms),
-                    format_utc_clock(sel.end_ms),
-                    format_hms_short((sel.len_ms() / 1000).max(0) as u64)
-                ));
-                if ui.button("Zoom to selection").clicked() {
-                    self.lanes.show_range(sel, (span.start_ms as f64, span.end_ms as f64));
-                    self.view_changed_at = Some(ui.input(|i| i.time));
-                }
-                if ui.button("Clear selection").clicked() {
-                    self.selection = None;
-                    ctx.state.time_selection = None;
-                }
-                ui.separator();
-                if ui.button("Export selection").on_hover_text("Collect this range for a file export").clicked() {
-                    self.hand_off(ctx, sel, ViewId::Export);
-                }
-                if ui
-                    .button("Share selection")
-                    .on_hover_text("Collect this range to share with an AI assistant")
-                    .clicked()
-                {
-                    self.hand_off(ctx, sel, ViewId::AiAccess);
-                }
-                if ui
-                    .button("Create incident report")
-                    .on_hover_text("Analyse what happened around this range")
-                    .clicked()
-                {
-                    self.hand_off(ctx, sel, ViewId::Incident);
-                }
-            });
+    /// The strip above the lanes: the picked item, else the selected range with what can be done with it, else what
+    /// the lanes answer to. A click or a drag in the lanes shows its effect here, in sight.
+    fn strip(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
+        let rows = selection_rows(ui);
+        let mut strip = strip_ui(ui, ctx, rows, LANES_HINT);
+        if self.lanes.picked.is_some() {
+            picked_item(&mut strip, ctx, &mut self.lanes, rows);
+        } else if let Some(sel) = self.selection {
+            self.selection_row(&mut strip, ctx, sel);
+        } else {
+            strip_hint(&mut strip, LANES_HINT);
+        }
+    }
+
+    fn selection_row(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, sel: TimeRange) {
+        let range = format!(
+            "{} to {} UTC ({})",
+            format_utc_clock(sel.start_ms),
+            format_utc_clock(sel.end_ms),
+            span_text(sel.len_ms())
+        );
+        ui.horizontal_wrapped(|ui| {
+            let named = text_width(ui, WIDEST_SELECTION, &egui::TextStyle::Body) <= ui.available_width();
+            ui.label(if named { format!("Selected {range}") } else { range });
+            let [clear, export, share, incident] = SELECTION_ACTIONS;
+            if ui.button(clear).clicked() {
+                self.selection = None;
+                ctx.state.time_selection = None;
+            }
+            if ui.button(export).on_hover_text("Collect this range for a file export").clicked() {
+                self.hand_off(ctx, sel, ViewId::Export);
+            }
+            if ui.button(share).on_hover_text("Collect this range to share with an AI assistant").clicked() {
+                self.hand_off(ctx, sel, ViewId::AiAccess);
+            }
+            if ui.button(incident).on_hover_text("Analyse what happened around this range").clicked() {
+                self.hand_off(ctx, sel, ViewId::Incident);
+            }
         });
     }
 
@@ -798,12 +810,8 @@ impl TimelineView {
                 self.answer(ui, floor, &tl, span, live);
                 ui.add_space(theme::SPACE / 2.0);
                 self.zoom_bar(ui, &tl, span);
-                ui.add_space(theme::SPACE / 2.0);
+                self.strip(ui, ctx);
                 self.lane_stack(ui, ctx, floor, &tl, span);
-                ui.add_space(theme::SPACE);
-                self.selection_bar(ui, ctx, span);
-                ui.add_space(theme::SPACE / 2.0);
-                picked_card(ui, ctx, &mut self.lanes);
                 self.notes(ui, &tl);
                 self.refine(ui, tl.range, span);
             }
@@ -821,14 +829,13 @@ impl TimelineView {
     }
 
     fn lane_stack(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, floor: Severity, tl: &Timeline, span: TimeRange) {
-        let events_empty = format!("No events at {} or worse", floor_name(floor));
+        let events_empty = format!("no events at {} or worse here", floor_name(floor));
         let opts = LaneOptions {
             id: "timeline",
             prefs: ctx.prefs(),
             bounds: (span.start_ms as f64, span.end_ms as f64),
             // taller graphs where the window has the room
-            graph_height: ((ui.ctx().content_rect().height() - 520.0) / tl.lanes.metrics.len().max(1) as f32)
-                .clamp(88.0, 160.0),
+            graph_height: lanes::graph_height(tl, ui.ctx().content_rect().height() - 520.0),
             selection: self.selection,
             interactive: true,
             marker: None,
@@ -843,6 +850,7 @@ impl TimelineView {
         }
         if let Some(r) = out.brushed {
             self.selection = Some(r);
+            self.lanes.picked = None;
             ctx.state.time_selection = Some(r);
         }
     }
@@ -853,12 +861,14 @@ impl TimelineView {
             caption(ui, format!("Missing: {}", sanitize_inline(m, 240)));
         }
         if tl.skipped_frames > 0 {
-            caption(ui, format!("{} damaged records were skipped while reading.", tl.skipped_frames));
+            let skipped = crate::widgets::count(tl.skipped_frames, "damaged record was", "damaged records were");
+            caption(ui, format!("{skipped} skipped while reading."));
         }
         if tl.clamped {
             caption(ui, "The requested range was clipped to the recording.");
         }
-        if self.timeline.is_loading() {
+        // a live recording is read again every few seconds, which is over at once
+        if self.timeline.is_loading() && ui.input(|i| i.time) - self.asked_at > 1.0 {
             caption(ui, "Refreshing…");
         }
     }
@@ -876,78 +886,147 @@ impl TimelineView {
     }
 }
 
-/// The card of the item picked in the lanes, with links to where it lives. Shown under the lane stack.
-pub(crate) fn picked_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, lanes: &mut LaneState) {
-    let Some(p) = lanes.picked.clone() else { return };
+/// What the lanes of the Timeline answer to.
+const LANES_HINT: &str = "Drag across the lanes to select a range. Ctrl+scroll zooms; scroll sideways or drag with the right button to pan; click a mark for its details.";
+/// What can be done with a selected range.
+const SELECTION_ACTIONS: [&str; 4] =
+    ["Clear selection", "Export selection", "Share selection", "Create incident report"];
+/// As wide as the text of a selection gets.
+const WIDEST_SELECTION: &str = "Selected 00:00:00 to 00:00:00 UTC (00 min 00 s)";
+/// The space inside the strip above the lanes.
+const STRIP_PAD: egui::Vec2 = egui::vec2(10.0, 5.0);
+
+/// How many rows of buttons a selected range takes in the strip, at this width.
+fn selection_rows(ui: &Ui) -> usize {
+    let room = ui.available_width() - 2.0 * STRIP_PAD.x;
+    let spacing = ui.spacing();
+    let width = |text: &str| text_width(ui, text, &egui::TextStyle::Body).ceil() + 1.0;
+    let buttons = SELECTION_ACTIONS.iter().map(|a| width(a) + 2.0 * spacing.button_padding.x);
+    let (mut rows, mut used) = (1, 0.0_f32);
+    for w in std::iter::once(width(WIDEST_SELECTION).min(room)).chain(buttons) {
+        if used > 0.0 && used + spacing.item_spacing.x + w > room {
+            rows += 1;
+            used = w;
+        } else {
+            used += w + if used > 0.0 { spacing.item_spacing.x } else { 0.0 };
+        }
+    }
+    rows
+}
+
+/// The strip above a lane stack, to be filled by [`picked_item`], [`strip_hint`] or the view. Its height follows from
+/// the width, the `rows` and the `hint` alone, never from what is in it, so that the lanes do not move under the
+/// pointer when something is picked or selected.
+pub(crate) fn strip_ui(ui: &mut Ui, ctx: &ViewCtx<'_>, rows: usize, hint: &str) -> Ui {
     let t = ctx.tokens();
-    card(ui, &t, |ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if ui.button("Close").clicked() {
-                lanes.picked = None;
+    let width = ui.available_width();
+    let font = egui::FontId::proportional(theme::SIZE_CAPTION);
+    let words = ui.fonts_mut(|f| f.layout(hint.to_owned(), font, t.text_faint, width - 2.0 * STRIP_PAD.x).size().y);
+    let controls = rows as f32 * (theme::BUTTON_HEIGHT + theme::SPACE) - theme::SPACE;
+    let size = egui::vec2(width, words.ceil().max(controls) + 2.0 * STRIP_PAD.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let line = egui::Stroke::new(1.0, t.line);
+    ui.painter().rect(rect, theme::CARD_RADIUS, t.bg_raised, line, egui::StrokeKind::Inside);
+    let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(STRIP_PAD)));
+    strip.spacing_mut().item_spacing.y = theme::SPACE;
+    strip
+}
+
+/// The strip while nothing is picked: `hint` in the middle of its height.
+pub(crate) fn strip_hint(ui: &mut Ui, hint: &str) {
+    let text = RichText::new(hint).size(theme::SIZE_CAPTION).color(theme::current(ui.ctx()).tokens.text_faint);
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(text).wrap()));
+}
+
+/// The item picked in the lanes with a link to where it lives, on one row or, from two `rows` on, on two. A long
+/// title is cut; the tooltip has the whole.
+pub(crate) fn picked_item(ui: &mut Ui, ctx: &mut ViewCtx<'_>, lanes: &mut LaneState, rows: usize) {
+    let Some(p) = lanes.picked.clone() else { return };
+    let (facts, link) = picked_facts(&p);
+    // what the item is and where it leads stay whole at the right; its title takes the rest
+    let row = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+        let size = egui::vec2(ui.available_width(), theme::BUTTON_HEIGHT);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| add(ui));
+    };
+    let rest = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui));
+    };
+    let mut close = false;
+    if rows == 1 {
+        row(ui, &mut |ui| {
+            close = ui.button("Close").clicked();
+            if let Some((label, target)) = &link {
+                ctx.evidence_link(ui, label, target);
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| match &p {
-                Picked::Event(e) => {
-                    severity_dot(ui, e.severity);
-                    ui.label(RichText::new(sanitize_inline(&e.title, 300)).strong());
-                }
-                Picked::Test(b) => {
-                    ui.label(RichText::new(sanitize_inline(b.name.as_deref().unwrap_or("Unnamed test"), 120)).strong());
-                    match b.state {
-                        TestState::Running => {
-                            chip(ui, "Running", t.accent, false);
-                        }
-                        TestState::Unfinished => {
-                            chip(ui, "Interrupted", t.warn, false);
-                        }
-                        TestState::Finished => {
-                            verdict_chip(ui, &b.verdict);
-                        }
-                    }
-                }
-                Picked::Service(s) => {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {} to {}",
-                            sanitize_inline(&s.unit, 80),
-                            sanitize_inline(&s.from, 40),
-                            sanitize_inline(&s.to, 40)
-                        ))
-                        .strong(),
-                    );
-                }
-                Picked::Note(n) => {
-                    ui.label(RichText::new(sanitize_inline(&n.text, 300)).strong());
-                }
-                Picked::Boot(b) => {
-                    ui.label(RichText::new(format!("Boot {}", sanitize_inline(&b.label, 16))).strong());
-                }
+            caption(ui, &facts);
+            rest(ui, &mut |ui| picked_title(ui, ctx, &p));
+        });
+    } else {
+        row(ui, &mut |ui| {
+            close = ui.button("Close").clicked();
+            rest(ui, &mut |ui| picked_title(ui, ctx, &p));
+        });
+        row(ui, &mut |ui| {
+            if let Some((label, target)) = &link {
+                ctx.evidence_link(ui, label, target);
+            }
+            rest(ui, &mut |ui| {
+                let text = RichText::new(&facts).size(theme::SIZE_CAPTION).color(ctx.tokens().text_faint);
+                ui.add(egui::Label::new(text).truncate());
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            caption(ui, format!("at {} UTC", format_utc_datetime(p.at_ms())));
-            match &p {
-                Picked::Event(e) => {
-                    caption(ui, format!("source: {}", format!("{:?}", e.source).to_lowercase()));
-                    if let Some(o) = p.origin() {
-                        ctx.evidence_link(ui, "Open in Events", &EvidenceTarget::Event(o));
-                    }
-                }
-                Picked::Test(b) => {
-                    if b.state == TestState::Unfinished {
-                        caption(ui, "The recording ended while this test was running.");
-                    }
-                    if b.state == TestState::Finished && matches!(b.verdict, Verdict::ProblemsDetected { .. }) {
-                        caption(ui, format!("{} problems recorded", b.error_count));
-                    }
-                    ctx.evidence_link(ui, "Open in Results", &EvidenceTarget::TestRun(b.run.clone()));
-                }
-                Picked::Service(s) => {
-                    ctx.evidence_link(ui, "Open in Services", &EvidenceTarget::Unit(s.unit.clone()));
-                }
-                Picked::Note(_) | Picked::Boot(_) => {}
+    }
+    if close {
+        lanes.picked = None;
+    }
+}
+
+/// When a picked item was and what else is known of it, and the link to the view that shows it.
+fn picked_facts(p: &Picked) -> (String, Option<(&'static str, EvidenceTarget)>) {
+    let mut facts = format!("at {} UTC", format_utc_datetime(p.at_ms()));
+    let link = match p {
+        Picked::Event(e) => {
+            facts.push_str(&format!(" · source: {}", format!("{:?}", e.source).to_lowercase()));
+            p.origin().map(|o| ("Open in Events", EvidenceTarget::Event(o)))
+        }
+        Picked::Test(b) => {
+            if b.state == TestState::Unfinished {
+                facts.push_str(" · the recording ended while it was running");
             }
-        });
-    });
+            Some(("Open in Results", EvidenceTarget::TestRun(b.run.clone())))
+        }
+        Picked::Service(s) => Some(("Open in Services", EvidenceTarget::Unit(s.unit.clone()))),
+        Picked::Note(_) | Picked::Boot(_) => None,
+    };
+    (facts, link)
+}
+
+/// The sign and the title of a picked item on one line.
+fn picked_title(ui: &mut Ui, ctx: &ViewCtx<'_>, p: &Picked) {
+    let t = ctx.tokens();
+    let title = match p {
+        Picked::Event(e) => {
+            severity_dot(ui, e.severity);
+            sanitize_inline(&e.title, 300)
+        }
+        Picked::Test(b) => {
+            match b.state {
+                TestState::Running => chip(ui, "Running", t.accent, false),
+                TestState::Unfinished => chip(ui, "Interrupted", t.warn, false),
+                TestState::Finished => verdict_chip_short(ui, &b.verdict),
+            };
+            sanitize_inline(b.name.as_deref().unwrap_or("Unnamed test"), 120)
+        }
+        Picked::Service(s) => format!(
+            "{}: {} to {}",
+            sanitize_inline(&s.unit, 80),
+            sanitize_inline(&s.from, 40),
+            sanitize_inline(&s.to, 40)
+        ),
+        Picked::Note(n) => sanitize_inline(&n.text, 300),
+        Picked::Boot(b) => format!("Start of boot …{}", sanitize_inline(&b.label, 16)),
+    };
+    ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
 }
 
 /// A combo box with its label in front of it (above it when there is little room) and as its accessible name.

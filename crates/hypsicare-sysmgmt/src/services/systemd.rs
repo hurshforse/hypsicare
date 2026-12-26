@@ -7,10 +7,15 @@ use super::{
 use crate::common::ProposedChange;
 use crate::events::{EventQuery, EventSourceReader, JournalReader};
 use hypsicare_core::{CancelToken, CommandOutput, CommandRunner, CommandSpec, Event, Missing, Reading, Unavailable};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long the startup states of the units are used. Reading them makes the service manager read every unit file,
+/// for one to two seconds of its processor time, while the list on screen is read again every few seconds.
+const UNIT_FILES_TTL: Duration = Duration::from_secs(60);
 
 /// Properties requested from `systemctl show` for one unit.
 const DETAIL_PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,Requires,Wants,After,Before,Conflicts,RequiredBy,WantedBy,MemoryCurrent,CPUUsageNSec,TasksCurrent,NRestarts,MainPID,Result,ActiveEnterTimestampMonotonic";
@@ -19,12 +24,26 @@ const RESOURCE_PROPERTIES: &str = "Id,MemoryCurrent,CPUUsageNSec,TasksCurrent";
 const SHOW_CHUNK: usize = 40;
 const U64_MAX_TEXT: &str = "18446744073709551615";
 
+/// Whether each unit file starts at boot, by unit name.
+type StartupStates = HashMap<String, StartupState>;
+
+/// The startup states that were read, for as long as they are used.
+#[derive(Default)]
+struct KnownStates {
+    /// By scope, with when they were read.
+    by_scope: HashMap<ServiceScope, (Instant, StartupStates)>,
+    /// Counts [`ServiceManager::forget`]: an answer to a question from before it is not kept.
+    generation: u64,
+}
+
 /// [`ServiceManager`] for systemd, driven through `systemctl`.
 pub struct SystemdManager {
     runner: Arc<dyn CommandRunner>,
     unit_types: Vec<String>,
     timeout: Duration,
     control_timeout: Duration,
+    /// Not locked while systemd is asked: one scope can take seconds, and neither the other nor an action waits.
+    unit_files: Mutex<KnownStates>,
 }
 
 impl std::fmt::Debug for SystemdManager {
@@ -45,6 +64,7 @@ impl SystemdManager {
                 .collect(),
             timeout: Duration::from_secs(15),
             control_timeout: Duration::from_secs(120),
+            unit_files: Mutex::default(),
         }
     }
 
@@ -99,7 +119,38 @@ impl SystemdManager {
         Ok(out.stdout_lossy())
     }
 
-    fn unit_files(&self, scope: ServiceScope) -> Reading<HashMap<String, StartupState>> {
+    /// The units of `scope` as systemd has them loaded, without their startup state.
+    fn units(&self, scope: ServiceScope) -> Result<Vec<ServiceUnit>, Missing> {
+        let mut args = Self::base(scope);
+        args.push("--all".into());
+        args.push("--output=json".into());
+        args.extend(self.type_arg());
+        args.push("list-units".into());
+        parse_systemctl_units(&self.run_ok(args)?, scope)
+    }
+
+    /// Whether each unit starts at boot, read at most every [`UNIT_FILES_TTL`] and after an action.
+    fn unit_files(&self, scope: ServiceScope) -> Reading<StartupStates> {
+        let generation = {
+            let known = self.unit_files.lock();
+            if let Some((at, files)) = known.by_scope.get(&scope)
+                && at.elapsed() < UNIT_FILES_TTL
+            {
+                return Reading::Value(files.clone());
+            }
+            known.generation
+        };
+        let files = self.read_unit_files(scope);
+        if let Reading::Value(f) = &files {
+            let mut known = self.unit_files.lock();
+            if known.generation == generation {
+                known.by_scope.insert(scope, (Instant::now(), f.clone()));
+            }
+        }
+        files
+    }
+
+    fn read_unit_files(&self, scope: ServiceScope) -> Reading<StartupStates> {
         let mut args = Self::base(scope);
         args.push("--output=json".into());
         args.extend(self.type_arg());
@@ -377,13 +428,23 @@ impl ServiceManager for SystemdManager {
         InitSystem::Systemd
     }
 
+    fn forget(&self) {
+        let mut known = self.unit_files.lock();
+        known.generation += 1;
+        known.by_scope.clear();
+    }
+
+    /// Asks for the units only. Whether each starts at boot, which nobody asks about here, makes the service
+    /// manager read every unit file: up to two seconds of its processor time against almost none for the units.
+    fn failed_units(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>> {
+        match self.units(scope) {
+            Ok(u) => Reading::Value(u.into_iter().filter(|u| u.active.value() == Some(&ActiveState::Failed)).collect()),
+            Err(m) => Reading::Unavailable(m),
+        }
+    }
+
     fn list_units(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>> {
-        let mut args = Self::base(scope);
-        args.push("--all".into());
-        args.push("--output=json".into());
-        args.extend(self.type_arg());
-        args.push("list-units".into());
-        let mut units = match self.run_ok(args).and_then(|t| parse_systemctl_units(&t, scope)) {
+        let mut units = match self.units(scope) {
             Ok(u) => u,
             Err(m) => return Reading::Unavailable(m),
         };
@@ -529,7 +590,9 @@ impl ServiceManager for SystemdManager {
             return Err(ServiceError::ActionMismatch);
         }
         let args: Vec<String> = action.proposed.argv.iter().skip(1).cloned().collect();
-        match self.run(args, self.control_timeout, Some(cancel)) {
+        let ran = self.run(args, self.control_timeout, Some(cancel));
+        self.forget(); // it may have enabled or disabled something, whatever it reports
+        match ran {
             Ok(out) => {
                 let failure = if out.timed_out {
                     Some("timed out waiting for systemctl (an authentication dialog may be open)".to_string())
@@ -601,9 +664,95 @@ mod tests {
         assert_eq!(u[2].description, "Broken \u{1b}[31m thing", "description is data, kept verbatim");
         assert_eq!(u[4].load.value(), Some(&LoadState::Other("weird".into())));
         assert_eq!(u[4].sub.missing_reason().map(|m| m.kind), Some(Unavailable::NotPresent));
+    }
+
+    #[test]
+    fn failed_units_come_from_the_unit_list_alone() {
+        let r = scripted();
         let Reading::Value(f) = mgr(&r).failed_units(ServiceScope::System) else { panic!("unavailable") };
-        assert_eq!(f.len(), 1);
-        assert_eq!(f[0].name, "broken.service");
+        assert_eq!(f.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["broken.service"]);
+        assert_eq!(r.calls().len(), 1, "no question about unit files: {:?}", r.calls());
+        let r = Arc::new(ScriptedCommandRunner::new());
+        r.absent("systemctl");
+        assert!(mgr(&r).failed_units(ServiceScope::System).is_unavailable(), "a failed question is not 'none failed'");
+    }
+
+    #[test]
+    fn startup_states_are_read_rarely_and_again_after_an_action_or_refresh() {
+        let r = scripted();
+        r.ok("systemctl", &["restart", "--", "sshd.service"], "");
+        let m = mgr(&r);
+        let files = || r.calls().iter().filter(|c| c.last().is_some_and(|a| a == "list-unit-files")).count();
+        let first = m.list_units(ServiceScope::System);
+        assert_eq!((m.list_units(ServiceScope::System), files()), (first, 1), "the same list, one reading");
+        m.forget();
+        let _ = m.list_units(ServiceScope::System);
+        assert_eq!(files(), 2, "Refresh reads them again");
+        let request = ServiceRequest {
+            scope: ServiceScope::System,
+            unit: "sshd.service".into(),
+            op: ServiceOp::Restart,
+            now: false,
+        };
+        assert!(m.execute(&m.plan(&request).expect("plan"), &CancelToken::new()).expect("outcome").success);
+        let _ = m.list_units(ServiceScope::System);
+        assert_eq!(files(), 3, "an action may have changed them");
+    }
+
+    #[test]
+    fn startup_states_from_before_an_action_are_not_kept() {
+        let r = scripted();
+        let m = Arc::new(mgr(&r));
+        let (acting, first) = (Arc::downgrade(&m), std::sync::atomic::AtomicBool::new(true));
+        r.on_call(move |c| {
+            if c.args.last().is_some_and(|a| a == "list-unit-files")
+                && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                acting.upgrade().expect("in use").forget(); // as an action does that ends while they are being read
+            }
+        });
+        let files = || r.calls().iter().filter(|c| c.last().is_some_and(|a| a == "list-unit-files")).count();
+        for (listing, read) in [(1, 1), (2, 2), (3, 2)] {
+            assert!(m.list_units(ServiceScope::System).is_value());
+            assert_eq!(files(), read, "listing {listing}");
+        }
+    }
+
+    #[test]
+    fn a_slow_answer_for_one_scope_holds_up_neither_the_other_nor_an_action() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let r = scripted();
+        let ty = "--type=service,socket,timer,path,mount,target";
+        r.ok("systemctl", &["--user", "--no-pager", "--all", "--output=json", ty, "list-units"], UNITS_JSON);
+        r.ok("systemctl", &["--user", "--no-pager", "--output=json", ty, "list-unit-files"], FILES_JSON);
+        r.ok("systemctl", &["restart", "--", "sshd.service"], "");
+        let ((tell, asked), (answer, may_answer)) = (channel(), channel::<()>());
+        let (may_answer, waited_in_vain) = (Mutex::new(may_answer), Arc::new(AtomicBool::new(false)));
+        let vain = Arc::clone(&waited_in_vain);
+        r.on_call(move |c| {
+            if c.args.first().is_some_and(|a| a == "--user") && c.args.last().is_some_and(|a| a == "list-unit-files") {
+                let _ = tell.send(());
+                let answered = may_answer.lock().recv_timeout(Duration::from_secs(5));
+                vain.store(answered == Err(RecvTimeoutError::Timeout), Ordering::SeqCst);
+            }
+        });
+        let m = mgr(&r);
+        std::thread::scope(|s| {
+            let user = s.spawn(|| m.list_units(ServiceScope::User));
+            asked.recv().expect("asked");
+            assert!(m.list_units(ServiceScope::System).is_value());
+            let request = ServiceRequest {
+                scope: ServiceScope::System,
+                unit: "sshd.service".into(),
+                op: ServiceOp::Restart,
+                now: false,
+            };
+            assert!(m.execute(&m.plan(&request).expect("plan"), &CancelToken::new()).expect("outcome").success);
+            let _ = answer.send(());
+            assert!(user.join().expect("no panic").is_value());
+        });
+        assert!(!waited_in_vain.load(Ordering::SeqCst), "the others waited for the slow answer");
     }
 
     #[test]

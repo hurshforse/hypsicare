@@ -21,9 +21,9 @@ Verdict wording follows the legend in the index: a completed test says "no error
 - Ended: 2025-10-09T08:54:20.000Z (up 00:01:05.000)
 - Duration: 10.000s
 - Time to first error: 6.000s
-- Errors recorded: 1 (1 mismatch detail(s) kept; the stored list is capped)
+- Errors recorded: 1 (1 mismatch detail kept; the stored list is capped)
 - Coverage: not applicable or not recorded
-- Last progress report: 2025-10-09T08:54:15.000Z (up 00:01:00.000) · phase pass 1 · 50 % · 1 error(s)
+- Last progress report: 2025-10-09T08:54:15.000Z (up 00:01:00.000) · phase pass 1 · 50 % · 1 error
 - Planned: duration limit none; workers default; memory default; disk default; intensity 0.5
 - Stop conditions: first error does not stop; max errors none; max temperature none; max duration none
 
@@ -44,7 +44,7 @@ Mismatches against the known answer:
 - Ended: 2025-10-09T08:54:50.000Z (up 00:01:35.000)
 - Duration: 20.000s
 - Time to first error: none (no error was recorded)
-- Errors recorded: 0 (0 mismatch detail(s) kept; the stored list is capped)
+- Errors recorded: 0 (0 mismatch details kept; the stored list is capped)
 - Coverage: not applicable or not recorded
 - Planned: duration limit none; workers default; memory default; disk default; intensity 0.5
 - Stop conditions: first error does not stop; max errors none; max temperature none; max duration none
@@ -57,9 +57,9 @@ Mismatches against the known answer:
 - Started: 2025-10-09T08:54:55.000Z (up 00:01:40.000)
 - Ended: not recorded (no result was written)
 - Time to first error: none (no error was recorded)
-- Errors recorded: 0 (0 mismatch detail(s) kept; the stored list is capped)
+- Errors recorded: 0 (0 mismatch details kept; the stored list is capped)
 - Coverage: not applicable or not recorded
-- Last progress report: 2025-10-09T08:54:58.000Z (up 00:01:43.000) · phase pass 1 · 50 % · 0 error(s)
+- Last progress report: 2025-10-09T08:54:58.000Z (up 00:01:43.000) · phase pass 1 · 50 % · 0 errors
 - Planned: duration limit none; workers default; memory default; disk default; intensity 0.5
 - Stop conditions: first error does not stop; max errors none; max temperature none; max duration none
 

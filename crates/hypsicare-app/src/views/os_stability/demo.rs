@@ -201,7 +201,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
     let findings = vec![
         finding(
             "stability.oom-kill.03",
-            "2 out-of-memory kill(s)",
+            "2 out-of-memory kills",
             Confidence::Verified,
             Severity::Error,
             Novelty::NearIncident,
@@ -211,11 +211,11 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
                 evidence("History: not seen in any of the 4 earlier boots.", &[]),
             ],
             &["Memory use over time is only available while the recorder was running."],
-            &["RAM test (TestKind::Ram) to rule out faulty memory", "Memory pressure review in the Timeline"],
+            &["RAM test to rule out faulty memory", "Memory pressure review in the Timeline"],
         ),
         finding(
             "stability.crash.demo-compositor.03",
-            "demo-compositor crashed (1x)",
+            "demo-compositor crashed",
             Confidence::Verified,
             Severity::Error,
             Novelty::NearIncident,
@@ -226,7 +226,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
         ),
         finding(
             "stability.gpu-reset.03",
-            "1 GPU reset/hang event(s)",
+            "1 GPU reset or hang",
             Confidence::Suspected,
             Severity::Warning,
             Novelty::New,
@@ -237,7 +237,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
         ),
         finding(
             "stability.kernel-warn.03",
-            "2 kernel warning(s)",
+            "2 kernel warnings",
             Confidence::Suspected,
             Severity::Warning,
             Novelty::Repeated,
@@ -251,7 +251,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
         ),
         finding(
             "stability.unit-failed.demo-indexer.service.03",
-            "Unit demo-indexer.service failed (3x)",
+            "Unit demo-indexer.service failed 3 times",
             Confidence::Verified,
             Severity::Error,
             Novelty::Repeated,
@@ -262,7 +262,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
         ),
         finding(
             "stability.storage.03",
-            "1 storage timeout/I-O error event(s)",
+            "1 storage timeout or I/O error",
             Confidence::Suspected,
             Severity::Warning,
             Novelty::Routine,
@@ -276,7 +276,7 @@ pub(crate) fn data(now_ms: i64) -> StabilityData {
         ),
         finding(
             "stability.thermal.03",
-            "1 thermal event(s)",
+            "1 thermal event",
             Confidence::Suspected,
             Severity::Notice,
             Novelty::Routine,

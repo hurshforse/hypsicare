@@ -1,15 +1,16 @@
 //! Where the Hardware view gets its data: the [`HardwareProvider`] trait, the real implementation over
 //! `hypsicare-inventory` and the deterministic synthetic one (`--demo` and the tests).
 
+use crate::services::source::package_answers;
 use crate::views::storage::provider::{pkexec_failure, unwrap_envelope};
-use hypsicare_core::{
-    CancelToken, CommandRunner, CommandSpec, Missing, Paths, RealCommandRunner, ScriptedCommandRunner, SysRoot,
-};
+use hypsicare_core::{CancelToken, CommandRunner, CommandSpec, Missing, Paths, ScriptedCommandRunner, SysRoot};
 use hypsicare_inventory::{
     InventoryCollector, InventoryOptions, InventorySnapshot, list_snapshots, load_snapshot, save_snapshot,
 };
+use hypsicare_sysmgmt::devices::PackageAnswers;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// How long the helper may take, including the time the user needs to type a password.
@@ -73,8 +74,8 @@ pub(crate) trait HardwareProvider: Send + Sync {
     fn unlock(&self, argv: &[String]) -> Result<String, Missing>;
 
     /// Whether [`HardwareProvider::unlock`] can run the helper: the live provider needs `pkexec` and the
-    /// installed helper executable (a build run from a source tree has neither), otherwise the view shows the
-    /// command but disables the button.
+    /// installed helper executable (a build run from a source tree has neither), otherwise the view names the
+    /// command of another tool that prints the same details.
     fn can_unlock(&self) -> bool;
 
     /// `"live"` or `"demo"`.
@@ -104,6 +105,10 @@ pub(crate) struct LiveHardwareProvider {
     /// What the privileged helper printed for `dmi-read` (the `dmidecode -t memory` text), once unlocked:
     /// the next scans use it instead of running `dmidecode` without root.
     dmi_text: Mutex<Option<String>>,
+    /// The answers of the package manager that the rest of the program shares (`None` for fixtures).
+    answers: Option<Arc<PackageAnswers>>,
+    /// A scan was made: the next one is a wish for news and asks the package manager again.
+    scanned: AtomicBool,
     /// Whether the helper can be run at all (set by the constructor; fixtures say no).
     helper_available: bool,
 }
@@ -116,15 +121,19 @@ impl std::fmt::Debug for LiveHardwareProvider {
 
 impl LiveHardwareProvider {
     /// The real machine: kernel interfaces and the optional tools (`nvidia-smi`, `vulkaninfo`, `ethtool`, ...).
+    ///
+    /// Which updates there are is asked of the package manager together with the rest of the program; every other
+    /// command runs for each scan.
     pub(crate) fn new(paths: Paths) -> Self {
-        Self {
-            root: SysRoot::real(),
-            runner: Arc::new(RealCommandRunner::new()),
-            paths,
-            origin: "live",
-            dmi_text: Mutex::new(None),
-            helper_available: helper_installed(),
-        }
+        let mut p = Self::sharing(SysRoot::real(), paths, package_answers(), helper_installed());
+        p.origin = "live";
+        p
+    }
+
+    /// A provider whose commands go through `answers`.
+    fn sharing(root: SysRoot, paths: Paths, answers: Arc<PackageAnswers>, helper_available: bool) -> Self {
+        let runner: Arc<dyn CommandRunner> = answers.clone();
+        Self { answers: Some(answers), ..Self::with_runner(root, paths, runner, helper_available) }
     }
 
     /// A fixture tree with no tools at all: every tool-backed field reads as `not available`. Used by tests;
@@ -141,7 +150,16 @@ impl LiveHardwareProvider {
         runner: Arc<dyn CommandRunner>,
         helper_available: bool,
     ) -> Self {
-        Self { root, runner, paths, origin: "fixture", dmi_text: Mutex::new(None), helper_available }
+        Self {
+            root,
+            runner,
+            paths,
+            origin: "fixture",
+            dmi_text: Mutex::new(None),
+            answers: None,
+            scanned: AtomicBool::new(false),
+            helper_available,
+        }
     }
 }
 
@@ -155,6 +173,11 @@ fn helper_installed() -> bool {
 
 impl HardwareProvider for LiveHardwareProvider {
     fn collect(&self, cancel: &CancelToken) -> Result<InventorySnapshot, Missing> {
+        if self.scanned.swap(true, Ordering::Relaxed)
+            && let Some(a) = &self.answers
+        {
+            a.forget();
+        }
         let mut collector = InventoryCollector::new(&self.root).with_runner(Arc::clone(&self.runner));
         if let Some(text) = self.dmi_text.lock().clone() {
             collector = collector.with_options(InventoryOptions::default().dmidecode_output(text));
@@ -258,6 +281,8 @@ pub(crate) enum DemoMode {
     SaveFails(Missing),
     /// The store starts empty (no baseline snapshot, no corrupt file).
     EmptyStore,
+    /// The privileged helper is not installed.
+    NoHelper,
 }
 
 impl std::fmt::Debug for DemoHardwareProvider {
@@ -343,7 +368,7 @@ impl HardwareProvider for DemoHardwareProvider {
     }
 
     fn can_unlock(&self) -> bool {
-        true
+        self.mode != DemoMode::NoHelper
     }
 
     fn origin(&self) -> &'static str {
@@ -407,6 +432,33 @@ mod tests {
         assert!(p.unlock(&[]).is_err(), "only the exact confirmed helper command is ever run");
         assert!(!p.can_unlock(), "a fixture has no helper");
         assert!(DemoHardwareProvider::new().can_unlock());
+    }
+
+    #[test]
+    fn the_first_scan_shares_the_list_of_updates_and_the_next_one_asks_again() {
+        let runner = Arc::new(ScriptedCommandRunner::new());
+        let list = ["--quiet", "--cacheonly", "check-update"];
+        runner.exit("dnf", &list, 0, "", "");
+        let home = tempfile::tempdir().expect("tempdir");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../hypsicare-inventory/tests/fixtures/amd-desktop-nvidia");
+        let answers = Arc::new(PackageAnswers::new(runner.clone()));
+        let p = LiveHardwareProvider::sharing(
+            SysRoot::new(fixture),
+            Paths::under(home.path()),
+            Arc::clone(&answers),
+            false,
+        );
+        let asked = || {
+            answers.run(&CommandSpec::new("dnf", list)).expect("an answer");
+            runner.calls().iter().filter(|c| c[0] == "dnf").count()
+        };
+        assert_eq!(asked(), 1);
+        p.collect(&CancelToken::new()).expect("collect");
+        assert!(runner.calls().iter().any(|c| c[0] != "dnf"), "the scan runs its commands through the same runner");
+        assert_eq!(asked(), 1, "opening the view uses the answer that is there");
+        p.collect(&CancelToken::new()).expect("collect");
+        assert_eq!(asked(), 2, "Refresh does not");
     }
 
     const DMI_TEXT: &str = "Handle 0x0030, DMI type 17, 40 bytes\nMemory Device\n\tSize: 16 GB\n\tLocator: DIMM 1\n\tBank Locator: P0 CHANNEL A\n\tType: DDR4\n\tSpeed: 3200 MT/s\n\tManufacturer: Corsair\n";

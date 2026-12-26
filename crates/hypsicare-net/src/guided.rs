@@ -432,7 +432,8 @@ fn run_guided(
     if cfg.dns_servers.is_empty() && dns_cfg.manager == crate::dnsconf::ResolverManager::SystemdResolvedStub {
         match dns_cfg.upstream.value() {
             Some(up) if !up.is_empty() => {
-                dns_notes.push(format!("systemd-resolved stub in use; probing its {} upstream server(s) directly", up.len()));
+                let servers = crate::util::counted(up.len() as u64, "upstream server", "upstream servers");
+                dns_notes.push(format!("systemd-resolved stub in use; probing its {servers} directly"));
             }
             _ => dns_notes.push(
                 "systemd-resolved stub in use and upstream servers unknown: queries measure the local cache, not the network"
@@ -1355,14 +1356,17 @@ mod tests {
         });
         let cfg = GuidedConfig { probe_method: ProbeMethod::Tcp, ..base_cfg() };
         let f = scripted(vec![(ProbeRole::Gateway, vec![ok(2)])]);
-        let (_, rep) = run(&e, cfg, Some(f));
+        let (res, rep) = run(&e, cfg, Some(f));
         h.join().unwrap();
         assert!(
             rep.route_changes.iter().any(|c| c.kind == crate::routes::RouteChangeKind::DefaultGatewayChanged),
             "{:?}",
             rep.route_changes
         );
-        assert!(rep.findings.iter().any(|f| f.id == "net.guided.route_change"));
+        let f = res.findings.iter().find(|f| f.id == "net.guided.route_change").expect("the finding");
+        let what = &f.evidence[0].description;
+        assert!(what.contains("default gateway 192.168.1.1 via eth0 -> 192.168.1.2 via eth0"), "{what}");
+        assert!(!res.notes.iter().any(|n| n.contains(what)), "said once, in the finding: {:?}", res.notes);
         assert_eq!(rep.gateway_iface.as_deref(), Some("eth0"));
     }
 

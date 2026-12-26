@@ -10,16 +10,52 @@ use crate::units::{format_bytes, format_utc_datetime};
 use crate::views::ViewCtx;
 use crate::widgets::reading::describe_state;
 use crate::widgets::{
-    ConfirmRequest, DataState, Glyph, PasswordPrompt, StateHints, caption, chip, describe_missing, glyph,
+    ConfirmRequest, DataState, Glyph, PasswordPrompt, StateHints, caption, chip, count, describe_missing, glyph,
     primary_button_enabled, reading_label, reading_value, sanitize_inline, section_heading, state_label,
 };
 use egui::{Button, RichText, TextEdit, Ui};
-use hypsicare_core::{Reading, Unit};
+use hypsicare_core::{Reading, Severity, Unit};
 
 /// Id of the confirmation that enables start on login.
 pub(super) const CONFIRM_ENABLE: &str = "settings-login-enable";
 /// Id of the confirmation that disables start on login.
 pub(super) const CONFIRM_DISABLE: &str = "settings-login-disable";
+
+/// A collector in the words of the other screens. The configuration key is [`CollectorKind::name`].
+fn collector_label(k: CollectorKind) -> &'static str {
+    match k {
+        CollectorKind::Cpu => "CPU",
+        CollectorKind::Memory => "Memory",
+        CollectorKind::Hwmon => "Sensors",
+        CollectorKind::Disk => "Disk",
+        CollectorKind::Net => "Network",
+        CollectorKind::Gpu => "GPU",
+        CollectorKind::Process => "Processes (costly)",
+    }
+}
+
+/// An event source of the recorder in plain words; one that is not known keeps its own name.
+fn source_label(name: &str) -> String {
+    match name {
+        "journal" => "System journal".to_string(),
+        "kmsg" => "Kernel log".to_string(),
+        "audit" => "Audit log".to_string(),
+        "coredump" => "Crash dumps".to_string(),
+        other => format!("{} events", sanitize_inline(other, 40)),
+    }
+}
+
+/// A severity threshold as the choice it makes.
+fn severity_label(s: Severity) -> &'static str {
+    match s {
+        Severity::Critical => "Critical only",
+        Severity::Error => "Errors and worse",
+        Severity::Warning => "Warnings and worse",
+        Severity::Notice => "Notices and worse",
+        Severity::Info => "Information and worse",
+        _ => s.name(),
+    }
+}
 
 /// Which display state a free-text reason from the recorder belongs to. The recorder reports why a
 /// collector or event source is not running as text; the wording of the data states stays the shared one.
@@ -86,8 +122,7 @@ fn readings_row(ui: &mut Ui, t: &Tokens, label: &str, r: &Reading<f64>, unit: Un
 /// A rounded status chip with a painted glyph (the bundled fonts have no dots).
 fn status_chip(ui: &mut Ui, g: Glyph, text: &str, color: egui::Color32, outline: bool) {
     let fill = if outline { egui::Color32::TRANSPARENT } else { theme::Theme::alpha(color, 36) };
-    let stroke =
-        if outline { egui::Stroke::new(1.5, color) } else { egui::Stroke::new(1.0, theme::Theme::alpha(color, 110)) };
+    let stroke = egui::Stroke::new(1.0, theme::Theme::alpha(color, if outline { 150 } else { 110 }));
     egui::Frame::new()
         .fill(fill)
         .stroke(stroke)
@@ -247,15 +282,29 @@ impl SettingsView {
             };
             // measured here: inside `form_row` the label column is already taken off
             let one_line = ui.available_width() >= super::STACK_BELOW;
-            let unavailable = move |ui: &mut Ui, st: &_, reason: &str| {
-                let both = |ui: &mut Ui| {
-                    state_label(ui, st);
-                    why(ui, reason);
-                };
+            // a label and its state on one line: stacked, what explains it stands close below
+            let row = move |ui: &mut Ui, label: &str, key: &str, state: &dyn Fn(&mut Ui), more: &dyn Fn(&mut Ui)| {
                 if one_line {
-                    ui.horizontal_wrapped(both);
+                    form_row(ui, t, label, |ui, id| {
+                        ui.horizontal_wrapped(|ui| {
+                            state(ui);
+                            more(ui);
+                        })
+                        .response
+                        .labelled_by(id)
+                        .on_hover_text(key);
+                    });
                 } else {
-                    both(ui);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().interact_size.y = 0.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(label).color(t.text_dim)).on_hover_text(key);
+                            state(ui);
+                        });
+                        more(ui);
+                    });
+                    ui.add_space(10.0 - ui.spacing().item_spacing.y);
                 }
             };
             ui.scope(|ui| {
@@ -264,35 +313,45 @@ impl SettingsView {
                     ui.spacing_mut().interact_size.y = 18.0;
                 }
                 for (kind, reason) in &d.collectors_unavailable {
-                    form_row(ui, t, &format!("{} collector", kind.name()), |ui, _| {
-                        let st = describe_state(
-                            classify_reason(reason),
-                            Some(reason),
-                            &StateHints { thing: Some(kind.name()), tool: Some(kind.name()), ..StateHints::default() },
-                        );
-                        unavailable(ui, &st, reason);
-                    });
+                    let name = collector_label(*kind);
+                    let st = describe_state(
+                        classify_reason(reason),
+                        Some(reason),
+                        &StateHints { thing: Some(name), tool: Some(name), ..StateHints::default() },
+                    );
+                    // "(costly)" is for the check box that switches it on, not for its status
+                    let label = format!("{} collector", name.trim_end_matches(" (costly)"));
+                    let state = |ui: &mut Ui| {
+                        state_label(ui, &st);
+                    };
+                    row(ui, &label, kind.name(), &state, &|ui| why(ui, reason));
                 }
                 for s in &d.event_sources {
-                    form_row(ui, t, &format!("{} events", s.name), |ui, _| match &s.unavailable {
+                    let label = source_label(&s.name);
+                    let hints = StateHints { thing: Some(&s.name), tool: Some(&s.name), ..StateHints::default() };
+                    match &s.unavailable {
                         None if s.following => {
-                            ui.horizontal_wrapped(|ui| {
+                            let state = |ui: &mut Ui| {
                                 ui.label(RichText::new("following").color(t.ok));
+                            };
+                            row(ui, &label, &s.name, &state, &|ui| {
                                 caption(ui, format!("{} recorded", s.recorded));
                             });
                         }
                         None => {
-                            ui.label("not following");
+                            let state = |ui: &mut Ui| {
+                                ui.label("not following");
+                            };
+                            row(ui, &label, &s.name, &state, &|_| {});
                         }
                         Some(reason) => {
-                            let st = describe_state(
-                                classify_reason(reason),
-                                Some(reason),
-                                &StateHints { thing: Some(&s.name), tool: Some(&s.name), ..StateHints::default() },
-                            );
-                            unavailable(ui, &st, reason);
+                            let st = describe_state(classify_reason(reason), Some(reason), &hints);
+                            let state = |ui: &mut Ui| {
+                                state_label(ui, &st);
+                            };
+                            row(ui, &label, &s.name, &state, &|ui| why(ui, reason));
                         }
-                    });
+                    }
                 }
             });
         }
@@ -331,13 +390,15 @@ impl SettingsView {
         let parsed = form.parse(&self.saved);
         let errors = parsed.as_ref().err().cloned().unwrap_or_default();
         let dirty = form.is_edited(&self.saved);
+        // what is shown is not what the file holds, also when the user has edited nothing
+        let unsaved = dirty || self.recorder_problem.is_some();
         let running = ctx.services.recorder.detail().map(|d| d.settings);
         let writable = Self::can_write(ctx);
         let mut action: Option<(DaemonSettings, bool)> = None;
         card(ui, t, |ui| {
             section_heading(ui, "Recording options");
             caption(ui, "Saved in config.toml, section [recorder]. Start recording uses these values.");
-            for n in &self.config_notes {
+            for n in [&self.recorder_problem, &self.privacy_problem].into_iter().flatten().chain(&self.config_notes) {
                 note_line(ui, t, false, n);
             }
             ui.add_space(theme::SPACE);
@@ -391,10 +452,11 @@ impl SettingsView {
             });
             form_row(ui, t, "Event severity", |ui, label| {
                 egui::ComboBox::from_id_salt("settings-event-severity")
-                    .selected_text(form.event_min_severity.name())
+                    .selected_text(severity_label(form.event_min_severity))
                     .show_ui(ui, |ui| {
                         for s in EVENT_SEVERITIES {
-                            crate::widgets::selectable_value(ui, &mut form.event_min_severity, s, s.name());
+                            crate::widgets::selectable_value(ui, &mut form.event_min_severity, s, severity_label(s))
+                                .on_hover_text(format!("event_min_severity = \"{}\"", s.name()));
                         }
                     })
                     .response
@@ -405,8 +467,8 @@ impl SettingsView {
                 ui.horizontal_wrapped(|ui| {
                     for k in CollectorKind::ALL {
                         let mut on = form.collectors.contains(&k);
-                        let label = if k == CollectorKind::Process { "process (costly)" } else { k.name() };
-                        if ui.checkbox(&mut on, label).changed() {
+                        let key = format!("collectors: \"{}\"", k.name());
+                        if ui.checkbox(&mut on, collector_label(k)).on_hover_text(key).changed() {
                             if on {
                                 form.collectors.insert(k);
                             } else {
@@ -441,9 +503,12 @@ impl SettingsView {
             };
             ui.horizontal_wrapped(|ui| {
                 // the main action is the one that does the most: with a recorder running, save and apply
-                let main_live = dirty && can_save && running.is_some();
+                // saved values that the running recorder does not have yet can still be applied
+                let behind = running.as_ref().is_some_and(|r| !live_patch(r, &self.saved).0.is_empty());
+                let can_apply = can_save && running.is_some() && (unsaved || behind);
+                let main_live = unsaved && can_apply;
                 let save = |ui: &mut Ui, enabled: bool| {
-                    if dirty && running.is_none() && can_save {
+                    if unsaved && running.is_none() && can_save {
                         primary_button_enabled(ui, t, enabled, "Save")
                     } else {
                         ui.add_enabled(enabled, Button::new("Save"))
@@ -456,13 +521,18 @@ impl SettingsView {
                         ui.add_enabled(enabled, Button::new("Save and apply now"))
                     }
                 };
-                if let Ok(s) = &parsed {
-                    if save(ui, can_save).on_disabled_hover_text(why_not).clicked() {
+                let unchanged = "Nothing has changed.";
+                if let Ok(parsed) = &parsed {
+                    // an untouched form is what is saved, also where its fields cannot say it exactly
+                    let s = if dirty { parsed } else { &self.saved };
+                    let off = if can_save { unchanged } else { why_not };
+                    if save(ui, can_save && unsaved).on_disabled_hover_text(off).clicked() {
                         action = Some((s.clone(), false));
                     }
-                    let live = apply(ui, can_save && running.is_some());
+                    let live = apply(ui, can_apply);
                     let live = if running.is_some() {
                         live.on_hover_text("Also changes the running recorder, without restarting the recording.")
+                            .on_disabled_hover_text(off)
                     } else {
                         live.on_disabled_hover_text(
                             "The recorder process is not running; there is nothing to apply to.",
@@ -507,7 +577,8 @@ impl SettingsView {
                 }
             }
             if errors.count() > 0 {
-                ui.label(RichText::new(format!("{} value(s) need attention", errors.count())).color(t.crit));
+                let text = count(errors.count(), "value needs attention", "values need attention");
+                ui.label(RichText::new(text).color(t.crit));
             }
             if self.save.is_loading() {
                 caption(ui, "Saving\u{2026}");
@@ -626,23 +697,14 @@ impl SettingsView {
                 Some(exe) => {
                     let text = hypsicare_recorder::spawn::systemd_user_unit(exe);
                     caption(ui, format!("Written to {unit_shown}"));
-                    egui::Frame::new().fill(t.bg_window).inner_margin(egui::Margin::same(8)).corner_radius(4).show(
-                        ui,
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("unit-text")
-                                .max_height(150.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(text).monospace().size(theme::SIZE_CAPTION + 0.5),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                        },
-                    );
+                    // closed until asked for, then whole: a small box that scrolls inside the page hides half of it
+                    egui::CollapsingHeader::new("Show the unit file").id_salt("unit-text").show(ui, |ui| {
+                        let frame = egui::Frame::new().fill(t.bg_window).inner_margin(egui::Margin::same(8));
+                        frame.corner_radius(4).show(ui, |ui| {
+                            let text = RichText::new(text).monospace().size(theme::SIZE_CAPTION + 0.5);
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                    });
                 }
                 None if self.daemon_exe.is_loading() => {
                     state_label(ui, &describe_state(DataState::Waiting, None, &StateHints::default()));
@@ -693,7 +755,7 @@ impl SettingsView {
                     });
                 }
                 if busy {
-                    ui.spinner();
+                    crate::widgets::spinner(ui);
                 }
             });
             caption(ui, "A user unit needs no password. A recorder that is already running is not touched.");

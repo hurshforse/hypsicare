@@ -78,6 +78,11 @@ pub(crate) fn parse_params<T: DeserializeOwned + Default>(spec: &TestSpec) -> Re
     serde_json::from_value(params).map_err(|e| format!("invalid parameters: {e}"))
 }
 
+/// `1 worker`, `3 workers`: a number with the words that fit it.
+pub(crate) fn counted<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == N::from(1) { one } else { many })
+}
+
 /// Best-effort text of a panic payload.
 #[must_use]
 pub fn panic_message(payload: &(dyn Any + Send)) -> String {
@@ -500,7 +505,8 @@ pub(crate) fn worker_plan(spec: &TestSpec, requested: Option<usize>, cpus: usize
     let n = match (requested, spec.budget.workers) {
         (Some(r), Some(b)) => {
             if r > b {
-                note = Some(format!("requested {r} worker(s) reduced to the resource budget of {b}"));
+                let asked = counted(r, "worker", "workers");
+                note = Some(format!("requested {asked} reduced to the resource budget of {b}"));
             }
             r.min(b)
         }
@@ -528,7 +534,8 @@ pub(crate) fn stress_worker_plan(
     let base = requested.unwrap_or(cpus).clamp(1, cpus);
     match spec.budget.workers {
         Some(b) if base > b => {
-            (b.max(1), Some(format!("per-core cycling limited to {} core(s) by the resource budget", b.max(1))))
+            let cores = counted(b.max(1), "core", "cores");
+            (b.max(1), Some(format!("per-core cycling limited to {cores} by the resource budget")))
         }
         _ => (base, None),
     }

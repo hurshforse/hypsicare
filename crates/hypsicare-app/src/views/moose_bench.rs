@@ -3,6 +3,7 @@
 //! Wide: the live picture (as large as the window allows at 16:9) with the run read-out and the sensors under
 //! it, and a column with Run / Stop, mode, presets, the video-memory estimate and the collapsed "Customise"
 //! part beside it. Narrow: one column (picture, read-out, result, options) with Run / Stop pinned below it.
+//! "Expand" and "Full screen" give the picture the whole window with a control strip (module [`stage`]).
 //!
 //! The GPU side sits behind [`MooseBackend`](backend::MooseBackend): the real one runs
 //! `hypsicare-gpu`'s benchmark on the window's wgpu device, the demo one runs a synthetic test with every
@@ -23,6 +24,8 @@ pub mod model;
 pub mod preview;
 #[path = "moose_bench/real.rs"]
 pub mod real;
+#[path = "moose_bench/stage.rs"]
+mod stage;
 #[path = "moose_bench/tap.rs"]
 pub mod tap;
 #[path = "moose_bench/view_input.rs"]
@@ -33,18 +36,18 @@ use crate::nav::ViewId;
 use crate::services::jobs::Async;
 use crate::services::recorder::RecorderStatus;
 use crate::theme::{self, SeriesKind, Theme};
-use crate::units::{format_age_ms, format_bytes, format_seconds};
+use crate::units::{format_age_ms, format_seconds};
 use crate::views::results::model::VIEW_MOVED_REASON;
 use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, XLabels, YAxis};
 use crate::widgets::reading::{DataState, describe_state};
 use crate::widgets::toast::keep_right_clear;
 use crate::widgets::{
     ConfirmRequest, Glyph, PasswordPrompt, StateHints, caption, card_grid, chip, confidence_chip, describe_missing,
-    icon_button, page_header, primary_button_enabled, reading_value, sanitize_inline, section_heading,
+    icon_button, page_header, primary_button_enabled, reading_value, sanitize_inline, scroll_bar_room, section_heading,
     selectable_label, state_label, verdict_chip,
 };
 use backend::{AdapterFacts, MooseBackend, RunRequest};
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 use hypsicare_core::{
     GPU_LIMIT_NOT_ENFORCED, Missing, Reading, TestKind, TestResult, TestRunId, Unavailable, Unit, Verdict,
     view_was_moved,
@@ -52,10 +55,10 @@ use hypsicare_core::{
 use hypsicare_gpu::bench::{PAUSED_NOTE, PreviewHandle};
 use hypsicare_gpu::moose::view::ViewHandle;
 use model::{
-    DENSITIES, FRAMES_RANGE, MSAA, Mode, PresetChoice, RESOLUTIONS, SHADOWS, UiSettings, VramFit, lighting_name,
-    reflection_name, resolution_name, shadow_name, sim_name, vram_fit,
+    DENSITIES, FRAMES_RANGE, MSAA, Mode, PresetChoice, RESOLUTIONS, SHADOWS, UiSettings, VramFit, grouped,
+    lighting_name, reflection_name, resolution_name, rough_bytes, shadow_name, sim_name, vram_fit,
 };
-use preview::{LivePreview, PreviewStatus};
+use preview::{LivePreview, Pace, PreviewStatus, wait_for};
 use std::sync::Arc;
 use tap::{RunTap, TapState};
 use view_input::{ViewController, ZOOM_STEP};
@@ -96,6 +99,8 @@ struct ActiveRun {
     stop_requested: bool,
     /// The user's view of this run's live picture: fresh for every run.
     view: ViewController,
+    /// The tap's state as last copied.
+    seen: Arc<TapState>,
 }
 
 /// What the start job returns.
@@ -141,6 +146,32 @@ pub struct MooseBenchView {
     /// While a run goes on, in the wide layout: the column width, and the most height the parts from under the
     /// picture to the end of the sensor strip have taken at that width.
     below_run: Option<(f32, f32)>,
+    /// The picture was scrolled out of sight in the last frame, and needs no drawing.
+    picture_hidden: bool,
+    /// The 1 % low of the running test, for the tap state with this many changes.
+    low: Option<(u64, Option<f64>)>,
+    /// The picture's stage, while it fills the window.
+    stage: stage::StageState,
+}
+
+/// What [`MooseBenchView::picture`] drew, for the controls that go with it.
+struct Drawn {
+    rect: egui::Rect,
+    state: PictureState,
+    /// The view of the run's own picture, while that is on screen.
+    run_view: Option<ViewHandle>,
+}
+
+/// Where the picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surround {
+    /// On the page: a card with a border.
+    Page,
+    /// On the stage, to the edges.
+    Stage {
+        /// Leave out the mark of a live picture, for a full screen with nothing but the picture.
+        bare: bool,
+    },
 }
 
 impl std::fmt::Debug for MooseBenchView {
@@ -172,6 +203,11 @@ fn view_buttons(ui: &mut Ui, view: &mut ViewController, handle: &ViewHandle) {
         view.reset(handle);
     }
 }
+
+/// What the integrity pass renders, whatever the quality settings are.
+const INTEGRITY_FRAME: &str = "Always renders one 480\u{d7}270 frame, twice.";
+/// Text size of the figures.
+const FIGURE: f32 = 20.0;
 
 /// How to move the model.
 const CAMERA_HINT: &str = "Drag turns, Shift-drag moves, Ctrl+wheel zooms, double-click resets.";
@@ -215,7 +251,8 @@ impl PictureState {
 
     fn badge(&self) -> &'static str {
         match self {
-            Self::Still(_) | Self::Failed(_) | Self::Building => "PLACEHOLDER",
+            Self::Building => "LOADING",
+            Self::Still(_) | Self::Failed(_) => "STILL IMAGE",
             Self::Idle | Self::Starting => "LIVE",
             Self::Held | Self::Movable => "LIVE \u{b7} RUN",
             Self::Moved => "LIVE \u{b7} RUN \u{b7} VIEW MOVED",
@@ -354,21 +391,22 @@ impl MooseBenchView {
         let req = self.request();
         let fit = vram_fit(self.settings.vram_estimate(), Self::vram_total(ctx).value().copied());
         let mut summary = format!(
-            "{}\n{}\nAdapter: {}.\n{}",
+            "{}\n{}Adapter: {}.\n{}",
             req.name,
-            self.settings.summary(),
+            // the integrity pass has its own frame: the quality settings do not apply
+            if req.mode == Mode::Integrity { String::new() } else { format!("{}\n", self.settings.summary()) },
             self.adapter_name(),
             match req.mode {
                 Mode::Benchmark => format!(
                     "Renders {} frames offscreen, then an integrity pass. The GPU runs at full load for the whole run; the desktop may stutter. Moving the picture while frames are timed makes this run's frame rates not comparable.",
-                    self.settings.frames
+                    grouped(self.settings.frames.into())
                 ),
                 Mode::Stress => format!(
                     "Runs until you press Stop, at most {} minutes, and stops itself if the GPU reaches {:.0} \u{b0}C. The GPU runs at full load (with the idle phases you set, if any); the desktop may stutter. Moving the picture while frames are timed makes this run's frame rates not comparable.",
                     hypsicare_gpu::bench::DEFAULT_STRESS_MAX_DURATION.as_secs() / 60,
                     hypsicare_gpu::bench::DEFAULT_TEMP_LIMIT_C
                 ),
-                Mode::Integrity => "Renders one small frame twice and compares them. Takes a few seconds.".to_string(),
+                Mode::Integrity => format!("{INTEGRITY_FRAME} The two pictures are compared. Takes a few seconds."),
             }
         );
         if let VramFit::Exceeds { ratio } | VramFit::Tight { ratio } = fit {
@@ -404,6 +442,8 @@ impl MooseBenchView {
         self.start_error = None;
         self.scroll_to_picture = true;
         self.below_run = None;
+        self.low = None;
+        self.stage.forget_result();
         let guard = ctx.services.tests.start_guard();
         self.start.start(&ctx.services.jobs, "moose-start", move |_| {
             if guard.cancelled() {
@@ -427,6 +467,7 @@ impl MooseBenchView {
             preview: None,
             stop_requested: false,
             view: ViewController::default(),
+            seen: Arc::default(),
         });
     }
 
@@ -473,7 +514,12 @@ impl MooseBenchView {
                 RecorderStatus::Recording { .. } => Some(true),
                 RecorderStatus::NotRecording | RecorderStatus::Unreachable { .. } => Some(false),
             };
-            self.scroll_to_card = true;
+            if ctx.state.stage().on() {
+                // the strip says it; the page is left as it was
+                self.stage.show_result();
+            } else {
+                self.scroll_to_card = true;
+            }
             self.card = Some(ResultCard {
                 adapter: self.adapter_name(),
                 settings_line: if run.request.mode == Mode::Integrity {
@@ -504,11 +550,70 @@ impl MooseBenchView {
         self.placeholder.as_ref().map(|t| (t.id(), preview::PLACEHOLDER_SIZE))
     }
 
-    /// The picture at its exact aspect ratio, as wide as the column and as tall as `max_height` allows, with
-    /// the view buttons and the hint under it.
+    /// The [`picture`](Self::picture) of the page, with the view buttons and the hint under it.
     /// Returns the picture's rectangle.
     fn preview_area(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, max_height: f32) -> egui::Rect {
+        let drawn = self.picture(ui, ctx, max_height, Surround::Page);
+        if std::mem::take(&mut self.scroll_to_picture) {
+            ui.scroll_to_rect(drawn.rect, Some(egui::Align::Center));
+        }
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            self.picture_tools(ui, &drawn);
+            stage::page_buttons(ui, ctx);
+        });
+        hint_line(ui, &ctx.tokens(), &drawn.state);
+        drawn.rect
+    }
+
+    /// How often the picture is drawn now.
+    fn pace(ui: &Ui, ctx: &ViewCtx<'_>) -> Pace {
+        Pace {
+            stage: ctx.state.stage().on(),
+            focused: ui.input(|i| i.focused),
+            cap_hz: ctx.state.settings.repaint_cap_hz,
+        }
+    }
+
+    /// Whether [`picture_tools`](Self::picture_tools) has any buttons for the picture that was drawn.
+    fn has_tools(&self, drawn: &Drawn) -> bool {
+        (drawn.state == PictureState::Idle && self.live.is_some()) || (drawn.run_view.is_some() && self.run.is_some())
+    }
+
+    /// The buttons that move the view of the picture that was drawn.
+    fn picture_tools(&mut self, ui: &mut Ui, drawn: &Drawn) {
+        if drawn.state == PictureState::Idle
+            && let Some(live) = self.live.as_mut()
+        {
+            let (view, handle) = live.idle_view();
+            view_buttons(ui, view, handle);
+            if ui.button(if live.paused() { "Resume rotation" } else { "Pause rotation" }).clicked() {
+                live.set_paused(!live.paused());
+            }
+            if ui.button(if live.detail() { "Whole model" } else { "Feather detail" }).clicked() {
+                live.toggle_detail();
+            }
+            if ui.button("Side view").clicked() {
+                live.side_view();
+            }
+            if live.settling() {
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(handle) = &drawn.run_view
+            && let Some(run) = self.run.as_mut()
+        {
+            ui.add_enabled_ui(handle.accepting(), |ui| view_buttons(ui, &mut run.view, handle));
+        }
+    }
+
+    /// The picture at its exact aspect ratio, as wide as the column and as tall as `max_height` allows. It asks
+    /// for its own next frame.
+    fn picture(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, max_height: f32, surround: Surround) -> Drawn {
         let t = ctx.tokens();
+        let pace = Self::pace(ui, ctx);
+        // out of sight it stands still, and costs nothing
+        let rotation = (!self.picture_hidden).then(|| pace.rotation());
+        let radius = CornerRadius::same(if surround == Surround::Page { theme::CARD_RADIUS } else { 0 });
         let run_preview = self.run.as_ref().and_then(|r| r.preview.clone());
         // The controls of the running picture, and whether its view was moved while frames were timed.
         let run_controls = run_preview.as_ref().map(PreviewHandle::controls);
@@ -521,8 +626,10 @@ impl MooseBenchView {
         let width = (height * aspect).min(column);
         let pixels = width * ui.ctx().pixels_per_point();
         let running = self.run.is_some();
-        let live =
-            self.live.as_mut().map(|l| (l.tick(&ctx.services.jobs, pixels, running, run_preview.as_ref()), l.status()));
+        let live = self
+            .live
+            .as_mut()
+            .map(|l| (l.tick(&ctx.services.jobs, pixels, running, run_preview.as_ref(), rotation), l.status()));
         let (tex, state) = match live {
             Some((Some(tex), PreviewStatus::Ready)) => (
                 Some(tex),
@@ -551,12 +658,10 @@ impl MooseBenchView {
                 )
             })
             .inner;
-        if std::mem::take(&mut self.scroll_to_picture) {
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-        }
+        self.picture_hidden = !ui.is_rect_visible(rect);
         area.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Preview ({badge})")));
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(theme::CARD_RADIUS), theme::BENCH_STUDIO);
+        painter.rect_filled(rect, radius, theme::BENCH_STUDIO);
         let mut picture = rect;
         if let Some((id, (iw, ih))) = tex {
             let aspect = iw.max(1) as f32 / ih.max(1) as f32;
@@ -567,10 +672,7 @@ impl MooseBenchView {
             picture = egui::Rect::from_center_size(rect.center(), size);
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             // rounded like the frame around it
-            painter.add(
-                egui::epaint::RectShape::filled(picture, CornerRadius::same(theme::CARD_RADIUS), Color32::WHITE)
-                    .with_texture(id, uv),
-            );
+            painter.add(egui::epaint::RectShape::filled(picture, radius, Color32::WHITE).with_texture(id, uv));
         } else if let Some(e) = &self.placeholder_error {
             let text = describe_missing(e, &StateHints::thing("preview picture")).words;
             let galley = painter.layout(text, egui::FontId::proportional(13.0), t.crit, (width - 16.0).max(40.0));
@@ -579,34 +681,32 @@ impl MooseBenchView {
             painter.rect_filled(at.expand(6.0), CornerRadius::same(4), t.bg_raised);
             painter.galley(at.min, galley, t.crit);
         }
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(theme::CARD_RADIUS),
-            Stroke::new(1.0, t.line),
-            egui::StrokeKind::Inside,
-        );
+        if surround == Surround::Page {
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+        }
         if idle && let Some(live) = self.live.as_mut() {
             let (view, handle) = live.idle_view();
             view.input(ui, &area, picture, handle);
-            if live.settling() {
-                ui.ctx().request_repaint();
-            }
         } else if during_run
             && let Some(handle) = run_controls.as_ref().filter(|c| c.accepting())
             && let Some(run) = self.run.as_mut()
         {
             run.view.input(ui, &area, picture, handle);
         }
-        if (idle || during_run) && area.has_focus() {
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(theme::CARD_RADIUS),
-                Stroke::new(2.0, t.accent),
-                egui::StrokeKind::Inside,
-            );
+        if let Some(wait) = self.next_picture(pace, rotation) {
+            ui.ctx().request_repaint_after(wait);
+        }
+        let bare = surround == (Surround::Stage { bare: true });
+        if (idle || during_run) && area.has_focus() && !bare {
+            painter.rect_stroke(rect, radius, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+        }
+        let drawn = Drawn { rect, state, run_view: run_controls.filter(|_| during_run) };
+        // a still picture always says that it is one
+        if bare && drawn.state == PictureState::Idle {
+            return drawn;
         }
         // the one mark on the picture: what kind of picture it is
-        let badge_color = match state {
+        let badge_color = match drawn.state {
             PictureState::Moved => t.warn,
             PictureState::Still(_) | PictureState::Failed(_) | PictureState::Building => t.text_faint,
             _ => t.ok,
@@ -615,38 +715,22 @@ impl MooseBenchView {
         let at = egui::Rect::from_min_size(rect.left_top() + vec2(10.0, 8.0), galley.size());
         painter.rect_filled(at.expand2(vec2(5.0, 3.0)), CornerRadius::same(4), t.bg_raised);
         painter.galley(at.min, galley, badge_color);
-        ui.add_space(2.0);
-        if idle || during_run {
-            ui.horizontal_wrapped(|ui| {
-                if idle && let Some(live) = self.live.as_mut() {
-                    let (view, handle) = live.idle_view();
-                    view_buttons(ui, view, handle);
-                    if ui.button(if live.paused() { "Resume rotation" } else { "Pause rotation" }).clicked() {
-                        live.set_paused(!live.paused());
-                    }
-                    if ui.button(if live.detail() { "Whole model" } else { "Feather detail" }).clicked() {
-                        live.toggle_detail();
-                    }
-                    if ui.button("Side view").clicked() {
-                        live.side_view();
-                    }
-                    if live.settling() {
-                        ui.ctx().request_repaint();
-                    }
-                } else if during_run
-                    && let Some(handle) = run_controls.as_ref()
-                    && let Some(run) = self.run.as_mut()
-                {
-                    ui.add_enabled_ui(handle.accepting(), |ui| view_buttons(ui, &mut run.view, handle));
-                }
-            });
-        }
-        let color = if state == PictureState::Moved { t.warn } else { t.text_faint };
-        ui.label(RichText::new(sanitize_inline(&state.hint(), 200)).size(theme::SIZE_CAPTION).color(color));
-        rect
+        drawn
     }
 
-    /// Progress, frame rate and frame time of the running test, under the picture.
+    /// How long until the picture has something new to show, if it does not stand still.
+    fn next_picture(&self, pace: Pace, rotation: Option<std::time::Duration>) -> Option<std::time::Duration> {
+        let live = self.live.as_ref()?;
+        match &self.run {
+            Some(run) if run.preview.is_some() && !self.picture_hidden => {
+                Some(wait_for(pace.run(), std::time::Duration::ZERO))
+            }
+            Some(_) => None,
+            None => live.next_frame(rotation),
+        }
+    }
+
+    /// Progress and frame count of the running test, under the picture. Its figures are in the card below.
     fn run_readout(&self, ui: &mut Ui, ctx: &ViewCtx<'_>, tap: Option<&TapState>) {
         let Some(s) = tap else { return };
         let t = ctx.tokens();
@@ -661,29 +745,22 @@ impl MooseBenchView {
                 )));
             }
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
+                ui.horizontal_wrapped(|ui| {
+                    crate::widgets::spinner(ui);
                     ui.label(sanitize_inline(&phase, 60));
+                    if let Some(text) = self.run_overlay(s) {
+                        caption(ui, text);
+                    }
                 });
+                return;
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            // first in the line: a heat test stops itself on this figure, and a missing sensor's state is a
-            // block that cannot wrap
-            temperature(ui, ctx, "GPU temperature");
-            if let Some(last) = s.samples.last() {
-                ui.label(RichText::new(format!("{:.0} FPS", last.fps)).monospace().size(18.0).color(t.text));
-                ui.label(RichText::new(format!("{:.2} ms per frame", last.frame_ms)).monospace().color(t.text));
-            } else {
-                let st = describe_state(DataState::Waiting, Some(&s.phase), &StateHints::thing("frame rate"));
-                state_label(ui, &st);
-            }
-            if let Some(text) = self.run_overlay(s) {
-                caption(ui, text);
-            }
-        });
+        if let Some(text) = self.run_overlay(s) {
+            caption(ui, text);
+        }
     }
 
+    /// What is rendered, and how much of it is done.
     fn run_overlay(&self, s: &TapState) -> Option<String> {
         let run = self.run.as_ref()?;
         let q = &run.request.config.settings;
@@ -693,10 +770,11 @@ impl MooseBenchView {
             resolution_name(q.width, q.height)
         };
         Some(match (s.frames, run.request.mode) {
-            (Some(f), Mode::Benchmark) => format!("offscreen {size} \u{b7} frame {f} / {}", run.request.config.frames),
-            (Some(f), _) => format!("offscreen {size} \u{b7} frame {f}"),
-            (None, _) if s.phase.is_empty() => format!("starting {size}\u{2026}"),
-            (None, _) => format!("{} \u{b7} {size}", s.phase),
+            (Some(f), Mode::Benchmark) => {
+                format!("Offscreen {size} \u{b7} frame {} of {}", grouped(f), grouped(run.request.config.frames.into()))
+            }
+            (Some(f), _) => format!("Offscreen {size} \u{b7} frame {}", grouped(f)),
+            (None, _) => format!("Offscreen {size}"),
         })
     }
 
@@ -706,6 +784,8 @@ impl MooseBenchView {
         let t = ctx.tokens();
         let th = ctx.theme();
         let prefs = ctx.prefs();
+        let low = state.and_then(|s| self.sampled_low(s));
+        let last = state.and_then(|s| s.samples.last());
         let h = &ctx.services.histories;
         card_frame(&t).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -713,16 +793,21 @@ impl MooseBenchView {
             // row 1: FPS, 1 % low, frame-time graph (the graph goes below on a narrow strip)
             let stacked = ui.available_width() < 480.0;
             let cells = |ui: &mut Ui| {
-                // during a run the frame rate is in the read-out above, next to the temperature
-                if state.is_none() {
-                    hud_cell(ui, &t, "FPS", 84.0, |ui| {
+                hud_cell(ui, &t, "FPS", 84.0, |ui| match (&state, last) {
+                    (Some(_), Some(p)) => {
+                        ui.label(RichText::new(format!("{:.0}", p.fps)).monospace().size(FIGURE).color(t.text));
+                    }
+                    (Some(s), None) => {
+                        let st = describe_state(DataState::Waiting, Some(&s.phase), &StateHints::thing("frame rate"));
+                        state_label(ui, &st);
+                    }
+                    (None, _) => {
                         ui.label(RichText::new("not running").color(t.text_faint));
-                    });
-                }
-                let low = state.as_ref().and_then(|s| one_percent_low(&s.samples));
+                    }
+                });
                 hud_cell(ui, &t, "1 % low", 84.0, |ui| match (&state, low) {
                     (Some(_), Some(v)) => {
-                        ui.label(RichText::new(format!("{v:.0}")).monospace().size(20.0).color(t.text))
+                        ui.label(RichText::new(format!("{v:.0}")).monospace().size(FIGURE).color(t.text))
                             .on_hover_text("Average FPS of the slowest 1 % of the frame times sampled four times a second. The result card shows the exact figure from every frame.");
                     }
                     (Some(_), None) => {
@@ -742,13 +827,26 @@ impl MooseBenchView {
                 let w = ui.available_width();
                 ui.vertical(|ui| {
                     ui.set_width(w);
-                    ui.label(RichText::new("Frame time").size(theme::SIZE_CAPTION).color(t.text_faint));
                     let points: Vec<GraphPoint> = state
                         .as_ref()
-                        .map(|s| s.samples.iter().map(|p| GraphPoint::value(p.t_ms, p.frame_ms)).collect())
+                        .map(|s| graph_samples(&s.samples).map(|p| GraphPoint::value(p.t_ms, p.frame_ms)).collect())
                         .unwrap_or_default();
+                    let end = points.last().map_or(0.0, |p| p.t);
+                    // the scale of the graph, which has no axis: its highest point
+                    let shown = points.iter().filter(|p| p.t >= end - GRAPH_WINDOW_MS);
+                    let most = shown.filter_map(|p| p.v).reduce(f64::max);
+                    cell_heading(ui, &t, "Frame time", w, |ui| {
+                        if let Some(p) = last {
+                            ui.label(RichText::new(format!("{:.2} ms", p.frame_ms)).monospace().color(t.text));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(most) = most {
+                                caption(ui, format!("max {most:.1} ms"))
+                                    .on_hover_text("The longest sampled frame time in the graph below");
+                            }
+                        });
+                    });
                     if running && !points.is_empty() {
-                        let end = points.last().map_or(0.0, |p| p.t);
                         let series = [GraphSeries::new(
                             "frame time",
                             th.series_color(SeriesKind::Gpu),
@@ -780,7 +878,7 @@ impl MooseBenchView {
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            if running { "waiting for the first frames\u{2026}" } else { "frame times appear during a run" },
+                            if running { "Waiting for the first frames\u{2026}" } else { "Frame times appear during a run" },
                             egui::FontId::proportional(theme::SIZE_CAPTION),
                             t.text_faint,
                         );
@@ -863,22 +961,23 @@ impl MooseBenchView {
             return;
         };
         let r = &card.result;
-        let bring_into_view = std::mem::take(&mut self.scroll_to_card);
+        let bring_into_view = self.scroll_to_card;
+        // a window that is just leaving full screen still has the wrong size: scroll again when it has the right one
+        self.scroll_to_card &= ctx.state.leaving_full_screen;
         let framed = card_frame(&t).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                section_heading(ui, "Result");
-                ui.label(RichText::new(sanitize_inline(&r.spec.name, 60)).strong());
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    caption(ui, format_age_ms(now - r.ended.wall_ms));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        section_heading(ui, "Result");
+                        let name = RichText::new(sanitize_inline(&r.spec.name, 60)).strong();
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                });
             });
-            // a row of its own: a verdict with its reason can be as long as the card
-            ui.vertical(|ui| verdict_chip(ui, &r.verdict));
-            // above the figures: a run that no temperature limit guarded must not read as a clean one
-            for n in r.notes.iter().filter(|n| n.contains(GPU_LIMIT_NOT_ENFORCED)) {
-                ui.add(egui::Label::new(
-                    RichText::new(format!("Warning: {}", sanitize_inline(n, 320))).strong().color(t.warn),
-                ).wrap());
-            }
-            row_or_stack(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                verdict_chip(ui, &r.verdict);
                 if view_was_moved(&r.notes) {
                     chip(ui, "View moved: not comparable", t.warn, false).on_hover_text(VIEW_MOVED_REASON);
                 }
@@ -889,61 +988,40 @@ impl MooseBenchView {
                     chip(ui, "synthetic demo data", t.text_faint, true)
                         .on_hover_text("Nothing was rendered: this run came from the demo backend.");
                 }
-                ui.label(RichText::new(format_age_ms(now - r.ended.wall_ms)).color(t.text_faint));
             });
+            // above the figures: a run that no temperature limit guarded must not read as a clean one
+            for n in r.notes.iter().filter(|n| n.contains(GPU_LIMIT_NOT_ENFORCED)) {
+                ui.add(egui::Label::new(
+                    RichText::new(format!("Warning: {}", sanitize_inline(n, 320))).strong().color(t.warn),
+                ).wrap());
+            }
             ui.add_space(theme::SPACE);
-            let metrics: [(&str, Reading<f64>, &str); 3] = [
-                ("Average FPS", score_reading(r, "Average FPS"), "fps"),
-                ("1 % low", score_reading(r, "1% low FPS"), "fps"),
-                ("0.1 % low", score_reading(r, "0.1% low FPS"), "fps"),
-            ];
-            let frames = score_reading(r, "Frames rendered");
             let secs = (r.ended.wall_ms - r.started.wall_ms).max(0) as f64 / 1000.0;
-            let avg_ms = score_reading(r, "Average frame time");
-            card_grid(ui, 6, 104.0, 6, |ui, i| match i {
-                0..=2 => {
-                    let (label, value, unit) = &metrics[i];
-                    big_cell(ui, &t, label, |ui| match value {
-                        Reading::Value(v) => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("{v:.1}")).monospace().size(20.0).color(t.text));
-                                ui.label(RichText::new(*unit).size(theme::SIZE_CAPTION).color(t.text_faint));
-                            });
-                        }
-                        Reading::Unavailable(m) => {
-                            let st = describe_state(DataState::Gap, Some(&m.detail), &StateHints::thing(label));
-                            state_label(ui, &st);
-                        }
-                    });
-                }
-                3 => big_cell(ui, &t, "Frames", |ui| match &frames {
-                    Reading::Value(v) => {
-                        ui.label(RichText::new(format!("{v:.0}")).monospace().size(20.0).color(t.text));
-                    }
+            let score = |name, text: fn(f64) -> String| score_reading(r, name).map(text);
+            let cells: [(&str, Reading<String>); 6] = [
+                ("Average FPS", score("Average FPS", |v| format!("{v:.1} fps"))),
+                ("1 % low", score("1% low FPS", |v| format!("{v:.1} fps"))),
+                ("0.1 % low", score("0.1% low FPS", |v| format!("{v:.1} fps"))),
+                ("Frames", score("Frames rendered", |v| grouped(v.max(0.0) as u64))),
+                ("Duration", Reading::new(format_seconds(secs))),
+                ("Frame time", score("Average frame time", |v| format!("{v:.2} ms"))),
+            ];
+            card_grid(ui, cells.len(), 104.0, cells.len(), |ui, i| {
+                let (label, value) = &cells[i];
+                big_cell(ui, &t, label, |ui| match value {
+                    Reading::Value(text) => figure(ui, &t, text),
                     Reading::Unavailable(m) => {
-                        let st = describe_state(DataState::Gap, Some(&m.detail), &StateHints::thing("frame count"));
+                        let st = describe_state(DataState::Gap, Some(&m.detail), &StateHints::thing(label));
                         state_label(ui, &st);
                     }
-                }),
-                4 => big_cell(ui, &t, "Duration", |ui| {
-                    ui.label(RichText::new(format_seconds(secs)).monospace().size(18.0).color(t.text));
-                }),
-                _ => big_cell(ui, &t, "Frame time", |ui| match &avg_ms {
-                    Reading::Value(v) => {
-                        ui.label(RichText::new(format!("{v:.2} ms")).monospace().size(18.0).color(t.text));
-                    }
-                    Reading::Unavailable(m) => {
-                        let st = describe_state(DataState::Gap, Some(&m.detail), &StateHints::thing("frame time"));
-                        state_label(ui, &st);
-                    }
-                }),
+                });
             });
             ui.add_space(theme::SPACE);
             // fault indicators
             let lost = device_lost(r, card.tap.as_ref());
             let errors = card.tap.as_ref().map_or(0, |s| s.gpu_errors);
             let integrity = r.scores.iter().find(|s| s.name == "Integrity pass mismatching pixels").map(|s| s.value);
-            row_or_stack(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Fault indicators").size(theme::SIZE_CAPTION).color(t.text_faint));
                 if lost {
                     chip(ui, "Device lost", t.crit, false)
@@ -997,9 +1075,12 @@ impl MooseBenchView {
             }
             ui.add_space(theme::SPACE);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Compare to\u{2026}").on_hover_text("Opens Results: select this run and another to compare.").clicked() {
-                    compare = true;
-                }
+                let example = r.run.0 == demo::EXAMPLE_RUN;
+                compare = ui
+                    .add_enabled(!example, egui::Button::new("Compare to\u{2026}"))
+                    .on_hover_text("Opens Results: select this run and another to compare.")
+                    .on_disabled_hover_text("This is an example result, so there is no stored run to compare.")
+                    .clicked();
                 let resp = baseline_button(ui, card.baseline_saved, view_was_moved(&r.notes), recording);
                 if resp.clicked() {
                     baseline = true;
@@ -1047,25 +1128,12 @@ impl MooseBenchView {
     fn run_controls(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, compact: bool, tap: Option<&TapState>) {
         let t = ctx.tokens();
         let blocked = self.backend.as_ref().and_then(|b| b.blocked());
-        let stopping = self.run.as_ref().is_some_and(|r| r.stop_requested);
         if let Some(s) = tap {
-            let btn = egui::Button::new((
-                egui::Atom::grow(),
-                RichText::new(if stopping { "Stopping\u{2026}" } else { "Stop" }).strong().color(t.text),
-                egui::Atom::grow(),
-            ))
-            .fill(Theme::alpha(t.crit, 70))
-            .stroke(Stroke::new(1.0, t.crit))
-            .min_size(vec2(ui.available_width(), theme::MAIN_BUTTON_HEIGHT));
-            if ui.add_enabled(!stopping, btn).clicked() {
-                self.stop(ctx);
-            }
-            let mut line = phase_text(&s.phase);
-            if let Some(f) = s.fraction {
-                line.push_str(&format!(" \u{b7} {:.0} %", f * 100.0));
-            }
+            self.stop_button(ui, ctx, vec2(ui.available_width(), theme::MAIN_BUTTON_HEIGHT));
+            let done = s.fraction.map_or(String::new(), |f| format!(" \u{b7} {:.0} %", f * 100.0));
             // the pinned bar stays in view when the read-out under the picture is scrolled away
             if compact {
+                let mut line = format!("{}{done}", phase_text(&s.phase));
                 if let Some(last) = s.samples.last() {
                     line.push_str(&format!(" \u{b7} {:.0} FPS \u{b7} {:.2} ms", last.fps, last.frame_ms));
                 }
@@ -1074,51 +1142,98 @@ impl MooseBenchView {
                     caption(ui, line);
                 });
             } else {
-                caption(ui, line);
+                // as many lines as before the run, so that the column does not move
+                caption(ui, format!("{}{done}", self.what_runs()));
+                self.keep_still(ui);
             }
             return;
         }
+        ui.vertical_centered_justified(|ui| {
+            ui.spacing_mut().interact_size.y = theme::MAIN_BUTTON_HEIGHT;
+            self.run_button(ui, ctx, blocked.as_ref());
+        });
+        match &blocked {
+            Some(m) => {
+                let st = describe_missing(m, &StateHints::thing("graphics device"));
+                state_label(ui, &st);
+                let why = phase_text(&sanitize_inline(&m.detail, 200));
+                if compact {
+                    let text = RichText::new(why).size(theme::SIZE_CAPTION);
+                    ui.add(egui::Label::new(text.color(t.text_faint)).truncate()).on_hover_text(&m.detail);
+                } else {
+                    caption(ui, why);
+                }
+            }
+            None => {
+                caption(ui, self.what_runs());
+                if !compact {
+                    self.keep_still(ui);
+                }
+            }
+        }
+    }
+
+    /// The advice for a run that times frames.
+    fn keep_still(&self, ui: &mut Ui) {
+        if self.settings.mode != Mode::Integrity {
+            caption(ui, "Leave the picture still during the run: a moved view is not comparable.");
+        }
+    }
+
+    /// The 1 % low of the sampled frame times, worked out once per report.
+    fn sampled_low(&mut self, s: &TapState) -> Option<f64> {
+        match self.low {
+            Some((changes, low)) if changes == s.changes => low,
+            _ => {
+                let low = one_percent_low(&s.samples);
+                self.low = Some((s.changes, low));
+                low
+            }
+        }
+    }
+
+    /// Stop, for as long as a run goes on.
+    fn stop_button(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, size: egui::Vec2) {
+        let t = ctx.tokens();
+        let stopping = self.run.as_ref().is_some_and(|r| r.stop_requested);
+        let btn = egui::Button::new((
+            egui::Atom::grow(),
+            RichText::new(if stopping { "Stopping\u{2026}" } else { "Stop" }).strong().color(t.text),
+            egui::Atom::grow(),
+        ))
+        .fill(Theme::alpha(t.crit, 70))
+        .stroke(Stroke::new(1.0, t.crit))
+        .min_size(size);
+        if ui.add_enabled(!stopping, btn).clicked() {
+            self.stop(ctx);
+        }
+    }
+
+    /// Run, which asks before it starts anything.
+    fn run_button(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, blocked: Option<&Missing>) {
         let enabled = blocked.is_none() && !self.start.is_loading();
-        let resp = ui.vertical_centered_justified(|ui| primary_button_enabled(ui, &t, enabled, "Run")).inner;
-        let resp = match &blocked {
+        let resp = primary_button_enabled(ui, &ctx.tokens(), enabled, "Run");
+        let resp = match blocked {
             Some(m) => resp.on_disabled_hover_text(sanitize_inline(&m.detail, 200)),
             None => resp.on_hover_text("Asks for confirmation, then starts the run."),
         };
         if resp.clicked() {
             self.ask(ctx);
         }
-        match &blocked {
-            Some(m) => {
-                let st = describe_missing(m, &StateHints::thing("graphics device"));
-                state_label(ui, &st);
-                if compact {
-                    let text = RichText::new(sanitize_inline(&m.detail, 200)).size(theme::SIZE_CAPTION);
-                    ui.add(egui::Label::new(text.color(t.text_faint)).truncate()).on_hover_text(&m.detail);
-                } else {
-                    caption(ui, sanitize_inline(&m.detail, 200));
-                }
+    }
+
+    /// The mode, the preset and the length of what Run starts.
+    fn what_runs(&self) -> String {
+        let (mode, preset) = (self.settings.mode.name(), self.settings.preset.name());
+        match self.settings.mode {
+            Mode::Benchmark => {
+                format!("{mode} \u{b7} {preset} \u{b7} {} frames", grouped(self.settings.frames.into()))
             }
-            None => {
-                caption(
-                    ui,
-                    format!(
-                        "{} \u{b7} {} \u{b7} {}",
-                        self.settings.mode.name(),
-                        self.settings.test_name().trim_start_matches("Hypsi Bench").trim_start_matches(':').trim(),
-                        match self.settings.mode {
-                            Mode::Benchmark => format!("{} frames", self.settings.frames),
-                            Mode::Stress => format!(
-                                "until stopped, at most {} min",
-                                hypsicare_gpu::bench::DEFAULT_STRESS_MAX_DURATION.as_secs() / 60
-                            ),
-                            Mode::Integrity => "one small frame, twice".to_string(),
-                        }
-                    ),
-                );
-                if !compact && self.settings.mode != Mode::Integrity {
-                    caption(ui, "Leave the picture still during the run: a moved view is not comparable.");
-                }
-            }
+            Mode::Stress => format!(
+                "{mode} \u{b7} {preset} \u{b7} until stopped, at most {} min",
+                hypsicare_gpu::bench::DEFAULT_STRESS_MAX_DURATION.as_secs() / 60
+            ),
+            Mode::Integrity => format!("{mode} \u{b7} one small frame, twice"),
         }
     }
 
@@ -1159,10 +1274,12 @@ impl MooseBenchView {
 
         // Presets
         section_heading(ui, "Quality preset");
-        ui.add_enabled_ui(!running, |ui| {
+        // the integrity pass has its own frame: no preset applies, so none is lit
+        let quality = self.settings.mode != Mode::Integrity;
+        ui.add_enabled_ui(!running && quality, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for c in PresetChoice::ALL {
-                    if selectable_label(ui, self.settings.preset == c, c.name()).clicked() {
+                    if selectable_label(ui, quality && self.settings.preset == c, c.name()).clicked() {
                         self.settings.choose(c);
                         self.open_customise |= c == PresetChoice::Custom;
                     }
@@ -1170,13 +1287,18 @@ impl MooseBenchView {
             });
         });
         ui.add_space(theme::SPACE);
-        caption(ui, self.settings.summary());
-        caption(ui, format!("{} feather strands per frame", self.settings.quality.total_strands()));
-        if self.settings.mode == Mode::Integrity {
-            caption(ui, "The integrity pass always renders one 480\u{d7}270 frame; the quality settings do not apply.");
+        if quality {
+            caption(ui, self.settings.summary());
+            let strands = self.settings.quality.total_strands();
+            caption(ui, format!("{} feather strands per frame", grouped(strands)));
+        } else {
+            caption(ui, INTEGRITY_FRAME);
         }
         ui.add_space(theme::SPACE);
         self.vram_block(ui, ctx);
+        if !quality {
+            return;
+        }
         ui.add_space(theme::SPACE);
         let force = std::mem::take(&mut self.open_customise).then_some(true);
         egui::CollapsingHeader::new("Customise")
@@ -1294,68 +1416,86 @@ impl MooseBenchView {
         vram_card(ui, &ctx.tokens(), ctx.prefs(), self.settings.vram_estimate(), &Self::vram_total(ctx));
     }
 
+    /// The adapter and its driver: names at the left, values in one column beside them.
     fn adapter_line(&self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
         let t = ctx.tokens();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            match self.adapter.value() {
-                None => {
-                    if let Some(e) = self.adapter.error() {
-                        state_label(ui, &describe_missing(e, &StateHints::thing("graphics adapter")));
-                    } else {
-                        state_label(
-                            ui,
-                            &describe_state(DataState::Waiting, Some("looking up the adapter"), &StateHints::default()),
-                        );
-                    }
+        let a = match self.adapter.value() {
+            Some(Reading::Value(a)) => a,
+            Some(Reading::Unavailable(m)) => {
+                state_label(ui, &describe_missing(m, &StateHints::thing("graphics adapter")));
+                if !m.detail.is_empty() {
+                    caption(ui, phase_text(&sanitize_inline(&m.detail, 200)));
                 }
-                Some(Reading::Unavailable(m)) => {
-                    state_label(ui, &describe_missing(m, &StateHints::thing("graphics adapter")));
-                    if !m.detail.is_empty() {
-                        ui.label(
-                            RichText::new(sanitize_inline(&m.detail, 140))
-                                .size(theme::SIZE_CAPTION)
-                                .color(t.text_faint),
-                        );
-                    }
-                }
-                Some(Reading::Value(a)) => {
-                    ui.label(RichText::new(sanitize_inline(&a.name, 80)).strong());
-                    ui.label(RichText::new(format!("{} \u{b7} {}", a.backend, a.device_type)).color(t.text_dim));
-                    // A second line: a state label is a block that cannot wrap, and at the minimum window
-                    // size one at the end of a long first line pushed the whole page wider than its column.
-                    ui.end_row();
-                    ui.label(RichText::new("driver").color(t.text_faint));
-                    reading_text_label(ui, &a.driver, "driver name");
-                    reading_text_label(ui, &a.driver_info, "driver version");
-                    ui.label(RichText::new("\u{b7} API").color(t.text_faint));
-                    reading_text_label(ui, &a.api_version, "Vulkan API version");
-                    // package, update and last reset come through the services' driver lookup
-                    let facts = ctx.services.primary_driver_facts();
-                    ui.end_row();
-                    ui.label(RichText::new("package").color(t.text_faint));
-                    reading_text_label(ui, &facts.package, "driver package");
-                    ui.end_row();
-                    ui.label(RichText::new("update").color(t.text_faint));
-                    reading_text_label(ui, &crate::driver::update_text(&facts.update_available), "driver update");
-                    ui.end_row();
-                    ui.label(RichText::new("last reset").color(t.text_faint));
-                    // on a row of its own: a wrapping label that starts mid-row runs past the column
-                    ui.end_row();
-                    match &facts.last_reset {
-                        // a driver's message can be long: it wraps rather than being cut
-                        Reading::Value(s) => {
-                            ui.add(egui::Label::new(RichText::new(sanitize_inline(s, 200)).monospace()).wrap());
-                        }
-                        missing => reading_text_label(ui, missing, "last driver reset"),
-                    }
-                    if a.is_software {
-                        chip(ui, "software rasteriser", t.warn, false)
-                            .on_hover_text("A CPU renderer: the numbers say nothing about a GPU.");
-                    }
-                }
+                return;
+            }
+            None => {
+                let state = match self.adapter.error() {
+                    Some(e) => describe_missing(e, &StateHints::thing("graphics adapter")),
+                    None => describe_state(DataState::Waiting, Some("looking up the adapter"), &StateHints::default()),
+                };
+                state_label(ui, &state);
+                return;
+            }
+        };
+        // package, update and last reset come through the services' driver lookup
+        let facts = ctx.services.primary_driver_facts();
+        adapter_row(ui, &t, "Adapter", |ui| {
+            ui.label(RichText::new(sanitize_inline(&a.name, 80)).strong());
+            ui.label(RichText::new(format!("{} \u{b7} {}", a.backend, adapter_kind(&a.device_type))).color(t.text_dim));
+            if a.is_software {
+                chip(ui, "software rasteriser", t.warn, false)
+                    .on_hover_text("A CPU renderer: the numbers say nothing about a GPU.");
             }
         });
+        adapter_row(ui, &t, "Driver", |ui| {
+            reading_text_label(ui, &a.driver, "driver name");
+            reading_text_label(ui, &a.driver_info, "driver version");
+        });
+        adapter_row(ui, &t, "API", |ui| reading_text_label(ui, &a.api_version, "Vulkan API version"));
+        adapter_row(ui, &t, "Package", |ui| reading_text_label(ui, &facts.package, "driver package"));
+        adapter_row(ui, &t, "Update", |ui| {
+            reading_text_label(ui, &crate::driver::update_text(&facts.update_available), "driver update");
+        });
+        adapter_row(ui, &t, "Last reset", |ui| match &facts.last_reset {
+            // a driver's message can be long: it wraps rather than being cut
+            Reading::Value(s) => {
+                ui.add(egui::Label::new(RichText::new(sanitize_inline(s, 200)).monospace()).wrap());
+            }
+            missing => reading_text_label(ui, missing, "last driver reset"),
+        });
+    }
+}
+
+/// One fact of the adapter: its name in a column of its own, or above the value where that leaves too little room.
+fn adapter_row(ui: &mut Ui, t: &theme::Tokens, name: &str, value: impl FnOnce(&mut Ui)) {
+    let label = RichText::new(name).color(t.text_dim);
+    if ui.available_width() < 420.0 {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(label);
+            ui.horizontal_wrapped(value);
+        });
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        let size = vec2(72.0, theme::BUTTON_HEIGHT);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(size);
+            ui.label(label);
+        });
+        ui.horizontal_wrapped(value);
+    });
+}
+
+/// The kind of an adapter in words, from wgpu's name for it.
+fn adapter_kind(device_type: &str) -> &str {
+    match device_type {
+        "DiscreteGpu" => "discrete GPU",
+        "IntegratedGpu" => "integrated GPU",
+        "VirtualGpu" => "virtual GPU",
+        "Cpu" => "software renderer",
+        "Other" => "other adapter",
+        other => other,
     }
 }
 
@@ -1366,7 +1506,7 @@ fn vram_card(ui: &mut Ui, t: &theme::Tokens, prefs: crate::units::UnitPrefs, est
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Video memory needed").size(theme::SIZE_CAPTION).color(t.text_faint));
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("about {}", format_bytes(estimate as f64))).monospace().size(15.0));
+            ui.label(RichText::new(format!("about {}", rough_bytes(estimate))).monospace().size(15.0));
             ui.label(RichText::new("of").color(t.text_faint));
             reading_value(ui, total, Unit::Bytes, prefs, &StateHints::thing("VRAM size"));
         });
@@ -1412,6 +1552,18 @@ fn reading_text_label(ui: &mut Ui, r: &Reading<String>, thing: &str) {
     crate::widgets::reading_label(ui, r, &StateHints::thing(thing), |s| sanitize_inline(s, 60));
 }
 
+/// The line under the picture: what it is and how to move it.
+fn hint_line(ui: &mut Ui, t: &theme::Tokens, state: &PictureState) {
+    let color = if *state == PictureState::Moved { t.warn } else { t.text_faint };
+    ui.label(RichText::new(sanitize_inline(&state.hint(), 200)).size(theme::SIZE_CAPTION).color(color));
+}
+
+/// The samples the frame-time graph shows, with a little more before its left edge.
+fn graph_samples(samples: &[tap::FrameSample]) -> impl Iterator<Item = &tap::FrameSample> {
+    let from = samples.last().map_or(0.0, |p| p.t_ms) - 1.2 * GRAPH_WINDOW_MS;
+    samples[samples.partition_point(|p| p.t_ms < from)..].iter()
+}
+
 /// Average FPS of the slowest 1 % of the sampled frame times (needs [`LOW_MIN_SAMPLES`]).
 fn one_percent_low(samples: &[tap::FrameSample]) -> Option<f64> {
     if samples.len() < LOW_MIN_SAMPLES {
@@ -1428,17 +1580,7 @@ fn one_percent_low(samples: &[tap::FrameSample]) -> Option<f64> {
     (mean > 0.0).then(|| 1.0 / mean)
 }
 
-/// Chips in one row where they fit, otherwise one under the other. A chip cannot move to the next row of a
-/// wrapping layout by itself: it wraps its own text letter by letter at the end of the row instead.
-fn row_or_stack(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    if ui.available_width() >= 620.0 {
-        ui.horizontal(add);
-    } else {
-        ui.vertical(add);
-    }
-}
-
-/// The engine's phase word as a line of its own: capitalised, never empty.
+/// The engine's words as a line of their own: capitalised, never empty.
 fn phase_text(phase: &str) -> String {
     let mut c = phase.chars();
     match c.next() {
@@ -1447,11 +1589,22 @@ fn phase_text(phase: &str) -> String {
     }
 }
 
+/// The name of a cell of the HUD strip, and what stands beside it. As high in every cell, so that the names and the
+/// figures below them stand on one line.
+fn cell_heading(ui: &mut Ui, t: &theme::Tokens, label: &str, width: f32, beside: impl FnOnce(&mut Ui)) {
+    let size = vec2(width, 16.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.label(RichText::new(label).size(theme::SIZE_CAPTION).color(t.text_faint));
+        beside(ui);
+    });
+}
+
 /// A labelled cell of the HUD strip.
 fn hud_cell(ui: &mut Ui, t: &theme::Tokens, label: &str, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.vertical(|ui| {
         ui.set_width(width);
-        ui.label(RichText::new(label).size(theme::SIZE_CAPTION).color(t.text_faint));
+        cell_heading(ui, t, label, width, |_| {});
         add(ui);
     });
 }
@@ -1462,6 +1615,33 @@ fn big_cell(ui: &mut Ui, t: &theme::Tokens, label: &str, add: impl FnOnce(&mut U
         ui.label(RichText::new(label).size(theme::SIZE_CAPTION).color(t.text_faint));
         add(ui);
     });
+}
+
+/// A figure of the result card, as words that start with a digit and words that do not: the numbers large, their
+/// units small on the same line.
+fn figure(ui: &mut Ui, t: &theme::Tokens, text: &str) {
+    let (large, small) = (egui::FontId::monospace(FIGURE), egui::FontId::proportional(theme::SIZE_CAPTION));
+    let words: Vec<_> = text
+        .split(' ')
+        .map(|w| {
+            let number = w.starts_with(|c: char| c.is_ascii_digit());
+            let (font, color) = if number { (&large, t.text) } else { (&small, t.text_faint) };
+            ui.fonts_mut(|f| f.layout_no_wrap(w.to_string(), font.clone(), color))
+        })
+        .collect();
+    let baseline =
+        |g: &egui::Galley| g.rows.first().and_then(|r| Some(r.pos.y + r.glyphs.first()?.pos.y)).unwrap_or_default();
+    let height = words.iter().map(|g| g.size().y).fold(0.0, f32::max);
+    let line = words.iter().map(|g| baseline(g)).fold(0.0, f32::max);
+    let width = words.iter().map(|g| g.size().x + theme::SPACE).sum::<f32>() - theme::SPACE;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let mut x = rect.min.x;
+    for g in words {
+        let (at, step) = (egui::pos2(x, rect.min.y + line - baseline(&g)), g.size().x + theme::SPACE);
+        ui.painter().galley(at, g, t.text);
+        x += step;
+    }
 }
 
 /// The name of a setting; on a narrow column it has a row of its own above its control.
@@ -1558,30 +1738,32 @@ impl View for MooseBenchView {
         {
             self.launch(ctx, req);
         }
-        let presenting = self.run.as_ref().is_some_and(|run| run.preview.is_some()) && self.live.is_some();
-        let rotating = self.run.is_none()
-            && self.live.as_ref().is_some_and(|l| l.status() == PreviewStatus::Ready && (!l.paused() || l.settling()));
-        if presenting || rotating {
-            ui.ctx().request_repaint();
-        } else if self.run.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        } else if self.live.as_ref().is_some_and(|l| l.pending() || (!l.paused() && l.status() != PreviewStatus::Ready))
-            || self.adapter.is_loading()
+        // the picture asks for its own frames; this is for the figures of a run and the scene being built
+        if self.run.is_some()
+            || self.live.as_ref().is_some_and(|l| l.pending() || l.status() == PreviewStatus::Building)
         {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         // Not `egui::Panel`s: a panel nested in a view's ui is placed against the whole window and ignores the
         // margins of the central area. The parts are laid out inside the rect this view really has.
         let avail = ui.available_rect_before_wrap();
-        // one copy per frame for every part of the page: it clones the samples under a lock
-        let tap = self.run.as_ref().map(|r| r.tap.snapshot());
+        let tap = self.run.as_mut().map(|r| {
+            r.tap.refresh(&mut r.seen);
+            Arc::clone(&r.seen)
+        });
+        let tap = tap.as_deref();
         if tap.is_none() {
             self.below_run = None;
         }
+        if ctx.state.stage().on() {
+            self.stage(ui, ctx, tap);
+            return;
+        }
+        self.stage = stage::StageState::default();
         if avail.width() >= SIDE_BY_SIDE_FROM {
-            self.side_by_side(ui, ctx, avail, tap.as_ref());
+            self.side_by_side(ui, ctx, avail, tap);
         } else {
-            self.one_column(ui, ctx, avail, tap.as_ref());
+            self.one_column(ui, ctx, avail, tap);
         }
     }
 }
@@ -1606,6 +1788,7 @@ impl MooseBenchView {
         let (scene_rect, settings_rect) = split_columns(avail, column);
         ui.scope_builder(egui::UiBuilder::new().max_rect(scene_rect), |ui| {
             ui.shrink_clip_rect(scene_rect);
+            scroll_bar_room(ui);
             egui::ScrollArea::vertical().id_salt("moose-main").auto_shrink([false, false]).show(ui, |ui| {
                 Self::header(ui, ctx);
                 let header = ui.min_rect().height();
@@ -1646,6 +1829,7 @@ impl MooseBenchView {
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(settings_rect), |ui| {
             ui.shrink_clip_rect(settings_rect);
+            scroll_bar_room(ui);
             Frame::new().fill(t.bg_window).inner_margin(Margin { left: 14, right: 0, top: 8, bottom: 4 }).show(
                 ui,
                 |ui| {
@@ -1690,6 +1874,7 @@ impl MooseBenchView {
         let pinned = egui::Rect::from_min_max(egui::pos2(avail.min.x, split), avail.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             ui.shrink_clip_rect(page);
+            scroll_bar_room(ui);
             egui::ScrollArea::vertical().id_salt("moose-main").auto_shrink([false, false]).show(ui, |ui| {
                 Self::header(ui, ctx);
                 let below = if ui.available_width() < 600.0 { BELOW_PICTURE_COMPACT } else { BELOW_PICTURE_NARROW };
@@ -1885,11 +2070,84 @@ mod tests {
         })
     }
 
+    /// The stage in a window of `size` with the result of a run that ended there and has these `notes`.
+    fn stage_with(size: (f32, f32), full: bool, notes: &[String]) -> egui_kittest::Harness<'static> {
+        use crate::state::BenchStage;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = hypsicare_core::Paths::under(dir.path());
+        let mut state = crate::state::AppState::new(paths.clone(), crate::state::Settings::load(&paths));
+        state.theme = Theme::dark();
+        state.current = ViewId::MooseBench;
+        state.bench_stage = if full { BenchStage::Page.toggle_full_screen() } else { BenchStage::Expanded };
+        let clock = crate::services::demo::ManualClock::new(1_000_000);
+        let parts = crate::services::ServiceParts::demo(clock.as_clock());
+        let mut services = crate::services::Services::new(parts, std::time::Duration::from_secs(1), None);
+        let mut view = MooseBenchView::with_backend(Arc::new(demo::DemoBackend::default()));
+        let mut result = demo::example_result(1_000_000);
+        result.notes = notes.to_vec();
+        view.card = Some(ResultCard {
+            result,
+            adapter: demo::DEMO_ADAPTER.to_string(),
+            settings_line: "1080p".into(),
+            tap: None,
+            synthetic: true,
+            recorded: Some(false),
+            baseline_saved: false,
+        });
+        view.stage.show_result();
+        egui_kittest::Harness::builder().with_size(vec2(size.0, size.1)).build_ui(move |ui| {
+            let _keep = &dir;
+            state.theme.apply(ui.ctx());
+            services.pump();
+            let mut ctx = ViewCtx::new(&mut state, &mut services);
+            view.ui(ui, &mut ctx);
+        })
+    }
+
+    #[test]
+    fn the_strip_warns_of_everything_the_result_card_warns_of() {
+        use egui_kittest::kittest::Queryable;
+        let limit = (format!("The 90 \u{b0}C {GPU_LIMIT_NOT_ENFORCED}: no sensor."), "Temperature limit not enforced");
+        let moved = (hypsicare_core::VIEW_MOVED_NOTE.to_string(), "View moved: not comparable");
+        let paused = (format!("{PAUSED_NOTE}: frames waited 3 times."), "Window resized: lows include pauses");
+        let all = [limit, moved, paused];
+        let mut wrong = Vec::new();
+        for (size, full) in [
+            ((480.0, 480.0), false),
+            ((640.0, 480.0), true),
+            ((800.0, 600.0), false),
+            ((1100.0, 700.0), false),
+            ((1280.0, 800.0), true),
+            ((1560.0, 900.0), false),
+            ((1920.0, 1080.0), true),
+        ] {
+            for with in [vec![], vec![0], vec![1], vec![2], vec![0, 1], vec![0, 1, 2]] {
+                let notes: Vec<String> = with.iter().map(|i: &usize| all[*i].0.clone()).collect();
+                let mut h = stage_with(size, full, &notes);
+                h.run_steps(6);
+                let window = h.ctx.content_rect();
+                for (i, (_, words)) in all.iter().enumerate() {
+                    let shown = h.query_by_label(words).map(|n| n.rect());
+                    if shown.is_some() != with.contains(&i) || shown.is_some_and(|r| !window.contains_rect(r)) {
+                        wrong.push(format!("{size:?} {with:?}: {words:?} at {shown:?}"));
+                    }
+                }
+                for label in ["Run", "Show the result", "Back to the page"] {
+                    let r = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+                    if !window.contains_rect(r) {
+                        wrong.push(format!("{size:?} {with:?}: {label} at {r:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn the_result_card_says_that_a_resize_paused_the_run() {
         use egui_kittest::kittest::Queryable;
         let _vulkan = VULKAN.lock();
-        let note = format!("{PAUSED_NOTE}: frames waited 3 time(s), 40 ms in total.");
+        let note = format!("{PAUSED_NOTE}: frames waited 3 times, 40 ms in total.");
         for (notes, shown) in [(vec![note.as_str()], true), (vec![], false)] {
             let mut h = card_with((1280.0, 800.0), false, &notes);
             h.run_steps(4);
@@ -1904,7 +2162,7 @@ mod tests {
         let never =
             format!("The 90 \u{b0}C {GPU_LIMIT_NOT_ENFORCED}: no GPU temperature sensor was readable during this run.");
         let stopped = format!(
-            "The 90 \u{b0}C {GPU_LIMIT_NOT_ENFORCED} from about 12 s to 345 s: the temperature sensor stopped answering and answered again later. It had also stopped answering 2 time(s) before that."
+            "The 90 \u{b0}C {GPU_LIMIT_NOT_ENFORCED} from about 12 s to 345 s: the temperature sensor stopped answering and answered again later. It had also stopped answering 2 times before that."
         );
         // the CPU monitor's note is about another sensor: it must not claim the GPU ran unguarded
         let cpu = "temperature probe returned no usable value: the temperature limit is NOT being enforced";

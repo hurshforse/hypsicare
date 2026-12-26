@@ -105,6 +105,20 @@ impl ResultRow {
         )
     }
 
+    /// The run in one line: `CPU stress · Quick check · 2026-12-01 09:04:00 UTC`.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let mut s = self.test.clone();
+        for part in [&self.preset, &self.date].into_iter().filter(|p| *p != "\u{2014}") {
+            s.push_str(" \u{b7} ");
+            s.push_str(part);
+        }
+        if self.started_ms.is_some() {
+            s.push_str(" UTC");
+        }
+        s
+    }
+
     /// The duration as table text.
     #[must_use]
     pub fn duration_text(&self) -> String {
@@ -439,12 +453,6 @@ impl Picks {
         self.keys.len()
     }
 
-    /// `true` when nothing is picked.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
     /// The role of a run.
     #[must_use]
     pub fn role(&self, key: &RunKey) -> Role {
@@ -673,7 +681,7 @@ mod tests {
         p.toggle(key(3));
         assert_eq!(p.len(), 1);
         p.toggle(key(2));
-        assert!(p.is_empty());
+        assert_eq!(p.len(), 0);
     }
 
     #[test]

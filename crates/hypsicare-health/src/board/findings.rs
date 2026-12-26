@@ -1,12 +1,13 @@
 //! Board findings: evidence from counters and sensor limits. Never a verdict, never about nominal-rail guesses.
 
-use super::{BOARD_DISCLAIMER, BoardSnapshot, LastSeen, SensorKind};
+use super::{BOARD_DISCLAIMER, BoardSnapshot, LastSeen, SensorChannel, SensorKind};
+use crate::util::counted;
 use hypsicare_core::{Confidence, Evidence, Finding, Novelty, Reading, Severity};
 
 fn ev(description: String, last: Option<&LastSeen>) -> Evidence {
     let mut d = description;
     if let Some(l) = last {
-        d.push_str(&format!("; last matching kernel event at {}", l.ts.to_rfc3339()));
+        d.push_str(&format!("; last matching kernel event at {}", utc(l.ts.wall_ms)));
     }
     Evidence {
         description: d,
@@ -14,6 +15,33 @@ fn ev(description: String, last: Option<&LastSeen>) -> Evidence {
         metrics: Vec::new(),
         test: None,
     }
+}
+
+/// `2026-01-02 03:04:05 UTC`.
+fn utc(wall_ms: i64) -> String {
+    let t: String = hypsicare_core::time::format_rfc3339_ms(wall_ms).replace('T', " ").chars().take(19).collect();
+    format!("{t} UTC")
+}
+
+/// A sensor value with the unit of its kind.
+fn with_unit(kind: SensorKind, v: f64) -> String {
+    match kind {
+        SensorKind::Temperature => format!("{v:.1} \u{b0}C"),
+        SensorKind::Fan => format!("{v:.0} RPM"),
+        SensorKind::Voltage => format!("{v:.3} V"),
+        SensorKind::Power => format!("{v:.1} W"),
+        SensorKind::Current => format!("{v:.2} A"),
+    }
+}
+
+/// What an alarm rests on: the flag, the reading, the limits the driver gives and where they were read.
+fn alarm_text(ch: &SensorChannel, v: f64) -> String {
+    let limits: Vec<String> = [("minimum", &ch.min), ("maximum", &ch.max), ("critical limit", &ch.crit)]
+        .into_iter()
+        .filter_map(|(name, r)| r.value().map(|l| format!("{name} {}", with_unit(ch.kind, *l))))
+        .collect();
+    let limits = if limits.is_empty() { "no limits reported".to_string() } else { limits.join(", ") };
+    format!("alarm flag set, reading {}, {limits} ({})", with_unit(ch.kind, v), ch.source)
 }
 
 const NOTE: &str = "This is evidence worth investigating, not a verdict on the component.";
@@ -87,21 +115,29 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
             if let Some(ue) = n(&c.ue_count).filter(|v| *v > 0) {
                 out.push(finding(
                     format!("board.edac.{}.ue", c.name),
-                    format!("Memory controller {}: {ue} uncorrected memory error(s) reported (evidence worth investigating)", c.name),
+                    format!(
+                        "Memory controller {}: {} reported (evidence worth investigating)",
+                        c.name,
+                        counted(ue, "uncorrected memory error", "uncorrected memory errors")
+                    ),
                     Severity::Error,
                     Confidence::Suspected,
                     "The memory controller reports errors ECC could not correct.",
                     ev(format!("EDAC {}/ue_count = {ue}{}", c.name, where_dimms(true)), c.last_ue_seen.as_ref()),
                     if previous.is_none() { no_base() } else { Vec::new() },
                     &["Run a memory test (RAM test engine) and compare after reseating the DIMMs"],
-                    if prev_c.and_then(|p| n(&p.ue_count)).is_some_and(|p| p > 0) { Novelty::Repeated } else { Novelty::New },
+                    if prev_c.and_then(|p| n(&p.ue_count)).is_some_and(|p| p > 0) {
+                        Novelty::Repeated
+                    } else {
+                        Novelty::New
+                    },
                 ));
             }
             if let Some(ce) = n(&c.ce_count).filter(|v| *v > 0) {
                 let grew = prev_c.and_then(|p| n(&p.ce_count)).filter(|p| ce > *p);
                 out.push(finding(
                     format!("board.edac.{}.ce", c.name),
-                    format!("Memory controller {}: {ce} corrected memory error(s) reported{}", c.name, grew.map_or(String::new(), |p| format!(", up from {p}"))),
+                    format!("Memory controller {}: {} reported{}", c.name, counted(ce, "corrected memory error", "corrected memory errors"), grew.map_or(String::new(), |p| format!(", up from {p}"))),
                     if grew.is_some() { Severity::Warning } else { Severity::Notice },
                     Confidence::Suspected,
                     "ECC corrected errors. A few are expected over time; a rising count on one DIMM is worth investigating.",
@@ -137,7 +173,7 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
                 let detail: Vec<String> = c.non_zero().iter().map(|(k, v)| format!("{k}={v}")).collect();
                 out.push(finding(
                     format!("board.aer.{}.{kind}", d.address.replace([':', '.'], "_")),
-                    format!("PCIe {label}: {total} {kind} AER error(s) since boot{} (evidence worth investigating)", if rising { ", still rising" } else { "" }),
+                    format!("PCIe {label}: {total} {kind} AER {} since boot{} (evidence worth investigating)", if total == 1 { "error" } else { "errors" }, if rising { ", still rising" } else { "" }),
                     sev,
                     if kind == "correctable" && !rising { Confidence::Uncertain } else { Confidence::Suspected },
                     match kind {
@@ -194,7 +230,10 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
             .unwrap_or_default();
         mc(
             "exceptions",
-            format!("{v} machine check exception(s) since boot (evidence worth investigating)"),
+            format!(
+                "{} since boot (evidence worth investigating)",
+                counted(v, "machine check exception", "machine check exceptions")
+            ),
             Severity::Error,
             "The CPU reported hardware errors through machine-check exceptions.",
             format!("/proc/interrupts MCE total = {v} ({per_cpu})"),
@@ -205,7 +244,10 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
     if let Some(v) = n(&m.counts.deferred_interrupts).filter(|v| *v > 0) {
         mc(
             "deferred",
-            format!("{v} deferred machine-check error interrupt(s) since boot"),
+            format!(
+                "{} since boot",
+                counted(v, "deferred machine-check error interrupt", "deferred machine-check error interrupts")
+            ),
             Severity::Warning,
             "The CPU (AMD) deferred error handling for hardware errors it could not immediately resolve.",
             format!("/proc/interrupts DFR total = {v}"),
@@ -216,7 +258,10 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
     if let Some(v) = n(&m.counts.threshold_interrupts).filter(|v| *v > 0) {
         mc(
             "threshold",
-            format!("{v} corrected-error threshold interrupt(s) since boot"),
+            format!(
+                "{} since boot",
+                counted(v, "corrected-error threshold interrupt", "corrected-error threshold interrupts")
+            ),
             Severity::Notice,
             "A corrected-error counter in a machine-check bank crossed its threshold.",
             format!("/proc/interrupts THR total = {v}"),
@@ -227,7 +272,7 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
     if let Some(v) = n(&m.counts.thermal_events).filter(|v| *v > 0) {
         mc(
             "thermal",
-            format!("{v} CPU thermal event interrupt(s) since boot"),
+            format!("{} since boot", counted(v, "CPU thermal event interrupt", "CPU thermal event interrupts")),
             Severity::Notice,
             "The CPU signalled thermal events (throttling or a thermal threshold crossing).",
             format!("/proc/interrupts TRM total = {v}"),
@@ -248,20 +293,11 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
                 if ch.alarm.value() == Some(&true) {
                     out.push(finding(
                         format!("{id_base}.alarm"),
-                        format!("{name}: the driver reports an alarm (value {v:.2})"),
+                        format!("{name}: the driver reports an alarm (reading {})", with_unit(ch.kind, v)),
                         Severity::Warning,
                         if uncertain { Confidence::Uncertain } else { Confidence::Suspected },
                         "The hardware monitor chip flags this channel as outside its configured limits.",
-                        ev(
-                            format!(
-                                "{} alarm = 1, value {v:.2}, min {:?}, max {:?}, crit {:?}",
-                                ch.source,
-                                ch.min.value(),
-                                ch.max.value(),
-                                ch.crit.value()
-                            ),
-                            None,
-                        ),
+                        ev(alarm_text(ch, v), None),
                         vec![ch.mapping_note.clone()],
                         &["Compare with another monitoring tool and check the cooling/power connection"],
                         Novelty::New,
@@ -270,11 +306,11 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
                     if let Some(crit) = ch.crit.value().filter(|c| v >= **c) {
                         out.push(finding(
                             format!("{id_base}.over_crit"),
-                            format!("{name}: {v:.0} C is at or above the driver-reported critical limit {crit:.0} C"),
+                            format!("{name}: {v:.0} \u{b0}C is at or above the driver-reported critical limit {crit:.0} \u{b0}C"),
                             Severity::Error,
                             if uncertain { Confidence::Uncertain } else { Confidence::Suspected },
                             "The temperature reached the critical limit that the driver reports for this sensor.",
-                            ev(format!("{} = {v:.1} C >= crit {crit:.1} C", ch.source), None),
+                            ev(format!("reading {v:.1} \u{b0}C, critical limit {crit:.1} \u{b0}C ({})", ch.source), None),
                             vec![ch.mapping_note.clone()],
                             &["Check cooling and re-read at idle"],
                             Novelty::New,
@@ -282,11 +318,13 @@ pub fn board_findings(snap: &BoardSnapshot, previous: Option<&BoardSnapshot>) ->
                     } else if let Some(max) = ch.max.value().filter(|c| v >= **c) {
                         out.push(finding(
                             format!("{id_base}.over_max"),
-                            format!("{name}: {v:.0} C is at or above the driver-reported maximum {max:.0} C"),
+                            format!(
+                                "{name}: {v:.0} \u{b0}C is at or above the driver-reported maximum {max:.0} \u{b0}C"
+                            ),
                             Severity::Warning,
                             if uncertain { Confidence::Uncertain } else { Confidence::Suspected },
                             "The temperature is at or above the maximum that the driver reports for this sensor.",
-                            ev(format!("{} = {v:.1} C >= max {max:.1} C", ch.source), None),
+                            ev(format!("reading {v:.1} \u{b0}C, maximum {max:.1} \u{b0}C ({})", ch.source), None),
                             vec![ch.mapping_note.clone()],
                             &["Check cooling and re-read at idle"],
                             Novelty::New,

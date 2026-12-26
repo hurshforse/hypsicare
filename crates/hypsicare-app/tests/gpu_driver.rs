@@ -45,7 +45,7 @@ fn moose_bench_names_the_driver_package_and_last_reset() {
     let (mut h, _home) = open(ViewId::MooseBench);
     wait_for(&mut h, "the driver line", |t| t.iter().any(|s| s.contains("demo-driver-kmod")));
     let t = all_texts(&h);
-    let at = t.iter().position(|s| s == "last reset").expect("the last reset label");
+    let at = t.iter().position(|s| s == "Last reset").expect("the last reset label");
     assert!(t[at..].iter().take(4).any(|s| s.contains("NVIDIA Xid error")), "the reset line follows it: {t:?}");
 }
 

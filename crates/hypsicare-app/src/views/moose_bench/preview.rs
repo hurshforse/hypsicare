@@ -35,7 +35,8 @@ pub const PLACEHOLDER_PNG: &[u8] = include_bytes!("../../../assets/moose-placeho
 /// screen is taken into account. Every preview size has its 16:9 shape.
 pub const PREVIEW_SIZE: (u32, u32) = (1280, 720);
 
-/// Size of [`PLACEHOLDER_PNG`], and of the live preview on any other adapter.
+/// Size of [`PLACEHOLDER_PNG`], and of the live preview on any other adapter. An integrated one gets
+/// [`PREVIEW_SIZE`] for a picture so large that this would look coarse.
 pub const PLACEHOLDER_SIZE: (u32, u32) = (640, 360);
 
 /// The live preview sizes of a discrete graphics card, smallest first.
@@ -44,12 +45,57 @@ const TIERS: [(u32, u32); 3] = [PREVIEW_SIZE, (1920, 1080), (2560, 1440)];
 /// How far a size may be stretched to cover a picture before the next one up is used.
 const MAX_STRETCH: f32 = 1.15;
 
+/// From this width in physical pixels the picture of an integrated adapter has the larger size.
+const COARSE_FROM: f32 = 1300.0;
+
 /// How long a new picture size has to hold before the scene is rebuilt for it (a window being resized).
 const RESIZE_SETTLE: Duration = Duration::from_millis(400);
 
-/// The least time between two frames of the rotating model: it turns slowly, and drawing it at the rate of a
-/// fast screen would cost a multiple of the graphics card for nothing to see. A drag is drawn at every repaint.
-const ROTATION_FRAME_GAP: Duration = Duration::from_millis(12);
+/// The time between two frames while the picture fills the window, or moves the way the user moves it.
+const SMOOTH: Duration = Duration::from_micros(16_667);
+/// The same for a picture in a window that is not focused.
+const UNFOCUSED: Duration = Duration::from_millis(100);
+/// The same for the picture of a run in a window that is not focused.
+const UNFOCUSED_RUN: Duration = Duration::from_millis(33);
+/// A frame is asked for this much early, so that it does not just miss the refresh of the screen it is meant for.
+const HEAD_START: Duration = Duration::from_millis(3);
+
+/// What decides how often the picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    /// The picture fills the window.
+    pub stage: bool,
+    /// The window has the keyboard.
+    pub focused: bool,
+    /// The repaint cap of the settings.
+    pub cap_hz: u32,
+}
+
+impl Pace {
+    /// The time between two frames of the rotating model. It turns slowly: drawing it at the rate of a fast
+    /// screen would cost a multiple of the graphics card for nothing to see.
+    #[must_use]
+    pub fn rotation(self) -> Duration {
+        match self {
+            Self { focused: false, .. } => UNFOCUSED,
+            Self { stage: true, .. } => SMOOTH,
+            Self { cap_hz, .. } => Duration::from_secs_f64(1.0 / f64::from(cap_hz.clamp(1, 60))),
+        }
+    }
+
+    /// The time between two looks at the picture of a run, which a screen faster than this does not speed up:
+    /// each one takes a little of the graphics card away from the run.
+    #[must_use]
+    pub fn run(self) -> Duration {
+        if self.focused { SMOOTH } else { UNFOCUSED_RUN }
+    }
+}
+
+/// How long to wait before asking for the frame that is due `gap` after the one `since` ago.
+#[must_use]
+pub fn wait_for(gap: Duration, since: Duration) -> Duration {
+    gap.saturating_sub(HEAD_START).saturating_sub(since)
+}
 
 /// The turntable turns one revolution (3600 frames) per minute.
 const TURNTABLE_FPS: f64 = 60.0;
@@ -103,8 +149,12 @@ fn light_settings() -> QualitySettings {
 /// The idle preview for this kind of adapter and a picture `picture_width` physical pixels wide.
 #[must_use]
 pub fn settings_for(adapter: wgpu::DeviceType, picture_width: f32) -> QualitySettings {
-    if adapter != wgpu::DeviceType::DiscreteGpu {
-        return light_settings();
+    match adapter {
+        wgpu::DeviceType::DiscreteGpu => {}
+        wgpu::DeviceType::IntegratedGpu if picture_width >= COARSE_FROM => {
+            return QualitySettings { width: PREVIEW_SIZE.0, height: PREVIEW_SIZE.1, ..light_settings() };
+        }
+        _ => return light_settings(),
     }
     let largest = TIERS[TIERS.len() - 1];
     let (width, height) = TIERS.into_iter().find(|(w, _)| *w as f32 * MAX_STRETCH >= picture_width).unwrap_or(largest);
@@ -290,14 +340,16 @@ impl LivePreview {
     /// `None` while there is nothing to show yet.
     ///
     /// With `run` set, a benchmark is rendering: the preview scene is not drawn and the benchmark's own
-    /// frame is shown at the window refresh rate. `running` is set for the whole run, also before it has a
-    /// picture of its own. `picture_width` is the width of the picture on screen in physical pixels.
+    /// frame is shown. `running` is set for the whole run, also before it has a picture of its own.
+    /// `picture_width` is the width of the picture on screen in physical pixels. The model turns by one frame
+    /// every `rotation`, and stands still without one.
     pub fn tick(
         &mut self,
         jobs: &Jobs,
         picture_width: f32,
         running: bool,
         run: Option<&PreviewHandle>,
+        rotation: Option<Duration>,
     ) -> Option<(TextureId, (u32, u32))> {
         self.follow_size(jobs, picture_width, running);
         if self.build.poll()
@@ -322,9 +374,16 @@ impl LivePreview {
                     self.state.renderer.write().free_texture(&f.id);
                     None
                 });
-                self.draw_preview()
+                self.draw_preview(rotation)
             }
         }
+    }
+
+    /// How long until the idle preview has another frame to draw: `None` while it stands still.
+    pub(super) fn next_frame(&self, rotation: Option<Duration>) -> Option<Duration> {
+        self.ready.as_ref()?;
+        let gap = if self.settling() { SMOOTH } else { rotation.filter(|_| !self.paused)? };
+        Some(self.last_draw.map_or(Duration::ZERO, |t| wait_for(gap, t.elapsed())))
     }
 
     pub(super) fn paused(&self) -> bool {
@@ -368,9 +427,9 @@ impl LivePreview {
         self.ready.is_some() && !self.driver.settled(&self.view)
     }
 
-    fn draw_preview(&mut self) -> Option<(TextureId, (u32, u32))> {
-        let settling = self.settling();
-        let due = self.last_draw.is_none_or(|last| settling || (!self.paused && last.elapsed() >= ROTATION_FRAME_GAP));
+    fn draw_preview(&mut self, rotation: Option<Duration>) -> Option<(TextureId, (u32, u32))> {
+        // the user's own movement is drawn at every repaint, the rotation when it is due
+        let due = self.last_draw.is_none() || self.settling() || self.next_frame(rotation) == Some(Duration::ZERO);
         let ready = self.ready.as_mut()?;
         if due {
             let period = f64::from(FRAMES_PER_REVOLUTION);
@@ -445,6 +504,29 @@ mod tests {
     }
 
     #[test]
+    fn the_model_turns_at_the_cap_on_the_page_smoothly_on_the_stage_and_slowly_unfocused() {
+        let hz = |p: Pace| (1.0 / p.rotation().as_secs_f64()).round();
+        let page = Pace { stage: false, focused: true, cap_hz: 30 };
+        assert_eq!(hz(page), 30.0);
+        assert_eq!(hz(Pace { cap_hz: 10, ..page }), 10.0);
+        assert_eq!(hz(Pace { stage: true, ..page }), 60.0);
+        for stage in [false, true] {
+            assert_eq!(hz(Pace { stage, focused: false, cap_hz: 60 }), 10.0);
+        }
+        assert!(page.run() < Pace { focused: false, ..page }.run());
+    }
+
+    #[test]
+    fn a_frame_is_asked_for_just_before_it_is_due() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_for(ms(33), ms(0)), ms(30));
+        assert_eq!(wait_for(ms(33), ms(20)), ms(10));
+        // a repaint in between does not push the frame back, and a late one is due at once
+        assert_eq!(wait_for(ms(33), ms(31)), ms(0));
+        assert_eq!(wait_for(ms(33), ms(500)), ms(0));
+    }
+
+    #[test]
     fn the_idle_preview_scene_is_cheap() {
         let s = preview_settings();
         assert!(s.total_strands() < 30_000, "{}", s.total_strands());
@@ -456,9 +538,14 @@ mod tests {
     fn only_a_discrete_card_gets_more_than_the_light_preview() {
         use wgpu::DeviceType as D;
         for kind in [D::Cpu, D::IntegratedGpu, D::VirtualGpu, D::Other] {
-            for width in [300.0, 1280.0, 4000.0] {
+            for width in [300.0, 1280.0] {
                 assert_eq!(settings_for(kind, width), light_settings(), "{kind:?} {width}");
             }
+            // the same light scene on the stage; only where a graphics chip draws it, with more pixels
+            let large = settings_for(kind, 4000.0);
+            let size = if kind == D::IntegratedGpu { PREVIEW_SIZE } else { PLACEHOLDER_SIZE };
+            assert_eq!((large.width, large.height), size, "{kind:?}");
+            assert_eq!(large.total_strands(), light_settings().total_strands());
         }
         assert_eq!(settings_for(D::DiscreteGpu, 1280.0), preview_settings());
     }

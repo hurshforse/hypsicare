@@ -59,7 +59,7 @@ fn ctrl_number_selects_rail_groups_and_cycles() {
 fn ctrl_f_focuses_search_and_ctrl_r_toggles_recording() {
     let home = Home::new(true);
     let rec = Arc::new(FakeRecorder::new(RecorderStatus::NotRecording));
-    // the top-bar box exists where it filters something: Processes
+    // Processes has a search field
     let mut init = init_with_recorder(&home, Arc::clone(&rec));
     init.view = Some(ViewId::Processes);
     let mut h = settled(init);
@@ -85,7 +85,7 @@ fn recorder_pill_wording_follows_the_recorder_status() {
     }
     let home = Home::new(true);
     let h = settled(init_with_recorder(&home, Arc::new(FakeRecorder::recording(common::NOW_MS - 3_725_000))));
-    h.get_by_label_contains("Recording 01:02:05 \u{b7} 12.4 MB");
+    h.get_by_label_contains("Recording 01:02:05 \u{b7} 11.8 MiB");
 }
 
 #[test]

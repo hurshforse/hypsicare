@@ -11,8 +11,8 @@ Series 1 to 3 of session S1 (numbered in the order they appear in this export).
 - Metric: `cpu.total.util` — cpu.total.util
 - Unit: Percent (%)
 - Source: `/sys/test/cpu.total.util`
-- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 sample(s) in range; 94 of 120 bucket(s) without a value
-- Stats over values only: current 49 · min 20 · avg 34.654 · max 49 · n 26 · 0 sample(s) unavailable and not counted
+- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 samples in range; 94 of 120 buckets without a value
+- Stats over values only: current 49 · min 20 · avg 34.654 · max 49 · n 26 · 0 samples unavailable and not counted
 
 | Start (UTC) | Boot time | Min | Avg | Max | Values | State |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -74,8 +74,8 @@ Series 1 to 3 of session S1 (numbered in the order they appear in this export).
 - Metric: `hwmon.coretemp.temp1` — hwmon.coretemp.temp1
 - Unit: Celsius (°C)
 - Source: `/sys/test/hwmon.coretemp.temp1`
-- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 sample(s) in range; 94 of 120 bucket(s) without a value
-- Stats over values only: current 54.5 · min 40 · avg 47.327 · max 54.5 · n 26 · 0 sample(s) unavailable and not counted
+- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 samples in range; 94 of 120 buckets without a value
+- Stats over values only: current 54.5 · min 40 · avg 47.327 · max 54.5 · n 26 · 0 samples unavailable and not counted
 
 | Start (UTC) | Boot time | Min | Avg | Max | Values | State |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -137,61 +137,61 @@ Series 1 to 3 of session S1 (numbered in the order they appear in this export).
 - Metric: `rapl.package.power` — rapl.package.power
 - Unit: Watts (W)
 - Source: `/sys/test/rapl.package.power`
-- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 sample(s) in range; 120 of 120 bucket(s) without a value
+- Range: 2025-10-09T08:53:20.000Z to 2025-10-09T08:58:11.002Z (bucket width 2.426s); 26 samples in range; 120 of 120 buckets without a value
 - Stats: none. No value exists in this range (every sample was unavailable, or none was recorded). Nothing is shown as zero.
 
 | Start (UTC) | Boot time | Min | Avg | Max | Values | State |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2025-10-09T08:53:20.000Z | up 00:00:05.000 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:53:20.000Z | up 00:00:05.000 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:53:22.426Z | up 00:00:07.426 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:53:29.704Z |
-| 2025-10-09T08:53:29.704Z | up 00:00:14.704 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:53:29.704Z | up 00:00:14.704 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:53:32.130Z | up 00:00:17.130 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:53:39.408Z |
-| 2025-10-09T08:53:39.408Z | up 00:00:24.408 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:53:39.408Z | up 00:00:24.408 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:53:41.834Z | up 00:00:26.834 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:53:49.112Z |
-| 2025-10-09T08:53:49.112Z | up 00:00:34.112 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:53:49.112Z | up 00:00:34.112 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:53:51.538Z | up 00:00:36.538 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:53:58.816Z |
-| 2025-10-09T08:53:58.816Z | up 00:00:43.816 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:53:58.816Z | up 00:00:43.816 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:01.242Z | up 00:00:46.242 | — | — | — | — | no samples; 4 buckets until 2025-10-09T08:54:10.946Z |
-| 2025-10-09T08:54:10.946Z | up 00:00:55.946 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:10.946Z | up 00:00:55.946 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:13.372Z | up 00:00:58.372 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:54:20.650Z |
-| 2025-10-09T08:54:20.650Z | up 00:01:05.650 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:20.650Z | up 00:01:05.650 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:23.076Z | up 00:01:08.076 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:54:30.354Z |
-| 2025-10-09T08:54:30.354Z | up 00:01:15.354 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:30.354Z | up 00:01:15.354 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:32.780Z | up 00:01:17.780 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:54:40.058Z |
-| 2025-10-09T08:54:40.058Z | up 00:01:25.058 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:40.058Z | up 00:01:25.058 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:42.484Z | up 00:01:27.484 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:54:49.762Z |
-| 2025-10-09T08:54:49.762Z | up 00:01:34.762 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:49.762Z | up 00:01:34.762 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:54:52.188Z | up 00:01:37.188 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:54:59.466Z |
-| 2025-10-09T08:54:59.466Z | up 00:01:44.466 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:54:59.466Z | up 00:01:44.466 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:55:01.892Z | up 00:01:46.892 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:55:09.170Z |
-| 2025-10-09T08:55:09.170Z | up 00:01:54.170 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:55:09.170Z | up 00:01:54.170 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:55:11.596Z | up 00:01:56.596 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:55:18.874Z |
 | 2025-10-09T08:55:18.874Z | up 00:02:03.874 | — | — | — | — | gap (recorded gap, no samples); 17 buckets until 2025-10-09T08:56:00.116Z |
-| 2025-10-09T08:56:00.116Z | up 00:02:45.116 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:00.116Z | up 00:02:45.116 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:02.542Z | up 00:02:47.542 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:56:09.820Z |
-| 2025-10-09T08:56:09.820Z | up 00:02:54.820 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:09.820Z | up 00:02:54.820 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:12.246Z | up 00:02:57.246 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:56:19.524Z |
-| 2025-10-09T08:56:19.524Z | up 00:03:04.524 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:19.524Z | up 00:03:04.524 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:21.950Z | up 00:03:06.950 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:56:29.228Z |
-| 2025-10-09T08:56:29.228Z | up 00:03:14.228 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:29.228Z | up 00:03:14.228 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:31.654Z | up 00:03:16.654 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:56:38.932Z |
-| 2025-10-09T08:56:38.932Z | up 00:03:23.932 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:38.932Z | up 00:03:23.932 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:41.358Z | up 00:03:26.358 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:56:48.636Z |
-| 2025-10-09T08:56:48.636Z | up 00:03:33.636 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:56:48.636Z | up 00:03:33.636 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:56:51.062Z | up 00:03:36.062 | — | — | — | — | no samples; 4 buckets until 2025-10-09T08:57:00.766Z |
-| 2025-10-09T08:57:00.766Z | up 00:03:45.766 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:00.766Z | up 00:03:45.766 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:03.192Z | up 00:03:48.192 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:10.470Z |
-| 2025-10-09T08:57:10.470Z | up 00:03:55.470 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:10.470Z | up 00:03:55.470 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:12.896Z | up 00:03:57.896 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:20.174Z |
-| 2025-10-09T08:57:20.174Z | up 00:04:05.174 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:20.174Z | up 00:04:05.174 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:22.600Z | up 00:04:07.600 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:29.878Z |
-| 2025-10-09T08:57:29.878Z | up 00:04:14.878 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:29.878Z | up 00:04:14.878 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:32.304Z | up 00:04:17.304 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:39.582Z |
-| 2025-10-09T08:57:39.582Z | up 00:04:24.582 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:39.582Z | up 00:04:24.582 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:42.008Z | up 00:04:27.008 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:49.286Z |
-| 2025-10-09T08:57:49.286Z | up 00:04:34.286 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:49.286Z | up 00:04:34.286 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:57:51.712Z | up 00:04:36.712 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:57:58.990Z |
-| 2025-10-09T08:57:58.990Z | up 00:04:43.990 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:57:58.990Z | up 00:04:43.990 | — | — | — | — | unavailable: needs permission (1 sample) |
 | 2025-10-09T08:58:01.416Z | up 00:04:46.416 | — | — | — | — | no samples; 3 buckets until 2025-10-09T08:58:08.694Z |
-| 2025-10-09T08:58:08.694Z | up 00:04:53.694 | — | — | — | — | unavailable: needs permission (1 sample(s)) |
+| 2025-10-09T08:58:08.694Z | up 00:04:53.694 | — | — | — | — | unavailable: needs permission (1 sample) |
 

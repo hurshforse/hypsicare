@@ -1,9 +1,13 @@
 //! Data-driven event classifier.
 //!
 //! The pattern table is plain data ([`PatternSpec`], serde-enabled) so it can be extended or replaced
-//! without touching code; [`builtin_specs`] is the table that ships. Matching uses `regex::RegexSet`
+//! without touching code; [`builtin_specs`] is the table that ships. Matching uses the `regex` crate
 //! (linear time, so a 1 MB hostile line cannot cause catastrophic backtracking) and the text that is
 //! matched is only ever *read*: it is never interpolated into anything.
+//!
+//! Every pattern is its own `Regex`, not a member of one `RegexSet`: each then skips a line that lacks its
+//! literal text with a plain substring search. A set of this table has Unicode word boundaries and classes that
+//! rule out both that search and the fast automaton, and was about a hundred times slower on a real journal.
 //!
 //! [`EventClass`] is finer grained than `hypsicare_core::EventTag`. Classes that have a core tag are
 //! mapped by [`EventClass::core_tag`]; the others (`NetLinkUp`, `FirmwareLoadFailure`, `UsbDisconnect`,
@@ -12,7 +16,7 @@
 
 use crate::common::MAX_MESSAGE_BYTES;
 use hypsicare_core::{Event, EventSource, EventTag};
-use regex::{Regex, RegexSet, RegexSetBuilder};
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -233,12 +237,12 @@ pub struct Classification {
 
 struct Compiled {
     spec: PatternSpec,
+    regex: Regex,
     unless: Option<Regex>,
 }
 
 /// Compiled pattern table.
 pub struct Classifier {
-    set: RegexSet,
     rows: Vec<Compiled>,
 }
 
@@ -254,13 +258,13 @@ impl Classifier {
     /// # Errors
     /// The first regex that fails to compile (or exceeds the size limit).
     pub fn new(specs: Vec<PatternSpec>) -> Result<Self, regex::Error> {
-        let set = RegexSetBuilder::new(specs.iter().map(|s| s.regex.as_str())).size_limit(32 * 1024 * 1024).build()?;
         let mut rows = Vec::with_capacity(specs.len());
         for spec in specs {
+            let regex = RegexBuilder::new(&spec.regex).size_limit(32 * 1024 * 1024).build()?;
             let unless = spec.unless.as_deref().map(Regex::new).transpose()?;
-            rows.push(Compiled { spec, unless });
+            rows.push(Compiled { spec, regex, unless });
         }
-        Ok(Self { set, rows })
+        Ok(Self { rows })
     }
 
     /// The shipped table, compiled once per process.
@@ -291,15 +295,12 @@ impl Classifier {
         // Only the head of a huge message is scanned; the cap equals the cap applied to stored messages.
         let text = prefix_on_boundary(input.message, MAX_MESSAGE_BYTES);
         let mut found: Vec<Classification> = Vec::new();
-        for idx in self.set.matches(text) {
-            let row = &self.rows[idx];
-            if !input.in_scope(row.spec.scope) {
+        for row in &self.rows {
+            // the cheap questions first: most lines are out of scope for most patterns
+            if !input.in_scope(row.spec.scope) || found.iter().any(|c| c.class == row.spec.class) {
                 continue;
             }
-            if row.unless.as_ref().is_some_and(|u| u.is_match(text)) {
-                continue;
-            }
-            if !found.iter().any(|c| c.class == row.spec.class) {
+            if row.regex.is_match(text) && !row.unless.as_ref().is_some_and(|u| u.is_match(text)) {
                 found.push(Classification { class: row.spec.class, pattern: row.spec.id.clone() });
             }
         }
@@ -353,6 +354,7 @@ pub fn classes_of(e: &Event) -> Vec<EventClass> {
 /// One row of the subject table: `(class, regex with one capture group)`. The first group names what the
 /// event is about (the crashing program for [`EventClass::Crash`]), taken from the message because the
 /// logging process of a kernel or coredump line is `kernel` or `systemd-coredump`, not the crashing binary.
+/// A group named `hex` holds the name as pairs of hexadecimal digits.
 const SUBJECT_TABLE: &[(EventClass, &str)] = &[
     // kernel: "gnome-shell[2345]: segfault at 0 ip 00007f... sp ... error 4 in libmutter.so[...]"
     (EventClass::Crash, r"^(.{1,64}?)\[\d+\]: segfault at "),
@@ -362,7 +364,17 @@ const SUBJECT_TABLE: &[(EventClass, &str)] = &[
     (EventClass::Crash, r"\bProcess \d+ \((.{1,64}?)\) of user \d+ "),
     // audit: "ANOM_ABEND ... comm=\"foo\" exe=..."
     (EventClass::Crash, r#"\bANOM_ABEND\b.*\bcomm="([^"]{1,64})""#),
+    // audit writes a name with a space, a quote or a control character without quotes, in hexadecimal:
+    // "ANOM_ABEND ... comm=4173796E6320436F6D707574652054 exe=..."
+    (EventClass::Crash, r"\bANOM_ABEND\b.*\bcomm=(?<hex>(?:[0-9A-F]{2}){1,64})(?:\s|$)"),
 ];
+
+/// The text behind pairs of hexadecimal digits, without the zero bytes that pad a kernel name.
+fn from_hex(digits: &str) -> Option<String> {
+    let bytes: Option<Vec<u8>> =
+        (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(digits.get(i..i + 2)?, 16).ok()).collect();
+    Some(String::from_utf8_lossy(&bytes?).trim_end_matches('\0').to_string())
+}
 
 /// The subject of an event of `class` as named in its `message` (for crashes, the program that crashed),
 /// or `None` when no subject pattern matches. Control characters are not removed here: callers that
@@ -375,7 +387,13 @@ pub fn subject_of(class: EventClass, message: &str) -> Option<String> {
     let text = prefix_on_boundary(message, 4096);
     res.iter()
         .filter(|(c, _)| *c == class)
-        .find_map(|(_, r)| r.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()))
+        .find_map(|(_, r)| {
+            let c = r.captures(text)?;
+            match c.name("hex") {
+                Some(digits) => from_hex(digits.as_str()),
+                None => c.get(1).map(|m| m.as_str().to_string()),
+            }
+        })
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -659,19 +677,19 @@ const TABLE: &[Row] = &[
         r"\bKernel panic - not syncing\b|---\[ end Kernel panic|\bAttempted to kill init!|\bnote: \S+\[\d+\] exited with (irqs disabled|preempt_count)",
         None,
     ),
-    // ---- Crashes -----------------------------------------------------------------------------
+    // ---- Crashes (a program name can hold spaces: "Isolated Web Co") ---------------------------
     (
         "crash-segfault",
         C::Crash,
         Kernel,
-        r"\bsegfault at [0-9a-f]+ ip [0-9a-f]+ sp [0-9a-f]+ error \d+|\btraps: \S+\[\d+\] (general protection fault|trap (int3|invalid opcode|divide error))",
+        r"\bsegfault at [0-9a-f]+ ip [0-9a-f]+ sp [0-9a-f]+ error \d+|\btraps: .{1,64}?\[\d+\] (general protection fault|trap (int3|invalid opcode|divide error))",
         None,
     ),
     (
         "crash-coredump",
         C::Crash,
         Any,
-        r"\bProcess \d+ \(\S+\) of user \d+ (dumped core|terminated abnormally with signal \d+/\w+)",
+        r"\bProcess \d+ \(.{1,64}?\) of user \d+ (dumped core|terminated abnormally with signal \d+/\w+)",
         None,
     ),
     (
@@ -685,7 +703,7 @@ const TABLE: &[Row] = &[
         "crash-systemd-dumped",
         C::Crash,
         Systemd,
-        r"Main process exited, code=dumped, status=\d+/\w+|Process \d+ \(\S+\) of user \d+ dumped core",
+        r"Main process exited, code=dumped, status=\d+/\w+|Process \d+ \(.{1,64}?\) of user \d+ dumped core",
         None,
     ),
     ("crash-audit-abend", C::Crash, Any, r"\bANOM_ABEND\b|\btype=1701 audit\(", None),
@@ -951,6 +969,14 @@ mod tests {
         assert_eq!(subj("Isolated Web Co[99]: segfault at 8 ip 1 sp 2 error 6").as_deref(), Some("Isolated Web Co"));
         assert_eq!(subj("traps: foo[1234] general protection fault ip:1 sp:2 error:0").as_deref(), Some("foo"));
         assert_eq!(subj("Process 4242 (my app) of user 1000 dumped core.").as_deref(), Some("my app"));
+        let audit =
+            |comm: &str| subj(&format!("ANOM_ABEND auid=1000 pid=5555 comm={comm} exe=\"/usr/bin/x\" sig=11 res=1"));
+        assert_eq!(audit("\"foo\"").as_deref(), Some("foo"));
+        assert_eq!(audit("4173796E6320436F6D707574652054").as_deref(), Some("Async Compute T"));
+        assert_eq!(audit("666F6F0000").as_deref(), Some("foo"), "padding is not part of the name");
+        assert_eq!(audit("\"4173\"").as_deref(), Some("4173"), "a quoted name is never decoded");
+        assert_eq!(audit("(null)"), None);
+        assert_eq!(audit("417"), None);
         assert_eq!(subj("nothing to see"), None);
         assert_eq!(subject_of(EventClass::OomKill, "gnome-shell[2345]: segfault at 0"), None);
     }
@@ -977,6 +1003,9 @@ mod tests {
         s.push_str("\u{1b}[31m%s%n $(rm -rf /) `x` {\"MESSAGE\":\"fake\"}");
         let e = ev(EventSource::Kernel, Some("kernel"), &s);
         let t = std::time::Instant::now();
+        assert_eq!(classes_of(&e), vec![EventClass::NetLinkDown]);
+        // the same with text that rules out the fast automaton at every step
+        let e = ev(EventSource::Kernel, Some("kernel"), &format!("Link is Down {}", "\u{e9}a ".repeat(300_000)));
         assert_eq!(classes_of(&e), vec![EventClass::NetLinkDown]);
         assert!(t.elapsed() < std::time::Duration::from_secs(2));
     }

@@ -1,4 +1,4 @@
-//! The offscreen render path: a window-less software render of the Overview in both themes, and the real
+//! The offscreen render path: a window-less software render of the Overview in every theme, and the real
 //! `--screenshot` command line with no display server in its environment.
 
 mod common;
@@ -15,8 +15,8 @@ fn near(a: [u8; 4], c: egui::Color32) -> bool {
 }
 
 #[test]
-fn overview_renders_non_blank_with_the_accent_colour_in_both_themes() {
-    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+fn overview_renders_non_blank_with_the_accent_colour_in_every_theme() {
+    for kind in ThemeKind::ALL {
         let home = Home::new(true);
         let (init, _clock) = demo_init(&home);
         let img = render_view(init, ViewId::Overview, (1280, 720), Some(kind)).expect("software render");

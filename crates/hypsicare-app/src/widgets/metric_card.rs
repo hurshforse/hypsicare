@@ -1,11 +1,15 @@
 //! The metric card of the Overview: big value, sparkline, `min / avg / max` and secondary readings.
 
-use super::chips::{caption, stat_line};
+use super::chips::{baseline, caption, stat_line};
 use super::graph::{GraphPoint, GraphSeries, TimeGraph, YAxis};
 use super::reading::{StateHints, describe_missing, reading_label, reading_value, state_label};
 use crate::theme::{self, CARD_PADDING, CARD_RADIUS};
 use crate::units::{UnitPrefs, format_value};
-use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Role, Sense, Stroke, Ui, WidgetInfo};
+use egui::text::LayoutJob;
+use egui::{
+    Color32, CornerRadius, FontId, Frame, Margin, Rect, Response, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2,
+    vec2,
+};
 use hypsicare_core::{Reading, Stats, Unit};
 
 /// The value of a secondary line.
@@ -60,6 +64,7 @@ impl Secondary {
 /// the detail graph.
 pub struct MetricCard<'a> {
     title: &'a str,
+    caption: &'a str,
     color: Color32,
     primary: Reading<f64>,
     unit: Unit,
@@ -81,6 +86,7 @@ impl<'a> MetricCard<'a> {
     pub fn new(title: &'a str, color: Color32, primary: Reading<f64>, unit: Unit) -> Self {
         Self {
             title,
+            caption: "",
             color,
             primary,
             unit,
@@ -95,6 +101,13 @@ impl<'a> MetricCard<'a> {
             gap_ms: 5000.0,
             min_height: 0.0,
         }
+    }
+
+    /// Says what the big number is, beside it: `download`, `busy time`. Also part of the accessible name.
+    #[must_use]
+    pub fn caption(mut self, text: &'a str) -> Self {
+        self.caption = text;
+        self
     }
 
     /// Minimum inner height, so the cards of a row line up.
@@ -178,9 +191,13 @@ impl<'a> MetricCard<'a> {
                 });
                 match &self.primary {
                     Reading::Value(v) => {
-                        ui.label(
-                            RichText::new(format_value(self.unit, *v, self.prefs)).monospace().size(26.0).color(t.text),
-                        );
+                        let text = RichText::new(format_value(self.unit, *v, self.prefs));
+                        ui.horizontal(|ui| {
+                            let value = ui.label(text.monospace().size(HEADLINE).color(t.text));
+                            if !self.caption.is_empty() {
+                                headline_caption(ui, value.rect, self.caption, t.text_dim);
+                            }
+                        });
                     }
                     Reading::Unavailable(m) => {
                         state_label(ui, &describe_missing(m, &StateHints::thing(&self.title.to_lowercase())));
@@ -258,8 +275,13 @@ impl<'a> MetricCard<'a> {
             });
         let rect = inner.response.rect;
         let resp = ui.interact(rect, inner.response.id.with("click"), Sense::click());
-        let title = self.title.to_string();
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title} card")));
+        resp.widget_info(|| {
+            let name = match self.caption {
+                "" => format!("{} card", self.title),
+                what => format!("{} card, {what}", self.title),
+            };
+            WidgetInfo::labeled(Role::Button, true, name)
+        });
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_stroke(
@@ -270,5 +292,41 @@ impl<'a> MetricCard<'a> {
             );
         }
         resp
+    }
+}
+
+/// Size of the big number.
+const HEADLINE: f32 = 26.0;
+
+/// The caption of the big number, on its baseline and cut at the card's edge.
+fn headline_caption(ui: &mut Ui, value: Rect, text: &str, color: Color32) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(theme::SIZE_CAPTION), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(1.0));
+    let (number, caption) =
+        ui.fonts_mut(|f| (f.layout_no_wrap("0".to_owned(), FontId::monospace(HEADLINE), color), f.layout_job(job)));
+    let (rect, _) = ui.allocate_exact_size(vec2(caption.size().x, value.height()), Sense::hover());
+    let y = value.top() + baseline(&number) - baseline(&caption);
+    ui.painter().galley(pos2(rect.left(), y), caption, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn the_caption_is_in_the_name_and_does_not_change_the_height() {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(500.0, 300.0)).build_ui(|ui| {
+            theme::Theme::dark().apply(ui.ctx());
+            ui.columns(2, |cols| {
+                let card = |title| MetricCard::new(title, Color32::WHITE, Reading::Value(1.0), Unit::Percent);
+                card("CPU").show(&mut cols[0]);
+                card("Disk").caption("busy time of the busiest drive in this machine").show(&mut cols[1]);
+            });
+        });
+        h.run_steps(3);
+        let plain = h.get_by_label("CPU card").rect();
+        let named = h.get_by_label("Disk card, busy time of the busiest drive in this machine").rect();
+        assert_eq!((plain.size(), plain.min.y), (named.size(), named.min.y));
     }
 }

@@ -113,6 +113,8 @@ fn run_window(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // the process table is read through files that stay open
+    hypsicare_collect::raise_open_file_limit();
     let (min_w, min_h) = hypsicare_app::theme::MIN_WINDOW;
     let (first_w, first_h) = hypsicare_app::theme::FIRST_WINDOW;
     let mut viewport = egui::ViewportBuilder::default()

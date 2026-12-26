@@ -377,6 +377,10 @@ pub trait ServiceManager: Send + Sync {
     /// Lists units of `scope` (all load states).
     fn list_units(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>>;
 
+    /// Makes the next [`Self::list_units`] read everything anew, also what an implementation reads less often because
+    /// it is costly and rarely changes. A listing that is running is not waited for, and nothing of it is kept.
+    fn forget(&self) {}
+
     /// Units in the failed state.
     fn failed_units(&self, scope: ServiceScope) -> Reading<Vec<ServiceUnit>> {
         self.list_units(scope)

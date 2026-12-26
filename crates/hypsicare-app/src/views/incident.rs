@@ -20,6 +20,7 @@ use crate::services::jobs::Async;
 use crate::state::{ExportEntry, StabilityHandoff};
 use crate::theme;
 use crate::units::{format_utc_clock, format_utc_datetime, format_value};
+use crate::widgets::chips::{CHIP_EXTRA, confidence_text};
 use crate::widgets::{
     StateHints, caption, chip, confidence_chip, describe_missing, page_header, prose, sanitize_inline, section_heading,
     severity_dot, state_label,
@@ -37,6 +38,8 @@ use std::sync::Arc;
 
 /// The widest the report is laid out.
 const REPORT_WIDTH: f32 = 1000.0;
+/// The button that copies one finding.
+const COPY: &str = "Copy as Markdown";
 /// From this width the report stands in two columns.
 const TWO_COLUMNS_FROM: f32 = 1600.0;
 
@@ -126,7 +129,7 @@ pub(crate) fn novelty_text(n: Novelty) -> &'static str {
         Novelty::Routine => "Routine background",
         Novelty::New => "New",
         Novelty::Repeated => "Repeated",
-        Novelty::NearIncident => "New near the incident",
+        Novelty::NearIncident => "Near the incident",
         Novelty::Unknown => "Novelty unknown",
     }
 }
@@ -215,7 +218,14 @@ impl IncidentView {
                     }
                 }
             });
+            // only where the range is what is being analysed: otherwise there is nothing to drop
+            let fell_back = self
+                .report
+                .value()
+                .is_some_and(|r| self.asked.as_ref().is_some_and(|a| r.windows.incident_point_ms != a.incident_ms));
             if ctx.state.time_selection.is_some()
+                && self.asked.as_ref().is_some_and(|a| a.incident_ms.is_some())
+                && !fell_back
                 && ui
                     .button("Use the last saved data instead")
                     .on_hover_text("Forget the range selected in the Timeline")
@@ -237,6 +247,8 @@ impl IncidentView {
             } else {
                 "Analysing around the range selected in the Timeline."
             }
+        } else if ctx.state.time_selection.is_some() {
+            "The range selected in the Timeline was not taken from the recording shown here, so this is its last saved data."
         } else if self.chosen.is_some() {
             "Analysing the end of the recording you chose."
         } else if unterminated {
@@ -268,7 +280,7 @@ impl IncidentView {
             ui.add_space(theme::SPACE / 2.0);
             ui.horizontal_wrapped(|ui| {
                 let color = match a.state {
-                    AssessmentState::VerifiedFaultReport => t.accent_2,
+                    AssessmentState::VerifiedFaultReport => t.crit,
                     AssessmentState::SuspectedCause => t.warn,
                     AssessmentState::WeakSignalsOnly | AssessmentState::Inconclusive => t.text_dim,
                 };
@@ -335,16 +347,17 @@ impl IncidentView {
                             sanitize_inline(ch.new.as_deref().unwrap_or("?"), 80)
                         ),
                     };
-                    prose(ui, format!("• {}: {what}", sanitize_inline(&ch.path, 80)));
+                    bullet(ui, format!("{}: {what}", metric_name(&ch.path)))
+                        .on_hover_text(sanitize_inline(&ch.path, 80));
                 }
             }
             if !c.services.is_empty() {
                 ui.label(RichText::new("Services").strong());
                 for s in &c.services {
-                    prose(
+                    bullet(
                         ui,
                         format!(
-                            "• {} UTC: {} went from {} to {}",
+                            "{} UTC: {} went from {} to {}",
                             format_utc_clock(s.at.wall_ms),
                             sanitize_inline(&s.unit, 80),
                             sanitize_inline(&s.from, 40),
@@ -358,7 +371,7 @@ impl IncidentView {
                 let prefs = ctx.prefs();
                 for s in &c.metric_shifts {
                     // the link has its own line, so that it is never squeezed beside a long sentence
-                    prose(ui, format!("• {}", shift_text(s, prefs)));
+                    bullet(ui, shift_text(s, prefs)).on_hover_text(sanitize_inline(s.metric.as_str(), 60));
                     let target = EvidenceTarget::Metric { metric: s.metric.clone(), range: r.windows.incident };
                     ctx.evidence_link(ui, "Open graph", &target);
                     if let Some(n) = &s.note {
@@ -369,10 +382,10 @@ impl IncidentView {
             if !c.annotations.is_empty() {
                 ui.label(RichText::new("Your notes").strong());
                 for a in &c.annotations {
-                    prose(
+                    bullet(
                         ui,
                         format!(
-                            "• {} UTC: {}",
+                            "{} UTC: {}",
                             format_utc_clock(a.event.ts.wall_ms),
                             sanitize_inline(&a.event.message, 200)
                         ),
@@ -387,15 +400,18 @@ impl IncidentView {
         let t = ctx.tokens();
         let mut copy = false;
         card(ui, &t, |ui| {
-            // the title has its own line: chips do not wrap inside a row that a long title has filled
-            ui.horizontal(|ui| {
-                severity_dot(ui, f.severity);
-                ui.add(egui::Label::new(RichText::new(sanitize_inline(&f.title, 200)).strong()).wrap());
-            });
-            ui.horizontal_wrapped(|ui| {
-                confidence_chip(ui, f.confidence);
-                chip(ui, novelty_text(f.novelty), t.text_dim, true);
-                let b = ui.button("Copy as Markdown");
+            let title = sanitize_inline(&f.title, 200);
+            let button =
+                ui.spacing().button_padding.x * 2.0 + crate::widgets::text_width(ui, COPY, &egui::TextStyle::Button);
+            let chips: f32 = [confidence_text(f.confidence), novelty_text(f.novelty)]
+                .iter()
+                .map(|c| crate::widgets::text_width(ui, c, &egui::TextStyle::Body) + CHIP_EXTRA)
+                .sum();
+            // one row where everything fits on it, the button at the right edge
+            let wide = crate::widgets::text_width(ui, &title, &egui::TextStyle::Body) + chips + button + 60.0
+                <= ui.available_width();
+            let mut copy_button = |ui: &mut Ui| {
+                let b = ui.button(COPY);
                 b.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -404,10 +420,37 @@ impl IncidentView {
                     )
                 });
                 copy = b.on_hover_text("Copies this finding with its evidence, identifiers replaced").clicked();
-            });
+            };
+            let marks = |ui: &mut Ui| {
+                confidence_chip(ui, f.confidence);
+                chip(ui, novelty_text(f.novelty), t.text_dim, true);
+            };
+            if wide {
+                ui.horizontal(|ui| {
+                    severity_dot(ui, f.severity);
+                    ui.label(RichText::new(title).strong());
+                    marks(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut copy_button);
+                });
+            } else {
+                // the title has its own line: chips do not wrap inside a row that a long title has filled
+                ui.horizontal(|ui| {
+                    severity_dot(ui, f.severity);
+                    ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+                });
+                ui.horizontal_wrapped(|ui| {
+                    marks(ui);
+                    copy_button(ui);
+                });
+            }
             prose(ui, sanitize_inline(&f.summary, 600));
             for e in &f.evidence {
-                caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 200)));
+                let what = caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 600)));
+                if !e.metrics.is_empty() {
+                    // the ids behind the graph links' names
+                    let ids: Vec<String> = e.metrics.iter().map(|(m, _)| sanitize_inline(m.as_str(), 60)).collect();
+                    what.on_hover_text(ids.join("\n"));
+                }
                 if e.events.is_empty() && e.metrics.is_empty() && e.test.is_none() {
                     continue;
                 }
@@ -416,8 +459,9 @@ impl IncidentView {
                         ctx.evidence_link(ui, &format!("Event {}", i + 1), &EvidenceTarget::Event(o.clone()));
                     }
                     for (m, range) in &e.metrics {
-                        let label = format!("{} graph", sanitize_inline(m.as_str(), 40));
-                        ctx.evidence_link(ui, &label, &EvidenceTarget::Metric { metric: m.clone(), range: *range });
+                        let label = format!("{} graph", metric_name(m.as_str()));
+                        let target = EvidenceTarget::Metric { metric: m.clone(), range: *range };
+                        ctx.evidence_link(ui, &label, &target);
                     }
                     if let Some(run) = &e.test {
                         ctx.evidence_link(ui, "Test result", &EvidenceTarget::TestRun(run.clone()));
@@ -454,17 +498,17 @@ impl IncidentView {
             let mut any = false;
             for m in &r.missing {
                 any = true;
-                prose(ui, format!("• {}", sanitize_inline(m, 300)));
+                bullet(ui, sanitize_inline(m, 300));
             }
             for f in &r.findings {
                 for m in &f.missing {
                     any = true;
-                    prose(ui, format!("• {}: {}", sanitize_inline(&f.title, 80), sanitize_inline(m, 300)));
+                    bullet(ui, format!("{}: {}", sanitize_inline(&f.title, 80), sanitize_inline(m, 300)));
                 }
             }
             for x in &r.excluded {
                 any = true;
-                ui.label(format!("• Not used as evidence: {}", sanitize_inline(x, 200)));
+                bullet(ui, format!("Not used as evidence: {}", sanitize_inline(x, 200)));
             }
             if !any {
                 ui.label("Nothing was reported as missing. That does not make the analysis complete.");
@@ -629,6 +673,54 @@ fn finding_titles(r: &IncidentReport, s: &SuggestedTest) -> Vec<String> {
         .collect()
 }
 
+/// A metric or inventory path in the words the other screens use. An id that has none stays as it is.
+fn metric_name(id: &str) -> String {
+    let known = match id {
+        "cpu.total.util" => "CPU use",
+        "cpu.rapl.package_0.power" => "CPU power",
+        "mem.used" => "Memory used",
+        "hwmon.nvme.composite" => "Drive temperature",
+        "kernel.release" => "Kernel version",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+    if let Some(known) = super::network::known_metric(id) {
+        return known.to_string();
+    }
+    if let Some((n, what)) = id.strip_prefix("gpu.").and_then(|rest| rest.split_once('.'))
+        && let Ok(n) = n.parse::<u32>()
+    {
+        let what = match what {
+            "temp" => "temperature",
+            "power" => "power",
+            "util" => "use",
+            "temp_junction" => "junction temperature",
+            "clock.core" => "clock",
+            "clock.mem" => "memory clock",
+            "fan_rpm" => "fan speed",
+            "fan_pct" => "fan duty",
+            "vram.used" => "memory used",
+            _ => "",
+        };
+        if !what.is_empty() {
+            // the first GPU needs no number; a second one does
+            return if n == 0 { format!("GPU {what}") } else { format!("GPU {n} {what}") };
+        }
+    }
+    sanitize_inline(id, 60)
+}
+
+/// A bulleted paragraph: the text wraps beside its bullet, not under it.
+fn bullet(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
+    ui.horizontal_top(|ui| {
+        ui.label("\u{2022}");
+        ui.vertical(|ui| prose(ui, text.into())).inner
+    })
+    .inner
+}
+
 fn shift_text(s: &MetricShift, prefs: crate::units::UnitPrefs) -> String {
     let basis = match s.basis {
         ShiftBasis::BaselineWindow => "in the half hour before".to_string(),
@@ -636,7 +728,7 @@ fn shift_text(s: &MetricShift, prefs: crate::units::UnitPrefs) -> String {
     };
     format!(
         "{}: median {} against {} {basis}",
-        sanitize_inline(s.metric.as_str(), 60),
+        metric_name(s.metric.as_str()),
         format_value(s.unit, s.window_median, prefs),
         format_value(s.unit, s.baseline_median, prefs),
     )
@@ -715,10 +807,7 @@ impl View for IncidentView {
                         }
                     }
                     (None, None) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            caption(ui, "Analysing the recording…");
-                        });
+                        crate::widgets::loading(ui, "Analysing the recording\u{2026}");
                         steps_outline(ui);
                     }
                 }

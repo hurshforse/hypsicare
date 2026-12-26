@@ -3,7 +3,7 @@
 //! Sources: `/proc/net/route` (IPv4 main table), `/proc/net/ipv6_route`, `/proc/net/arp` (IPv4 neighbours).
 //! IPv6 neighbour MACs need netlink and are not read (documented limitation, never faked).
 
-use crate::util::{fmt_mac, hex_bytes, ip_in_net, ipv4_from_proc_hex, ipv6_from_hex, is_mac, mask_prefix_len};
+use crate::util::{counted, fmt_mac, hex_bytes, ip_in_net, ipv4_from_proc_hex, ipv6_from_hex, is_mac, mask_prefix_len};
 use hypsicare_core::{Missing, Reading, SysRoot};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -379,7 +379,7 @@ impl RouteWatcher {
                 out.push(RouteChange {
                     at_ms,
                     kind: RouteChangeKind::RoutesChanged,
-                    detail: format!("{added} route(s) added, {removed} removed"),
+                    detail: format!("{} added, {removed} removed", counted(added as u64, "route", "routes")),
                 });
             }
         }

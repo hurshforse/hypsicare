@@ -8,12 +8,15 @@
 
 use hypsicare_collect::{
     Batch, Collector, CpuCollector, DiskCollector, GpuCollector, HwmonCollector, MemoryCollector, NetCollector,
-    ProcessCollector, Sampler, SamplerConfig, SamplerHandle, process::SnapshotShare,
+    ProcessCollector, ProcessSnapshot, Sampler, SamplerConfig, SamplerHandle, process::SnapshotShare,
 };
-use hypsicare_core::{CancelToken, Event, Missing, Paths, Reading, SessionId, SysRoot};
+use hypsicare_core::{CancelToken, Event, Missing, Paths, Reading, SessionId, SysRoot, Timestamp};
 use hypsicare_store::{SessionState, Store};
+use hypsicare_sysmgmt::devices::PackageAnswers;
+use parking_lot::Mutex;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 /// A process row for the Overview's "Top processes".
@@ -194,6 +197,65 @@ impl EventSource for NoEventSource {
     }
 }
 
+/// How long the GPU driver lookup waits after the start: the window and the first readings come first, and the
+/// lines are on the card a moment later.
+const DRIVER_FACTS_DELAY: Duration = Duration::from_millis(1500);
+
+/// The command runner for everything that may ask the package manager for updates. One for the whole process: the
+/// GPU driver lookup, the Devices scan and the Hardware view share one answer.
+pub(crate) fn package_answers() -> Arc<PackageAnswers> {
+    static ANSWERS: OnceLock<Arc<PackageAnswers>> = OnceLock::new();
+    Arc::clone(
+        ANSWERS.get_or_init(|| Arc::new(PackageAnswers::new(Arc::new(hypsicare_core::RealCommandRunner::new())))),
+    )
+}
+
+/// The process table the running sampler reads, for whoever would otherwise read it a second time.
+#[derive(Debug)]
+pub(crate) struct ProcessTable {
+    latest: SnapshotShare,
+    interval_ms: AtomicU64,
+    /// Whether a GPU was found when the sampler started.
+    has_gpu: bool,
+}
+
+/// How much older than the sampling interval the table may be: a machine under load takes a while to read it.
+const TABLE_LATE: Duration = Duration::from_secs(1);
+
+impl ProcessTable {
+    pub(crate) fn new(latest: SnapshotShare, interval: Duration, has_gpu: bool) -> Self {
+        let table = Self { latest, interval_ms: AtomicU64::new(0), has_gpu };
+        table.set_interval(interval);
+        table
+    }
+
+    fn set_interval(&self, d: Duration) {
+        self.interval_ms.store(u64::try_from(d.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// The newest table, for a reader that wants a new one `every` so often. `None` when the sampler is slower than
+    /// that, has not read one yet or has stopped doing so.
+    pub(crate) fn latest(&self, every: Duration) -> Option<Arc<ProcessSnapshot>> {
+        let interval = Duration::from_millis(self.interval_ms.load(Ordering::Relaxed));
+        let table = self.latest.lock().clone().filter(|_| interval <= every)?;
+        let age = Duration::from_nanos(Timestamp::now().boot_ns.saturating_sub(table.ts.boot_ns));
+        (age <= interval + TABLE_LATE).then_some(table)
+    }
+
+    /// Whether this machine has a GPU whose processes are in the table.
+    pub(crate) fn has_gpu(&self) -> bool {
+        self.has_gpu || self.latest.lock().as_ref().is_some_and(|t| t.processes.iter().any(|p| !p.gpu.is_empty()))
+    }
+}
+
+/// The table of the sampler that runs now; it goes with its [`LiveLink`].
+static PROCESS_TABLE: Mutex<Weak<ProcessTable>> = Mutex::new(Weak::new());
+
+/// The process table of the running sampler, if there is one.
+pub(crate) fn process_table() -> Option<Arc<ProcessTable>> {
+    PROCESS_TABLE.lock().upgrade()
+}
+
 /// The real system.
 #[derive(Debug)]
 pub struct LiveSource {
@@ -210,7 +272,7 @@ impl LiveSource {
 
 struct LiveLink {
     handle: SamplerHandle,
-    procs: SnapshotShare,
+    procs: Arc<ProcessTable>,
     info: SourceInfo,
 }
 
@@ -221,6 +283,7 @@ impl SamplerLink for LiveLink {
 
     fn set_interval(&self, d: Duration) {
         self.handle.set_interval(d);
+        self.procs.set_interval(self.handle.interval());
     }
 
     fn interval(&self) -> Duration {
@@ -238,7 +301,7 @@ impl SamplerLink for LiveLink {
     }
 
     fn top_processes(&self, n: usize) -> Reading<Vec<TopProcess>> {
-        let snap = self.procs.lock().clone();
+        let snap = self.procs.latest.lock().clone();
         match snap {
             None => Reading::not_sampled(),
             Some(s) => Reading::Value(
@@ -330,7 +393,9 @@ impl DataSource for LiveSource {
             sampler = sampler.with_boxed(c);
         }
         let handle = sampler.start(cancel).map_err(|e| Missing::error(format!("could not start the sampler: {e}")))?;
-        Ok(Box::new(LiveLink { handle, procs: share, info }))
+        let procs = Arc::new(ProcessTable::new(share, handle.interval(), !info.gpu_drivers.is_empty()));
+        *PROCESS_TABLE.lock() = Arc::downgrade(&procs);
+        Ok(Box::new(LiveLink { handle, procs, info }))
     }
 
     fn probe_tools(&self) -> Vec<Capability> {
@@ -362,10 +427,13 @@ impl DataSource for LiveSource {
     }
 
     fn gpu_driver_facts(&self, cancel: &CancelToken) -> Vec<(String, crate::driver::DriverFacts)> {
+        if cancel.sleep(DRIVER_FACTS_DELAY) {
+            return Vec::new();
+        }
         let root = SysRoot::real();
-        let runner = hypsicare_core::RealCommandRunner::new();
+        let runner = package_answers();
         let Ok(pci) = hypsicare_inventory::pci::collect(&root, cancel) else { return Vec::new() };
-        let Ok(Reading::Value(gpus)) = hypsicare_inventory::gpu::collect(&root, &runner, &pci, cancel) else {
+        let Ok(Reading::Value(gpus)) = hypsicare_inventory::gpu::collect_drivers(&root, &*runner, &pci, cancel) else {
             return Vec::new();
         };
         gpus.iter().map(|g| (g.pci_address.clone(), crate::driver::DriverFacts::from_gpu(g))).collect()

@@ -10,7 +10,11 @@ use hypsicare_core::{Reading, Unit};
 use hypsicare_net::stages::{Stage, StageReport, StageStatus};
 use hypsicare_net::stats::{Outage, ProbeSample};
 
-pub(super) use crate::widgets::card;
+/// A card. The cells of a [`crate::widgets::card_grid`] would stretch the words of a wrapped line over the whole
+/// width, so the content is laid out from the left.
+pub(super) fn card<R>(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
+    crate::widgets::card(ui, t, |ui| ui.with_layout(egui::Layout::top_down(egui::Align::Min), add).inner)
+}
 
 /// A small caption-sized label in the dim text colour.
 pub(super) fn key(ui: &mut Ui, t: &Tokens, text: &str) {
@@ -66,7 +70,6 @@ pub(super) fn outage_text(o: &Outage) -> String {
 pub(super) fn timeline_strip(
     ui: &mut Ui,
     th: &Theme,
-    id: impl std::hash::Hash,
     name: &str,
     samples: &[ProbeSample],
     outages: &[Outage],
@@ -123,15 +126,6 @@ pub(super) fn timeline_strip(
             }
         }
     }
-    if samples.is_empty() && outages.is_empty() {
-        p.text(
-            strip.center(),
-            egui::Align2::CENTER_CENTER,
-            "no outage detected",
-            egui::FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
-    }
     let axis = egui::FontId::proportional(theme::SIZE_CAPTION - 1.0);
     p.text(Pos2::new(rect.left(), strip.bottom() + 2.0), egui::Align2::LEFT_TOP, "0 s", axis.clone(), t.text_faint);
     p.text(
@@ -141,7 +135,6 @@ pub(super) fn timeline_strip(
         axis,
         t.text_faint,
     );
-    let _ = id;
     if !outages.is_empty() {
         let tip = outages.iter().take(8).map(outage_text).collect::<Vec<_>>().join("\n");
         resp.on_hover_text(format!("Outages (three or more probes lost in a row):\n{tip}"));
@@ -156,6 +149,20 @@ fn stage_color(th: &Theme, s: Stage) -> Color32 {
         Stage::Tls => th.tokens.accent,
         Stage::FirstByte => th.series_color(SeriesKind::Ram),
     }
+}
+
+/// What a stage is called on screen.
+fn stage_name(s: Stage) -> &'static str {
+    match s {
+        Stage::FirstByte => "First byte",
+        s => s.label(),
+    }
+}
+
+/// The first of the texts (their widths, the most telling first) that fits a segment of `width` points with a
+/// little room at both ends.
+fn text_that_fits(width: f32, texts: &[f32]) -> Option<usize> {
+    texts.iter().position(|w| w + 8.0 <= width)
 }
 
 /// DNS, TCP, TLS and first byte as one stacked bar, widths proportional to the time each took, with a
@@ -176,10 +183,10 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
             .map(|s| {
                 let r = rep.stage(s);
                 match (r.status, r.elapsed_ms.value()) {
-                    (StageStatus::Ok, Some(v)) => format!("{} {}", s.label(), ms(*v)),
-                    (StageStatus::Failed, Some(v)) => format!("{} failed after {}", s.label(), ms(*v)),
-                    (StageStatus::Failed, None) => format!("{} failed", s.label()),
-                    _ => format!("{} not run", s.label()),
+                    (StageStatus::Ok, Some(v)) => format!("{} {}", stage_name(s), ms(*v)),
+                    (StageStatus::Failed, Some(v)) => format!("{} failed after {}", stage_name(s), ms(*v)),
+                    (StageStatus::Failed, None) => format!("{} failed", stage_name(s)),
+                    _ => format!("{} not run", stage_name(s)),
                 }
             })
             .collect();
@@ -191,21 +198,24 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 3.0, t.bg_panel);
     let mut x0 = rect.left();
+    // painted after all segments, each inside its own
+    let mut labels = Vec::new();
+    let font = egui::FontId::proportional(theme::SIZE_CAPTION);
+    let ink = if th.is_dark() { Color32::BLACK } else { Color32::WHITE };
     for (s, v, status) in &timed {
         let seg_w = if total > 0.0 { (*v / total) as f32 * w } else { w / timed.len() as f32 };
         let seg = Rect::from_min_size(Pos2::new(x0, rect.top()), vec2(seg_w.max(2.0), rect.height()));
         let color = if *status == StageStatus::Failed { t.crit } else { stage_color(th, *s) };
         p.rect_filled(seg, 0.0, Theme::alpha(color, 200));
-        if seg_w > 70.0 {
-            p.text(
-                seg.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("{} {}", s.label(), ms(*v)),
-                egui::FontId::proportional(theme::SIZE_CAPTION),
-                if th.is_dark() { Color32::BLACK } else { Color32::WHITE },
-            );
+        let texts = [format!("{} {}", stage_name(*s), ms(*v)), ms(*v)].map(|s| p.layout_no_wrap(s, font.clone(), ink));
+        if let Some(i) = text_that_fits(seg.width(), &[texts[0].size().x, texts[1].size().x]) {
+            labels.push((seg, texts[i].clone()));
         }
         x0 += seg_w;
+    }
+    for (seg, text) in labels {
+        let at = seg.center() - text.size() / 2.0;
+        p.with_clip_rect(seg.intersect(p.clip_rect())).galley(at, text, ink);
     }
     p.rect_stroke(rect, 3.0, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
     if timed.is_empty() {
@@ -228,7 +238,7 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 glyph(ui, Glyph::Square, color, 10.0);
-                ui.label(RichText::new(s.label()).color(t.text_dim));
+                ui.label(RichText::new(stage_name(s)).color(t.text_dim));
                 match (r.status, r.elapsed_ms.value()) {
                     (StageStatus::Ok, Some(v)) => {
                         ui.label(RichText::new(ms(*v)).monospace());
@@ -276,4 +286,17 @@ pub(super) fn stage_bar(ui: &mut Ui, th: &Theme, rep: &StageReport) {
 /// A one-line explanation for a state the view itself decided on (nothing loaded yet).
 pub(super) fn waiting_label(ui: &mut Ui) {
     state_label(ui, &crate::widgets::reading::describe_state(DataState::Waiting, None, &StateHints::default()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stage_label_never_leaves_its_segment() {
+        assert_eq!(text_that_fits(110.0, &[100.0, 40.0]), Some(0));
+        assert_eq!(text_that_fits(107.0, &[100.0, 40.0]), Some(1), "the time alone");
+        assert_eq!(text_that_fits(47.0, &[100.0, 40.0]), None);
+        assert_eq!(text_that_fits(f32::NAN, &[100.0, 40.0]), None);
+    }
 }

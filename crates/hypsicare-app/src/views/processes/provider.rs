@@ -1,6 +1,7 @@
 //! Where the Processes view gets its data: the [`ProcessProvider`] trait, the real implementation over
 //! `hypsicare-collect` and a deterministic synthetic one for `--demo` and the tests.
 
+use crate::services::source::{ProcessTable, process_table};
 use hypsicare_collect::gpu::ProcessGpuUsage;
 use hypsicare_collect::process::{CgroupInfo, CgroupKind, ProcessInfo, ProcessSnapshot};
 use hypsicare_collect::{Collector, GpuCollector, ProcessCollector};
@@ -8,6 +9,7 @@ use hypsicare_core::{CancelToken, Missing, Reading, SysRoot, Timestamp};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// One refresh of the process table with the facts the table needs to word its empty columns honestly.
 #[derive(Debug, Clone)]
@@ -44,12 +46,43 @@ struct LiveParts {
     gpu: Option<GpuCollector>,
 }
 
-/// Reads `/proc` with a [`ProcessCollector`] that lives as long as the provider, so CPU and I/O rates have a
-/// previous snapshot to be computed against. The first snapshot therefore shows rates as `waiting`.
+/// Where a provider finds the table of the running sampler.
+type FindTable = Box<dyn Fn() -> Option<Arc<ProcessTable>> + Send + Sync>;
+
+/// Shows the process table that the sampler reads anyway. Only when there is none, or the sampler is slower than the
+/// view, does it read `/proc` with a [`ProcessCollector`] of its own. Either way the CPU and I/O rates are those over
+/// the time since the last snapshot; the first one has the rates of the sampler, or shows them as `waiting`.
 pub(crate) struct LiveProcessProvider {
-    parts: Mutex<Option<LiveParts>>,
+    state: Mutex<LiveState>,
     root: SysRoot,
     with_gpu: bool,
+    table: FindTable,
+}
+
+#[derive(Default)]
+struct LiveState {
+    /// Kept while the sampler's table cannot be used.
+    own: Option<LiveParts>,
+    last: Option<Last>,
+}
+
+/// The last snapshot, as it was read and as it was handed out.
+struct Last {
+    read: Arc<ProcessSnapshot>,
+    shown: Arc<ProcessSnapshot>,
+}
+
+impl LiveState {
+    /// `read` with the rates since the last call.
+    fn show(&mut self, read: Arc<ProcessSnapshot>) -> Arc<ProcessSnapshot> {
+        let shown = match &self.last {
+            Some(last) if Arc::ptr_eq(&last.read, &read) => Arc::clone(&last.shown),
+            Some(last) => Arc::new(read.rates_since(&last.read)),
+            None => Arc::clone(&read),
+        };
+        self.last = Some(Last { read, shown: Arc::clone(&shown) });
+        shown
+    }
 }
 
 impl std::fmt::Debug for LiveProcessProvider {
@@ -59,17 +92,43 @@ impl std::fmt::Debug for LiveProcessProvider {
 }
 
 impl LiveProcessProvider {
-    /// The real machine, including per-process GPU usage (a private GPU collector feeds the join).
+    /// The real machine, including per-process GPU usage.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self { parts: Mutex::new(None), root: SysRoot::real(), with_gpu: true }
+        Self { table: Box::new(process_table), ..Self::with_root(SysRoot::real(), true) }
     }
 
-    /// A provider over another root (a fixture tree) and, optionally, without any GPU source. Used by tests.
+    /// A provider that reads another root (a fixture tree) by itself and, optionally, without any GPU source. Used by
+    /// tests.
     #[must_use]
     pub(crate) fn with_root(root: SysRoot, with_gpu: bool) -> Self {
-        Self { parts: Mutex::new(None), root, with_gpu }
+        Self { state: Mutex::default(), root, with_gpu, table: Box::new(|| None) }
     }
+
+    /// Reads the table with the collectors in `own`, and whether there is a GPU.
+    fn read(&self, own: &mut Option<LiveParts>) -> (ProcessSnapshot, Reading<()>) {
+        let parts = own.get_or_insert_with(|| {
+            let mut procs = ProcessCollector::new(&self.root);
+            let gpu = self.with_gpu.then(|| GpuCollector::new(&self.root));
+            if let Some(g) = &gpu {
+                procs.set_gpu_source(g.usage_share());
+            }
+            LiveParts { procs, gpu }
+        });
+        let gpu = match &mut parts.gpu {
+            Some(g) => {
+                // Refreshes the per-process usage that the process snapshot joins.
+                let _ = g.sample();
+                gpu_state(!g.gpus().is_empty())
+            }
+            None => Reading::Unavailable(Missing::unsupported("no GPU data source is attached to this view")),
+        };
+        (parts.procs.snapshot(), gpu)
+    }
+}
+
+fn gpu_state(has_gpu: bool) -> Reading<()> {
+    if has_gpu { Reading::Value(()) } else { Reading::Unavailable(Missing::not_present("GPU")) }
 }
 
 impl Default for LiveProcessProvider {
@@ -81,27 +140,22 @@ impl Default for LiveProcessProvider {
 impl ProcessProvider for LiveProcessProvider {
     fn snapshot(&self, cancel: &CancelToken) -> Result<ProcessFeed, Missing> {
         cancel.check().map_err(|_| Missing::error("cancelled"))?;
-        let mut guard = self.parts.lock();
-        let parts = guard.get_or_insert_with(|| {
-            let mut procs = ProcessCollector::new(&self.root);
-            let gpu = self.with_gpu.then(|| GpuCollector::new(&self.root));
-            if let Some(g) = &gpu {
-                procs.set_gpu_source(g.usage_share());
+        let mut state = self.state.lock();
+        let every = Duration::from_secs_f64(super::REFRESH_SECS);
+        let shared = (self.table)().and_then(|t| Some((t.latest(every)?, gpu_state(t.has_gpu()))));
+        let (read, gpu) = match shared {
+            Some(s) => {
+                state.own = None;
+                s
             }
-            LiveParts { procs, gpu }
-        });
-        let gpu_state = match &mut parts.gpu {
-            Some(g) => {
-                // Refreshes the per-process usage that the process snapshot joins.
-                let _ = g.sample();
-                if g.gpus().is_empty() { Reading::Unavailable(Missing::not_present("GPU")) } else { Reading::Value(()) }
+            None => {
+                let (read, gpu) = self.read(&mut state.own);
+                (Arc::new(read), gpu)
             }
-            None => Reading::Unavailable(Missing::unsupported("no GPU data source is attached to this view")),
         };
-        let snapshot = parts.procs.snapshot();
         Ok(ProcessFeed {
-            snapshot: Arc::new(snapshot),
-            gpu: gpu_state,
+            snapshot: state.show(read),
+            gpu,
             network: Missing::unsupported(NETWORK_REASON),
             origin: "live",
         })
@@ -700,6 +754,7 @@ impl ProcessProvider for DemoProcessProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hypsicare_collect::process::SnapshotShare;
 
     #[test]
     fn the_demo_table_is_a_proper_tree_and_exercises_every_state() {
@@ -753,6 +808,48 @@ mod tests {
         );
         assert!(second.snapshot.get(me).is_some_and(|p| p.cpu_percent.is_value()), "second snapshot has rates");
         assert!(first.gpu.is_unavailable());
+    }
+
+    /// A table as the sampler would have read it `age` ago.
+    fn sampled(collector: &mut ProcessCollector, age: Duration) -> Arc<ProcessSnapshot> {
+        let mut s = collector.snapshot();
+        s.ts.boot_ns -= u64::try_from(age.as_nanos()).expect("a short time");
+        Arc::new(s)
+    }
+
+    #[test]
+    fn the_table_of_the_sampler_is_used_while_it_is_as_fresh_as_the_view_wants() {
+        let share = SnapshotShare::default();
+        let table = Arc::new(ProcessTable::new(Arc::clone(&share), Duration::from_secs(2), true));
+        let found = Arc::clone(&table);
+        let p = LiveProcessProvider {
+            table: Box::new(move || Some(Arc::clone(&found))),
+            ..LiveProcessProvider::with_root(SysRoot::real(), false)
+        };
+        let c = CancelToken::new();
+        let own = || p.state.lock().own.is_some();
+        let shown = |s: &Arc<ProcessSnapshot>| Arc::ptr_eq(&p.snapshot(&c).expect("feed").snapshot, s);
+
+        assert!(p.snapshot(&c).expect("feed").gpu.is_unavailable() && own(), "nothing sampled yet: its own scan");
+        let mut sampler = ProcessCollector::new(&SysRoot::real());
+        let first = sampled(&mut sampler, Duration::ZERO);
+        *share.lock() = Some(Arc::clone(&first));
+        let feed = p.snapshot(&c).expect("feed");
+        assert!(!own(), "the second set of collectors is gone");
+        assert_eq!(feed.snapshot.ts, first.ts);
+        assert!(feed.gpu.is_value());
+        let me = |s: &ProcessSnapshot| s.get(std::process::id()).map(|p| p.cpu_percent.is_value());
+        assert_eq!(me(&first), Some(false), "the sampler has only just begun");
+        assert_eq!(me(&feed.snapshot), Some(true), "but the view has a snapshot from before");
+        assert!(shown(&feed.snapshot), "the same table again is not computed again");
+
+        // too old, or read more rarely than the view shows it
+        *share.lock() = Some(sampled(&mut sampler, Duration::from_secs(60)));
+        assert!(p.snapshot(&c).is_ok() && own());
+        *share.lock() = Some(sampled(&mut sampler, Duration::ZERO));
+        assert!(p.snapshot(&c).is_ok() && !own());
+        let slow = ProcessTable::new(Arc::clone(&share), Duration::from_secs(5), true);
+        assert!(slow.latest(Duration::from_secs(2)).is_none() && slow.latest(Duration::from_secs(5)).is_some());
     }
 
     #[test]

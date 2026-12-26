@@ -27,16 +27,17 @@ pub mod table;
 pub mod toast;
 
 pub use chips::{
-    caption, chip, confidence_chip, evidence_link, page_title, sanitize_inline, section_heading, severity_dot,
-    stat_line, verdict_chip, verdict_text,
+    caption, chip, confidence_chip, count, evidence_link, page_title, sanitize_inline, section_heading, severity_dot,
+    stat_line, verdict_chip, verdict_chip_short, verdict_text,
 };
 pub use confirm::{ConfirmRequest, ConfirmState, PasswordPrompt, confirm_dialog};
 pub use glyph::{Glyph, glyph, icon_button, paint_glyph};
 pub use graph::{GraphPoint, GraphResponse, GraphSeries, TimeGraph, XLabels, YAxis};
 pub use layout::{
-    DetailCtl, MasterDetail, Pane, WidthClass, card, card_grid, columns_for, dim, loading, mark_selected,
-    master_detail, open_details, page_header, page_scroll, primary_button, primary_button_enabled, prose,
-    selectable_label, selectable_value, selected_row_mark, split_right, summary_line, text_measure, text_width,
+    DetailCtl, MasterDetail, Pane, WidthClass, card, card_grid, columns_for, dim, grid_card, loading, mark_selected,
+    master_detail, menu_controls_style, open_details, page_header, page_scroll, primary_button, primary_button_enabled,
+    prose, scroll_bar_room, selectable_label, selectable_value, selected_row_mark, spinner, spinner_sized, split_right,
+    summary_line, text_measure, text_width,
 };
 pub use metric_card::{MetricCard, Secondary};
 pub use reading::{

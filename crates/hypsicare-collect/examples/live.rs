@@ -1,7 +1,8 @@
 //! Samples this machine twice through every collector and prints each metric with its state.
 //!
 //! Read-only: it only reads `/proc`, `/sys` and (if present) loads NVML for read-only queries.
-//! Run with `cargo run -p hypsicare-collect --example live`.
+//! Run with `cargo run -p hypsicare-collect --example live`. With `-- --overhead [seconds] [interval ms]` it only
+//! runs the sampler and reports what the collectors cost (use `--release` for real numbers).
 
 use hypsicare_collect::sampler::{Sampler, SamplerConfig};
 use hypsicare_collect::{
@@ -32,8 +33,61 @@ fn run(mut c: impl Collector) {
     show(c.name(), &c.describe(), &s);
 }
 
+/// Runs every collector in the sampler for `run_for` and prints the wall and CPU time a round of each takes. The first
+/// two rounds are left out of the averages: everything is new to the collectors then.
+fn overhead(root: &SysRoot, run_for: Duration, interval: Duration) {
+    let cancel = CancelToken::new();
+    let gpu = GpuCollector::new(root);
+    let mut procs = ProcessCollector::new(root);
+    procs.set_gpu_source(gpu.usage_share());
+    let sampler = Sampler::new(SamplerConfig { interval, ..SamplerConfig::default() })
+        .with(CpuCollector::new(root))
+        .with(MemoryCollector::new(root))
+        .with(HwmonCollector::new(root))
+        .with(NetCollector::new(root))
+        .with(DiskCollector::new(root))
+        .with(gpu)
+        .with(procs);
+    let handle = sampler.start(&cancel).expect("start sampler");
+    std::thread::sleep(handle.interval() * 3 / 2);
+    let start = handle.overhead();
+    std::thread::sleep(run_for);
+    let o = handle.overhead();
+    let secs = (o.uptime - start.uptime).as_secs_f64();
+    println!("== sampler overhead over {secs:.1}s at {} ms", handle.interval().as_millis());
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    for (a, b) in start.collectors.iter().zip(&o.collectors) {
+        let rounds = (b.cycles - a.cycles).max(1) as f64;
+        let wall = ms(b.mean_duration) * b.cycles as f64 - ms(a.mean_duration) * a.cycles as f64;
+        println!(
+            "  {:<8} rounds {rounds:>3} panics {} overruns {} wall/round {:>7.2} ms cpu/round {:>7.3} ms (first {:>7.2} ms) max {:>7.2} ms",
+            b.name,
+            b.panics,
+            b.overruns,
+            wall / rounds,
+            ms(b.cpu_time.saturating_sub(a.cpu_time)) / rounds,
+            ms(a.cpu_time) / a.cycles.max(1) as f64,
+            ms(b.max_duration),
+        );
+    }
+    println!(
+        "  collector threads used {:.2}% of one CPU; live queue dropped {} batches",
+        (o.collector_cpu - start.collector_cpu).as_secs_f64() / secs * 100.0,
+        o.live.dropped
+    );
+    let t = std::time::Instant::now();
+    handle.join();
+    println!("  stopped in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+}
+
 fn main() {
     let root = SysRoot::real();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--overhead") {
+        let num = |i: usize, default: u64| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(default);
+        overhead(&root, Duration::from_secs(num(1, 10)), Duration::from_millis(num(2, 1000)));
+        return;
+    }
     run(CpuCollector::new(&root));
     run(MemoryCollector::new(&root));
     run(HwmonCollector::new(&root));
@@ -89,38 +143,5 @@ fn main() {
     }
 
     // Run the real sampler for a few seconds at the fastest allowed rate and report its own overhead.
-    let cancel = CancelToken::new();
-    let mut sampler = Sampler::new(SamplerConfig { interval: Duration::from_millis(250), ..SamplerConfig::default() });
-    sampler = sampler
-        .with(CpuCollector::new(&root))
-        .with(MemoryCollector::new(&root))
-        .with(HwmonCollector::new(&root))
-        .with(NetCollector::new(&root))
-        .with(DiskCollector::new(&root))
-        .with(GpuCollector::new(&root))
-        .with(ProcessCollector::new(&root));
-    let handle = sampler.start(&cancel).expect("start sampler");
-    std::thread::sleep(Duration::from_secs(3));
-    let o = handle.overhead();
-    println!("== sampler overhead after {:.1}s at 250 ms", o.uptime.as_secs_f64());
-    for c in &o.collectors {
-        println!(
-            "  {:<8} cycles {:>3} panics {} overruns {} mean {:>7.2} ms max {:>7.2} ms cpu {:>7.2} ms",
-            c.name,
-            c.cycles,
-            c.panics,
-            c.overruns,
-            c.mean_duration.as_secs_f64() * 1e3,
-            c.max_duration.as_secs_f64() * 1e3,
-            c.cpu_time.as_secs_f64() * 1e3
-        );
-    }
-    println!(
-        "  collector threads used {:.2}% of one CPU; live queue dropped {} batches",
-        o.collector_cpu_fraction * 100.0,
-        o.live.dropped
-    );
-    let t = std::time::Instant::now();
-    handle.join();
-    println!("  stopped in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    overhead(&root, Duration::from_secs(3), Duration::from_millis(250));
 }

@@ -147,7 +147,7 @@ fn the_wizard_writes_a_grant_the_mcp_access_code_accepts_for_exactly_that_scope_
     assert!(!home.paths.sharing_file().exists(), "nothing is written before the explicit confirmation");
 
     share(&mut h, "1 hour");
-    assert!(pump(&mut h, |h| has_part(h, "Sharing: current view of session")), "{:?}", texts(&h));
+    assert!(pump(&mut h, |h| has_part(h, "Sharing: current view until")), "{:?}", texts(&h));
 
     let expected = Scope::view(session.clone(), range(), &filter(), vec![MetricId::new("cpu.total.util")]);
     let file = GrantStore::new(&paths(&home)).load().unwrap();
@@ -181,7 +181,7 @@ fn one_whole_session_and_everything_make_their_own_scopes() {
     click(&mut h, "Start sharing\u{2026}");
     click(&mut h, "One whole session");
     share(&mut h, "15 minutes");
-    assert!(pump(&mut h, |h| has_part(h, "Sharing: session ")), "{:?}", texts(&h));
+    assert!(pump(&mut h, |h| has_part(h, "Sharing: one session until")), "{:?}", texts(&h));
     assert_eq!(active_access(&home).scope_for(&session), Some(Scope::Session { id: session.clone() }));
     // a second grant over everything: the status switches to the count
     click(&mut h, "Start sharing\u{2026}");
@@ -218,7 +218,8 @@ fn the_expiry_options_set_the_expiry_in_the_sharing_file() {
             pump(&mut h, |_| GrantStore::new(&home.paths).load().is_ok_and(|f| f.grants.len() == expected.len())),
             "{label}"
         );
-        assert!(pump(&mut h, |h| has_part(h, "Sharing started")), "{:?}", texts(&h));
+        // the message is a toast; the page itself shows what is shared
+        assert!(pump(&mut h, |h| has_part(h, "Sharing: ")), "{:?}", texts(&h));
     }
     let got: Vec<Option<i64>> =
         GrantStore::new(&home.paths).load().unwrap().grants.iter().map(|g| g.expires_ms).collect();
@@ -359,7 +360,7 @@ fn an_issued_token_is_reported_without_being_shown() {
 fn demo_mode_shows_every_state_and_never_writes_a_sharing_file() {
     let home = Home::new();
     let mut h = rig(view(), &home, true, SIZE);
-    assert!(pump(&mut h, |h| has_part(h, "Sharing: current view of session")), "{:?}", texts(&h));
+    assert!(pump(&mut h, |h| has_part(h, "Sharing: current view until")), "{:?}", texts(&h));
     assert!(has_part(&h, "GPU freezes"));
     assert!(has_part(&h, "Past grants (2)"));
     assert!(has_part(&h, "Refused: outside the shared scope"));
@@ -379,9 +380,11 @@ fn demo_mode_shows_every_state_and_never_writes_a_sharing_file() {
 #[test]
 #[ignore = "writes screenshots under target/ui-shots; run on purpose"]
 fn shots() {
-    for (name, theme) in
-        [("dark", hypsicare_app::theme::Theme::dark()), ("light", hypsicare_app::theme::Theme::light())]
-    {
+    for (name, theme) in [
+        ("dark", hypsicare_app::theme::Theme::dark()),
+        ("light", hypsicare_app::theme::Theme::light()),
+        ("black", hypsicare_app::theme::Theme::black()),
+    ] {
         let home = Home::new();
         let session = recording(&home);
         let mut h = rig_full(view(), &home, false, (1280.0, 1500.0), true, true);
@@ -457,4 +460,21 @@ fn every_wizard_step_and_connect_tab_fits_every_size() {
     let (mut h, _home) = demo_app(false);
     view_sweep_support::sweep(&mut h, "start");
     states(&mut h, view_sweep_support::sweep);
+}
+
+#[test]
+fn the_narrow_audit_list_shows_twenty_calls_and_more_when_asked() {
+    let home = Home::new();
+    let mut h = rig(view(), &home, false, (480.0, 3000.0));
+    h.state_mut().reshow();
+    assert!(pump(&mut h, |h| has(h, "Sharing is OFF")));
+    let conn = connection(&home);
+    for i in 0..25 {
+        let (err, _) = call(&conn, 20 + i, "list_sessions", json!({}));
+        assert!(err, "nothing is shared");
+    }
+    assert!(pump(&mut h, |h| has(h, "20 of 25 calls shown")), "{:?}", texts(&h));
+    click(&mut h, "Show more");
+    assert!(has(&h, "25 of 25 calls shown"), "{:?}", texts(&h));
+    assert!(h.query_by_label("Show more").is_none());
 }

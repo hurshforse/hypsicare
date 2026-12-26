@@ -9,6 +9,7 @@ use common::{NVIDIA_PATH, TS, copy_fixture, options_for};
 use hypsicare_core::{CancelToken, Reading, ScriptedCommandRunner, SysRoot, Unavailable};
 use hypsicare_inventory::gpu::DriverEventKind;
 use hypsicare_inventory::{GpuDriver, InventoryCollector, InventorySnapshot, diff};
+use hypsicare_sysmgmt::devices::{PackageAnswers, UpdateStatus, check_package_update};
 use hypsicare_sysmgmt::events::{BootSelector, EventQuery, journal_args};
 use std::sync::Arc;
 
@@ -104,7 +105,7 @@ fn fedora_runner(update: Option<&str>) -> ScriptedCommandRunner {
     );
     r.ok("rpm", &["-q", "--queryformat", "%{NAME}\\n", "--", nevra], "akmod-nvidia\n");
     r.ok("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "akmod-nvidia"], "615.78.08-1.fc44\n");
-    let dnf = ["--quiet", "--cacheonly", "check-update", "--", "akmod-nvidia"];
+    let dnf = ["--quiet", "--cacheonly", "check-update"];
     match update {
         Some(v) => r.exit("dnf", &dnf, 100, &format!("\nakmod-nvidia.x86_64   {v}   rpmfusion-nonfree-updates\n"), ""),
         None => r.exit("dnf", &dnf, 0, "", ""),
@@ -156,6 +157,61 @@ fn fedora_reports_installed_candidate_update_and_the_newest_reset() {
     );
 }
 
+/// The GPU card asks for the driver's package and events only: the same answers without starting the tools that
+/// load the whole user-space driver.
+#[test]
+fn asking_for_the_driver_alone_gives_the_same_facts_and_starts_no_user_space_driver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = root_for("rpm", tmp.path());
+    let run = |alone: bool| {
+        let r = fedora_runner(Some("3:620.10.01-1.fc44"));
+        script_journal(&r, BootSelector::Current, &current_boot_lines());
+        let cancel = CancelToken::new();
+        let pci = hypsicare_inventory::pci::collect(&root, &cancel).expect("not cancelled");
+        let ask = if alone { hypsicare_inventory::gpu::collect_drivers } else { hypsicare_inventory::gpu::collect };
+        let gpus = ask(&root, &r, &pci, &cancel).expect("not cancelled").into_value().expect("gpus");
+        (gpus.into_iter().find(|g| g.pci_address == GPU).expect("the GPU").driver, r.calls())
+    };
+    let ((alone, asked), (full, asked_full)) = (run(true), run(false));
+    let user_space = |calls: &[Vec<String>]| {
+        calls.iter().filter(|c| c.iter().any(|a| a == "nvidia-smi" || a == "vulkaninfo")).count()
+    };
+    assert_eq!((user_space(&asked), user_space(&asked_full)), (0, 2), "{asked:?}\n{asked_full:?}");
+    assert_eq!(alone.vulkan.missing_reason().map(|m| m.kind), Some(Unavailable::NotSampled));
+    assert_eq!(alone.nvml_driver_version.missing_reason().map(|m| m.kind), Some(Unavailable::NotSampled));
+    assert!(alone.package.value().is_some() && alone.last_reset.value().is_some());
+    let facts = |d: &GpuDriver| {
+        let mut d = d.clone();
+        d.vulkan = Reading::missing(Unavailable::NotSampled);
+        d.mesa_version = Reading::missing(Unavailable::NotSampled);
+        d.nvml_driver_version = Reading::missing(Unavailable::NotSampled);
+        d
+    };
+    assert_eq!(facts(&alone), facts(&full));
+}
+
+/// The GPU card and the Devices scan run their questions through one `PackageAnswers`: the package manager lists the
+/// updates once for both.
+#[test]
+fn the_driver_lookup_and_the_devices_scan_share_one_list_of_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = root_for("rpm", tmp.path());
+    let r = fedora_runner(Some("3:620.10.01-1.fc44"));
+    script_journal(&r, BootSelector::Current, &current_boot_lines());
+    let file = "/lib/modules/7.0.0/extra/other.ko.zst";
+    r.ok("rpm", &["-qf", "--queryformat", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n", "--", file], "kmod-other\t1-1\n");
+    let r = Arc::new(r);
+    let answers = PackageAnswers::new(r.clone());
+    let cancel = CancelToken::new();
+    let pci = hypsicare_inventory::pci::collect(&root, &cancel).expect("not cancelled");
+    let gpus = hypsicare_inventory::gpu::collect_drivers(&root, &answers, &pci, &cancel).expect("not cancelled");
+    let gpu = gpus.into_value().expect("gpus").into_iter().find(|g| g.pci_address == GPU).expect("the GPU");
+    assert_eq!(gpu.driver.update_available, Reading::Value(true));
+    let other = check_package_update(&answers, "other", file);
+    assert_eq!(other.update, Reading::Value(UpdateStatus::UpToDate));
+    assert_eq!(r.calls().iter().filter(|c| c[0] == "dnf").count(), 1, "{:?}", r.calls());
+}
+
 #[test]
 fn fedora_up_to_date_is_false_not_unknown() {
     let tmp = tempfile::tempdir().unwrap();
@@ -204,13 +260,7 @@ fn a_stale_cache_and_a_missing_journal_are_reasons_not_values() {
     );
     r.ok("rpm", &["-q", "--queryformat", "%{NAME}\\n", "--", nevra], "akmod-nvidia\n");
     r.ok("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "akmod-nvidia"], "615.78.08-1.fc44\n");
-    r.exit(
-        "dnf",
-        &["--quiet", "--cacheonly", "check-update", "--", "akmod-nvidia"],
-        1,
-        "",
-        "Cache-only enabled but no cache for 'fedora'\n",
-    );
+    r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 1, "", "Cache-only enabled but no cache for 'fedora'\n");
     r.absent("journalctl");
     let (d, _) = collect(&root, r);
     assert_eq!(text(&d.package_version), "615.78.08-1.fc44", "the installed version is still known");
@@ -250,7 +300,7 @@ fn arch_uses_pacman_against_the_local_sync_database() {
     let r = base_runner();
     r.ok("pacman", &["-Qqo", &format!("/usr{NVIDIA_PATH}")], "nvidia-open-dkms\n");
     r.ok("pacman", &["-Q", "--", "nvidia-open-dkms"], "nvidia-open-dkms 570.133.07-1\n");
-    r.exit("pacman", &["-Qu", "--", "nvidia-open-dkms"], 0, "nvidia-open-dkms 570.144-1 -> 575.51.02-1\n", "");
+    r.exit("pacman", &["-Qu"], 0, "nvidia-open-dkms 570.144-1 -> 575.51.02-1\n", "");
     script_journal(&r, BootSelector::Current, &current_boot_lines());
     let (d, calls) = collect(&root, r);
     assert_eq!(text(&d.package_version), "570.133.07-1");
@@ -280,7 +330,7 @@ fn the_snapshot_diff_reports_a_driver_package_change_and_a_new_reset_but_not_cac
             &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "akmod-nvidia"],
             &format!("{installed}\n"),
         );
-        let dnf = ["--quiet", "--cacheonly", "check-update", "--", "akmod-nvidia"];
+        let dnf = ["--quiet", "--cacheonly", "check-update"];
         match candidate {
             Some(c) => {
                 r.exit("dnf", &dnf, 100, &format!("\nakmod-nvidia.x86_64   {c}   rpmfusion-nonfree-updates\n"), "")
@@ -337,7 +387,7 @@ fn a_module_built_on_this_machine_names_the_package_that_owns_its_dkms_source() 
     );
     r.ok("rpm", &["-q", "--queryformat", "%{NAME}\\n", "--", nevra], "dkms-nvidia\n");
     r.ok("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "dkms-nvidia"], "615.78.08-1.fc44\n");
-    r.exit("dnf", &["--quiet", "--cacheonly", "check-update", "--", "dkms-nvidia"], 0, "", "");
+    r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 0, "", "");
     r.absent("journalctl");
     let (d, _) = collect(&root, r);
     assert_eq!(text(&d.package), nevra);

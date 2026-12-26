@@ -448,10 +448,11 @@ impl DiagnosticTest for RamTest {
             covered_bytes: covered,
             inaccessible_bytes: inaccessible,
             note: format!(
-                "{INACCESSIBLE_EXPLANATION}. {} regions of {} KiB, {} patterns, {min_passes} complete pass(es) in the least advanced region. {coverage_text}",
-                workers,
+                "{INACCESSIBLE_EXPLANATION}. {} of {} KiB, {}, {} in the least advanced region. {coverage_text}",
+                crate::common::counted(workers, "region", "regions"),
                 per_worker / 1024,
-                patterns.len(),
+                crate::common::counted(patterns.len(), "pattern", "patterns"),
+                crate::common::counted(min_passes, "complete pass", "complete passes"),
             ),
         };
         ctx.result_note(OFFLINE_TESTING_GUIDANCE);
@@ -757,7 +758,7 @@ mod tests {
         s.budget.workers = Some(1);
         let r = RamTest::new(s).with_sysroot(root).run(&CancelToken::new(), &NullSink);
         assert_eq!(r.verdict, Verdict::CompletedNoErrors);
-        assert!(r.coverage.unwrap().note.contains("1 regions"), "one region means one worker");
+        assert!(r.coverage.unwrap().note.contains("1 region of"), "one region means one worker");
         assert!(r.notes.iter().any(|n| n.contains("reduced to the resource budget")), "{:?}", r.notes);
     }
 

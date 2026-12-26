@@ -1,10 +1,11 @@
 use super::demo::DemoEvents;
-use super::provider::{ChoiceKind, LiveKey, LiveRead};
+use super::provider::{ChoiceKind, LIVE_EVENT_CAP, LiveKey, LiveRead};
 use super::*;
 use crate::views::services::ui::testkit::{H, NOW_MS, harness, texts, wait};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use hypsicare_core::{BootId, CancelToken, Paths, Timestamp};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SIZE: (f32, f32) = (1280.0, 900.0);
 
@@ -110,12 +111,18 @@ fn text_filters_apply_on_enter_and_an_empty_result_says_so() {
 fn the_strip_click_narrows_the_range_and_the_boot_combo_lists_the_sources() {
     let mut h = loaded(small());
     wait(&mut h, "the strip", |v, _| v.density.value().is_some());
+    let severity = h.get_by_role_and_label(Role::ComboBox, "Severity").rect();
     let strip = h.get_by_label_contains("Event density over time");
     strip.click();
     h.run_steps(3);
     // the click lands in the middle of the strip: a bucket is chosen
     wait(&mut h, "the narrowed range", |v, _| matches!(v.range, RangeChoice::Window(..)) && !v.first.is_loading());
     assert!(h.state().0.total.expect("total") < 3_100);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ComboBox, "Severity").rect(),
+        severity,
+        "the picked time does not push the filters aside"
+    );
     h.get_by_role_and_label(Role::ComboBox, "Boot").click();
     h.run_steps(3);
     for needle in ["Current boot (demo)", "Previous boot (demo)", "unreadable"] {
@@ -258,7 +265,7 @@ fn hostile_event_text_is_sanitised() {
 
 #[test]
 fn a_failed_count_is_said_and_never_left_counting() {
-    struct NoCount(DemoEvents, std::sync::atomic::AtomicUsize);
+    struct NoCount(DemoEvents, AtomicUsize);
     impl EventsProvider for NoCount {
         fn choices(&self, c: &CancelToken) -> (Vec<BootChoice>, Vec<String>) {
             self.0.choices(c)
@@ -268,7 +275,7 @@ fn a_failed_count_is_said_and_never_left_counting() {
         }
         fn density(&self, r: &PageRequest, c: &CancelToken) -> Result<Density, Missing> {
             // the first count succeeds, every later one fails
-            if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
                 return self.0.density(r, c);
             }
             Err(Missing::error("count failed"))
@@ -325,8 +332,90 @@ fn real(n: usize, truncated: bool) -> (RealEvents, tempfile::TempDir) {
     (p, dir)
 }
 
+/// A live boot that holds `counts[n]` events at its read number `n`, `None` for a read that fails. The last entry
+/// stands for every later read. Also returns the number of reads so far.
+fn growing(counts: &'static [Option<usize>]) -> (RealEvents, Arc<AtomicUsize>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&reads);
+    let p = RealEvents::with_loader(
+        Paths::under(dir.path()),
+        Arc::new(move |_k: &LiveKey, _c: &CancelToken| {
+            let n = counter.fetch_add(1, Ordering::SeqCst).min(counts.len() - 1);
+            let n = counts[n].ok_or_else(|| Missing::error("journalctl timed out"))?;
+            Ok(LiveRead { events: fake_events(n), ..LiveRead::default() })
+        }),
+    );
+    (p, reads, dir)
+}
+
+fn counted(v: &EventsView) -> bool {
+    !v.first.is_loading() && !v.more.is_loading() && !v.locate.is_loading() && v.density.value().is_some()
+}
+
+#[test]
+fn refresh_reads_the_log_again_and_the_strip_and_further_pages_use_that_read() {
+    let (p, reads, _dir) = growing(&[Some(700), Some(701)]);
+    let mut h = harness(EventsView::with_provider(Arc::new(p)), SIZE);
+    wait(&mut h, "the counts", |v, _| v.loaded_once && counted(v));
+    assert_eq!((h.state().0.total, reads.load(Ordering::SeqCst)), (Some(700), 1));
+    h.get_by_role_and_label(Role::Button, "Refresh").click();
+    wait(&mut h, "the event logged since", |v, _| v.total == Some(701) && counted(v));
+    assert_eq!(h.state().0.density.value().map(|d| d.buckets.iter().flatten().sum::<u32>()), Some(701));
+    h.get_by_role_and_label(Role::Button, "Load more").click();
+    wait(&mut h, "the second page", |v, _| v.rows.len() == 701);
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "one read for each time the user asks");
+}
+
+#[test]
+fn a_failed_refresh_does_not_bring_the_old_read_back() {
+    let (p, reads, _dir) = growing(&[Some(5), None, Some(6)]);
+    let mut h = harness(EventsView::with_provider(Arc::new(p)), SIZE);
+    wait(&mut h, "the counts", |v, _| v.loaded_once && counted(v));
+    h.get_by_role_and_label(Role::Button, "Refresh").click();
+    wait(&mut h, "the failure", |v, _| v.error.is_some());
+    h.get_by_role_and_label(Role::Button, "Try again").click();
+    wait(&mut h, "the third read", |v, _| v.error.is_none() && counted(v));
+    assert_eq!((h.state().0.total, reads.load(Ordering::SeqCst)), (Some(6), 3));
+}
+
+#[test]
+fn a_link_to_an_event_logged_after_the_list_was_read_finds_it() {
+    let (p, _reads, _dir) = growing(&[Some(5), Some(9)]);
+    let mut h = harness(EventsView::with_provider(Arc::new(p)), SIZE);
+    wait(&mut h, "the counts", |v, _| v.loaded_once && counted(v));
+    let newer = EventOrigin::new("journal", "c7");
+    h.state_mut().1.state.focus = Some(focus(newer.clone()));
+    wait(&mut h, "the look-up", |v, _| v.focus == Focus::Idle && counted(v));
+    let v = &h.state().0;
+    assert_eq!(v.selected.map(|i| &v.rows[i].origin), Some(&newer), "{:?}", v.focus_note);
+}
+
+#[test]
+fn a_link_to_an_event_the_log_no_longer_holds_leaves_the_list_as_it_was() {
+    let (p, reads, _dir) = growing(&[Some(700), Some(701)]);
+    let mut h = harness(EventsView::with_provider(Arc::new(p)), SIZE);
+    wait(&mut h, "the counts", |v, _| v.loaded_once && counted(v));
+    h.state_mut().1.state.focus = Some(focus(EventOrigin::new("journal", "gone")));
+    wait(&mut h, "the explanation", |v, _| v.focus_note.is_some() && counted(v));
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "it looks in the log once more, not again and again");
+    h.get_by_role_and_label(Role::Button, "Load more").click();
+    wait(&mut h, "the second page", |v, _| v.rows.len() >= 700);
+    let mut seen: Vec<&str> = h.state().0.rows.iter().map(|e| e.origin.locator.as_str()).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 700, "the pages go on in the read the list came from");
+}
+
 fn req(kind: ChoiceKind, filter: EventFilter, order: Order, cursor: Option<String>, limit: usize) -> PageRequest {
-    PageRequest { choice: BootChoice { id: "c".into(), label: "c".into(), kind }, filter, order, cursor, limit }
+    PageRequest {
+        choice: BootChoice { id: "c".into(), label: "c".into(), kind },
+        filter,
+        order,
+        cursor,
+        limit,
+        fresh: false,
+    }
 }
 
 #[test]
@@ -375,7 +464,8 @@ fn live_pages_apply_the_filters_the_reader_cannot_and_report_what_is_incomplete(
         ]
     );
     assert!(page.total_is_lower_bound, "a capped read is a lower bound");
-    assert!(page.notes.iter().any(|n| n.contains("newest 20,000")));
+    assert!(page.limit.as_ref().is_some_and(|n| n.contains("newest 20,000")), "a read limit is not a failure");
+    assert!(!page.notes.iter().any(|n| n.contains("newest 20,000")));
     assert!(page.notes.iter().any(|n| n.contains("permission denied")));
     let d =
         p.density(&req(ChoiceKind::PreviousBoot, EventFilter::any(), Order::Newest, None, 10), &c).expect("density");
@@ -392,6 +482,17 @@ fn live_locate_only_finds_what_is_loaded_and_says_so_otherwise() {
     p.page(&req(ChoiceKind::CurrentBoot, EventFilter::any(), Order::Newest, None, 5), &c).expect("page");
     assert!(p.locate(&o, &c).is_value());
     assert!(p.locate(&EventOrigin::new("journal", "zzz"), &c).is_unavailable());
+}
+
+#[test]
+fn a_read_that_was_replaced_while_it_ran_is_not_kept() {
+    let (p, reads, _dir) = growing(&[Some(5), Some(6)]);
+    let all = || req(ChoiceKind::CurrentBoot, EventFilter::any(), Order::Newest, None, 10);
+    let replaced = CancelToken::new();
+    replaced.cancel();
+    p.page(&all(), &replaced).expect("page");
+    let page = p.page(&all(), &CancelToken::new()).expect("page");
+    assert_eq!((page.total, reads.load(Ordering::SeqCst)), (Some(6), 2));
 }
 
 #[test]
@@ -437,6 +538,103 @@ fn the_density_strip_counts_every_event_once_by_severity_class() {
     assert_eq!(Density::of(std::iter::empty(), None), Density::default());
 }
 
+/// Selecting a row and filtering down to nothing leave the list and the filters where they were.
+#[test]
+fn nothing_moves_when_a_row_is_selected_or_nothing_matches() {
+    // narrow enough for the details beside the table to take a column from it
+    let mut h = harness(small(), (1100.0, 900.0));
+    wait(&mut h, "the first page", |v, _| v.loaded_once && !v.first.is_loading() && !v.rows.is_empty());
+    h.run_steps(3);
+    // the table names its header cell twice
+    let header = |h: &H<EventsView>| h.query_all_by_label("Time (UTC)").next().expect("the header").rect().min.y;
+    let (top, boot) = (header(&h), h.get_by_label("Boot").rect().min.y);
+    h.query_all_by_label_contains("[demo]").next().expect("a row").click();
+    h.run_steps(5);
+    assert!(h.state().0.selected.is_some());
+    assert_eq!(header(&h), top, "selecting a row");
+    assert!(has(&h, "(shown in the details)"), "what the narrowed table left out is named");
+    let search = h.get_all_by_role(Role::TextInput).next().expect("the search box");
+    search.focus();
+    search.type_text("zzz-nothing-matches");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait(&mut h, "the filter", |v, _| !v.applied.text.is_empty() && v.loaded_once && !v.first.is_loading());
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Boot").rect().min.y, boot, "without matches");
+}
+
+/// The demo stream under the name a recorded session has in the boot box.
+struct Recording(DemoEvents);
+
+const RECORDING: &str = "Recorded session 2026-12-20 03:00:00";
+
+impl EventsProvider for Recording {
+    fn choices(&self, c: &CancelToken) -> (Vec<BootChoice>, Vec<String>) {
+        let (mut choices, notes) = self.0.choices(c);
+        choices[0].label = RECORDING.into();
+        (choices, notes)
+    }
+    fn page(&self, r: &PageRequest, c: &CancelToken) -> Result<Page, Missing> {
+        self.0.page(r, c)
+    }
+    fn density(&self, r: &PageRequest, c: &CancelToken) -> Result<Density, Missing> {
+        self.0.density(r, c)
+    }
+    fn locate(&self, o: &EventOrigin, c: &CancelToken) -> Reading<Event> {
+        self.0.locate(o, c)
+    }
+}
+
+fn recording(range: RangeChoice) -> EventsView {
+    let provider = Arc::new(Recording(DemoEvents::with_len(NOW_MS, 3_000)));
+    EventsView { range, more_filters: Some(true), ..EventsView::with_provider(provider) }
+}
+
+/// The names of recorded sessions and of times picked on the strip are long; the filters stay inside the page.
+#[test]
+fn long_names_in_the_filters_never_widen_the_page() {
+    let days = TimeRange::new(NOW_MS - 90_000_000, NOW_MS);
+    let picked = RangeChoice::Window(days, window_label(days, NOW_MS));
+    let mut wrong = Vec::new();
+    for range in [RangeChoice::All, picked] {
+        for size in [(296.0, 900.0), (320.0, 600.0), (380.0, 900.0), (456.0, 480.0), (480.0, 800.0), (716.0, 800.0)] {
+            let mut h = harness(recording(range.clone()), size);
+            wait(&mut h, "the page", |v, _| v.loaded_once && !v.rows.is_empty() && v.density.value().is_some());
+            let [boot, picked] = ["Boot", "Range"].map(|n| h.get_by_role_and_label(Role::ComboBox, n).rect());
+            // the end of the strip is as wide as the page
+            let strip = h.get_by_label_contains("Event density over time").rect();
+            for (name, r) in [("boot", boot), ("range", picked), ("strip", strip)] {
+                if r.right() > size.0 {
+                    wrong.push(format!("{size:?}, {}: {name} ends at {:.0}", range.label(), r.right()));
+                }
+            }
+            if boot.width().min(picked.width()) < 130.0 {
+                wrong.push(format!(
+                    "{size:?}, {}: boxes of {:.0} and {:.0}",
+                    range.label(),
+                    boot.width(),
+                    picked.width()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_time_picked_on_the_strip_is_named_by_its_times() {
+    let day = 86_400_000;
+    let at = |s: i64, e: i64| TimeRange::new(10 * day + s, 10 * day + e);
+    assert_eq!(window_label(at(3_600_000, 4_500_000), 10 * day + 1), "01:00 to 01:15 UTC");
+    assert_eq!(window_label(at(3_600_000, 3_630_000), 10 * day), "01:00:00 to 01:00:30 UTC");
+    assert_eq!(window_label(at(3_600_000, 4_500_000), 12 * day), "01-11 01:00 to 01:15 UTC");
+    assert_eq!(window_label(at(3_600_000, 3_630_000), 12 * day), "01-11 01:00:00 UTC");
+    // the times alone would say one hour
+    assert_eq!(window_label(at(3_600_000, day + 7_200_000), 12 * day), "01-11 01:00 to 01-12 02:00 UTC");
+    assert_eq!(window_label(at(3_600_000, day + 3_600_000), 10 * day), "01-11 01:00 to 01-12 01:00 UTC");
+    assert_eq!(window_label(at(82_800_000, day + 3_600_000), 12 * day), "01-11 23:00 to 01:00 UTC");
+}
+
 #[test]
 fn numbers_are_grouped_by_thousands() {
     assert_eq!(group(0), "0");
@@ -457,4 +655,15 @@ fn the_plain_answer_counts_errors_and_warnings_and_admits_gaps() {
         answer_text(&quiet, None, "Boot", false),
         "Boot: no errors or warnings. Counted among the newest 2,000 events only."
     );
+}
+
+#[test]
+fn a_capped_read_is_said_once_in_the_count_sentence() {
+    let (p, _dir) = real(LIVE_EVENT_CAP, false);
+    let mut h = harness(EventsView::with_provider(Arc::new(p)), SIZE);
+    wait(&mut h, "the counts", |v, _| v.loaded_once && !v.rows.is_empty() && v.density.value().is_some());
+    h.run_steps(3);
+    assert!(has(&h, "Counted among the newest 20,000 events only."), "a read that filled the cap says so");
+    assert!(has(&h, "of at least 20,000"));
+    assert!(!has(&h, "At most the newest"), "the line below would say it a second time");
 }

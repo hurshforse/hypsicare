@@ -184,7 +184,8 @@ pub fn hidden_note(removed: &[char]) -> String {
     let extra = names.len().saturating_sub(8);
     names.truncate(8);
     let more = if extra > 0 { format!(" and {extra} more") } else { String::new() };
-    format!("\u{27e8}{} hidden character(s) removed: {}{more}\u{27e9}", removed.len(), names.join(", "))
+    let what = crate::fmt::counted(removed.len(), "hidden character", "hidden characters");
+    format!("\u{27e8}{what} removed: {}{more}\u{27e9}", names.join(", "))
 }
 
 /// Step 1: strips ANSI sequences and visualises control, hidden-format and private-use characters.

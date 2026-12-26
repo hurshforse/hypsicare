@@ -25,7 +25,7 @@
 
 ### Changes between the first and the newest snapshot
 
-1 change(s), 1 notable.
+1 change, 1 notable.
 
 | Path | Kind | Before | After | Class |
 | --- | --- | --- | --- | --- |

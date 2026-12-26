@@ -538,7 +538,7 @@ impl TempWatch {
         };
         let earlier = match self.silences.len() - 1 {
             0 => String::new(),
-            n => format!(" It had also stopped answering {n} time(s) before that."),
+            n => format!(" It had also stopped answering {} before that.", crate::util::counted(n, "time", "times")),
         };
         Some(format!("The {limit:.0} \u{b0}C {GPU_LIMIT_NOT_ENFORCED} {what}.{earlier}"))
     }
@@ -971,8 +971,8 @@ impl MooseBench {
         let waited = self.gpu.faults.gate().waited();
         if waited.0 > waited_before.0 {
             out.notes.push(format!(
-                "{PAUSED_NOTE}: frames waited {} time(s), {:.0} ms in total. The frame rates include these pauses.",
-                waited.0 - waited_before.0,
+                "{PAUSED_NOTE}: frames waited {}, {:.0} ms in total. The frame rates include these pauses.",
+                crate::util::counted(waited.0 - waited_before.0, "time", "times"),
                 (waited.1 - waited_before.1).as_secs_f64() * 1000.0
             ));
         }
@@ -1044,8 +1044,8 @@ impl MooseBench {
         } else if faults.uncaptured_errors > 0 && matches!(out.verdict, Verdict::CompletedNoErrors) {
             out.verdict = Verdict::Failed {
                 reason: format!(
-                    "{} GPU error(s) were reported during the run; the timing is not trustworthy",
-                    faults.uncaptured_errors
+                    "{} reported during the run; the timing is not trustworthy",
+                    crate::util::counted(faults.uncaptured_errors, "GPU error was", "GPU errors were")
                 ),
             };
         }
@@ -1130,8 +1130,12 @@ impl MooseBench {
             {
                 out.verdict = Verdict::Failed {
                     reason: format!(
-                        "{} GPU error(s) were reported during the integrity pass: {}",
-                        after.uncaptured_errors - faults.uncaptured_errors,
+                        "{} reported during the integrity pass: {}",
+                        crate::util::counted(
+                            after.uncaptured_errors - faults.uncaptured_errors,
+                            "GPU error was",
+                            "GPU errors were"
+                        ),
                         after.messages.join("; ")
                     ),
                 };

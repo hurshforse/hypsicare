@@ -104,6 +104,7 @@ fn restart_shows_the_exact_command_asks_polkit_and_only_then_calls_the_backend()
     // the dialog: exact argv, authorisation prompt
     h.get_by_label("systemctl restart -- demo-indexer.service");
     assert!(h.query_all_by_label_contains("Hypsicare never sees the password").count() >= 1);
+    assert!(!has(&h, "Your system password"), "the notice says it, the sentence above it does not say it again");
     assert!(h.state().0.executed_commands().is_empty(), "nothing runs before the answer");
     // cancel: still nothing
     h.get_by_label("Cancel").click();
@@ -141,6 +142,10 @@ fn actions_that_make_no_sense_are_disabled_with_a_reason() {
     // the failed unit is selected: it is not running, so Stop is disabled and Start is not
     assert!(h.get_by_role_and_label(Role::Button, "Stop").accesskit_node().is_disabled());
     assert!(!h.get_by_role_and_label(Role::Button, "Start").accesskit_node().is_disabled());
+    let stop = h.get_by_role_and_label(Role::Button, "Stop").rect().center();
+    h.hover_at(stop);
+    h.run_steps(20);
+    assert!(has(&h, "The unit is not running; to stop it failing again"), "{:?}", texts(&h));
     h.get_by_label("sshd.service").click();
     wait(&mut h, "details", |v, _| v.detail.value().is_some_and(|d| d.name == "sshd.service"));
     assert!(h.get_by_role_and_label(Role::Button, "Start").accesskit_node().is_disabled());
@@ -174,6 +179,82 @@ fn the_detail_panel_shows_dependencies_restart_history_and_the_log() {
 }
 
 #[test]
+fn the_details_name_every_state_word_and_say_that_log_times_are_utc() {
+    let h = loaded(ServicesView::demo());
+    let left = |label: &str| h.get_by_label(label).rect().min.x;
+    let keys = ["Load state", "Last result", "Main PID", "Tasks"].map(|k| h.query_by_label(k).map(|n| n.rect()));
+    assert!(keys.iter().flatten().count() >= 3 && has(&h, "Load state"), "{:?}", texts(&h));
+    // the values stand in one column, whatever the length of their labels
+    assert!((left("loaded") - left("exit-code")).abs() < 1.0, "{} {}", left("loaded"), left("exit-code"));
+    assert!(h.query_all_by_label_contains(" UTC").count() >= 3);
+    assert!(h.query_all_by_label("Open event (evidence link)").count() >= 3);
+}
+
+/// Many running units and a failed one that sorts last; the user's scope has as many and none that failed.
+fn a_long_list() -> ServicesView {
+    use hypsicare_sysmgmt::services::FakeServiceManager;
+    let unit = |name: String, active: ActiveState| ServiceUnit {
+        name,
+        scope: ServiceScope::System,
+        unit_type: "service".into(),
+        description: "A unit".into(),
+        load: Reading::Value(LoadState::Loaded),
+        active: Reading::Value(active),
+        sub: Reading::Value("running".into()),
+        startup: Reading::Value(StartupState::Enabled),
+    };
+    let mut m = FakeServiceManager::new();
+    for i in 0..100 {
+        let name = format!("{}-{i:03}.service", if i % 2 == 0 { "Demo" } else { "demo" });
+        m = m.with_unit(unit(name, ActiveState::Active));
+        let mine = unit(format!("mine-{i:03}.service"), ActiveState::Active);
+        m = m.with_unit(ServiceUnit { scope: ServiceScope::User, ..mine });
+    }
+    m = m.with_unit(unit("zz-broken.service".into(), ActiveState::Failed));
+    ServicesView::with_backend(Arc::new(ManagerBackend::synthetic(Box::new(m))))
+}
+
+#[test]
+fn the_failed_unit_that_opens_first_is_in_sight_in_the_list() {
+    let mut h = loaded(a_long_list());
+    h.run_steps(3);
+    let list = h.query_all_by_label("zz-broken.service").map(|n| n.rect()).filter(|r| r.max.x < 600.0);
+    assert!(list.into_iter().any(|r| r.max.y < SIZE.1), "the selected row was not scrolled to: {:?}", texts(&h));
+    // upper and lower case are one alphabet
+    let names: Vec<&str> = (0..4).filter_map(|i| h.state().0.table.row(i)).map(|r| r.unit.name.as_str()).collect();
+    assert_eq!(names, ["Demo-000.service", "demo-001.service", "Demo-002.service", "demo-003.service"]);
+    // the other scope opens at its top, not where the list before it was scrolled to, and lands on nothing
+    h.get_by_label("User").click();
+    wait(&mut h, "user units", |v, _| v.scope == ServiceScope::User && v.units.len() == 100);
+    h.run_steps(3);
+    assert!(h.query_by_label("mine-000.service").is_some() && h.state().0.selected.is_none(), "{:?}", texts(&h));
+    // and back again at the failed unit
+    h.get_by_label("System").click();
+    wait(&mut h, "system units", |v, _| v.scope == ServiceScope::System && v.units.len() == 101);
+    assert_eq!(h.state().0.selected.as_deref(), Some("zz-broken.service"));
+}
+
+#[test]
+fn nothing_is_counted_before_a_list_was_read() {
+    let zeros = |h: &H<ServicesView>| has(h, "(0)") || has(h, "0 units");
+    // the user manager cannot be read
+    let mut h = harness(ServicesView::demo_list_error(), SIZE);
+    assert!(!zeros(&h), "while it loads: {:?}", texts(&h));
+    wait(&mut h, "the error", |v, _| v.list_error.is_some());
+    assert!(!zeros(&h), "{:?}", texts(&h));
+    assert!(h.get_by_label("Failed").accesskit_node().is_disabled(), "there is nothing to filter");
+    // another scope is read anew, without the words of the one before it
+    let mut h = loaded(ServicesView::demo());
+    h.get_by_label("User").click();
+    h.step();
+    h.step();
+    let (v, _) = h.state();
+    if !v.listed {
+        assert!(!zeros(&h) && !has(&h, "lists no units"), "{:?}", texts(&h));
+    }
+}
+
+#[test]
 fn a_unit_without_details_shows_the_state_not_blank_fields() {
     let mut h = loaded(ServicesView::demo());
     h.get_by_label("bluetooth.service").click();
@@ -200,6 +281,14 @@ fn a_failing_listing_says_why_instead_of_an_empty_table() {
     wait(&mut h, "the error", |v, _| v.list_error.is_some());
     assert!(has(&h, "systemctl not available"));
     assert!(!has(&h, "No unit matches"));
+}
+
+#[test]
+fn a_failing_listing_does_not_read_as_no_failed_units_on_the_rail() {
+    let mut h = harness(ServicesView::demo_list_error(), SIZE);
+    h.state_mut().1.state.set_badge(ViewId::Services, Some(Badge::Count(3)));
+    wait(&mut h, "the error", |v, _| v.list_error.is_some());
+    assert_eq!(h.state().1.state.badges.get(&ViewId::Services), Some(&Badge::Count(3)));
 }
 
 #[test]

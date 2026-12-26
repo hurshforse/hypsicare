@@ -167,7 +167,10 @@ fn the_cards_of_an_overview_row_are_equally_tall() {
             let b = n.accesskit_node().bounding_box().expect("laid out");
             (b.y0, b.y1)
         };
-        for row in [["CPU card", "GPU card", "Memory card"], ["VRAM card", "Disk card", "Network card"]] {
+        for row in [
+            ["CPU card", "GPU card", "Memory card, used"],
+            ["VRAM card, used", "Disk card, busy time", "Network card, download"],
+        ] {
             let r: Vec<(f64, f64)> = row.iter().map(|n| bottom(n)).collect();
             for x in &r {
                 assert!((x.0 - r[0].0).abs() < 1.0, "{row:?} start at different heights: {r:?}");

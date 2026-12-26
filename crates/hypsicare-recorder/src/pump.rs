@@ -82,9 +82,11 @@ impl Pump {
     fn stop(&self, r: Running) {
         let detached = r.handle.join();
         if detached > 0 {
-            self.emitter
-                .live()
-                .note(format!("{detached} collector thread(s) were still inside a read at shutdown and were detached"));
+            self.emitter.live().note(format!(
+                "{} still inside a read at shutdown and {} detached",
+                crate::counted(detached, "collector thread was", "collector threads were"),
+                if detached == 1 { "was" } else { "were" }
+            ));
         }
     }
 
@@ -179,9 +181,10 @@ impl Pump {
                     from,
                     to,
                     format!(
-                        "collector `{}` took longer than its {} ms interval: {n} sample tick(s) were skipped (overload)",
+                        "collector `{}` took longer than its {} ms interval: {} skipped (overload)",
                         c.name,
-                        cfg.interval.as_millis()
+                        cfg.interval.as_millis(),
+                        crate::counted(n, "sample tick was", "sample ticks were")
                     ),
                 );
             }

@@ -96,9 +96,9 @@ impl Section {
 }
 
 /// Under this width of its area a form puts each label above its field.
-const STACK_BELOW: f32 = 560.0;
+const STACK_BELOW: f32 = 440.0;
 /// Width of the label column of a form.
-const LABEL_W: f32 = 190.0;
+const LABEL_W: f32 = 170.0;
 /// From this width the section list stands beside the content; below it the sections are a row above.
 const SIDE_LIST_FROM: f32 = 760.0;
 /// Widest the content of a section gets.
@@ -109,9 +109,13 @@ const CONTENT_MAX: f32 = 900.0;
 pub(super) fn form_row(ui: &mut Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut Ui, egui::Id)) {
     let text = RichText::new(label).color(t.text_dim);
     if ui.available_width() < STACK_BELOW {
-        let id = ui.add(egui::Label::new(text).wrap()).id;
-        ui.vertical(|ui| add(ui, id));
-        ui.add_space(theme::SPACE);
+        // a label stands close over its value and well apart from the row above, so that the rows stay rows
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let id = ui.add(egui::Label::new(text).wrap()).id;
+            ui.vertical(|ui| add(ui, id));
+        });
+        ui.add_space(10.0 - ui.spacing().item_spacing.y);
     } else {
         ui.horizontal_top(|ui| {
             let size = egui::vec2(LABEL_W, ui.spacing().interact_size.y);
@@ -158,6 +162,11 @@ pub struct SettingsView {
     save: Async<SaveOutcome>,
     pending_save: Option<DaemonSettings>,
     save_note: Option<(bool, String)>,
+    /// What is wrong with `[recorder]` in the file. The form then shows the defaults, which are not in the file
+    /// until they are saved.
+    recorder_problem: Option<String>,
+    /// The same for `[privacy]`.
+    privacy_problem: Option<String>,
     config_notes: Vec<String>,
     // --- start on login ---
     login: Async<Reading<bool>>,
@@ -290,6 +299,7 @@ impl SettingsView {
                     // the one policy every export, copy and AI-access preview reads
                     ctx.state.privacy.set(saved.clone());
                     self.privacy_saved = saved;
+                    self.privacy_problem = None;
                     self.privacy_note = Some((true, "Privacy policy saved in config.toml.".to_string()));
                     ctx.toast_ok("Privacy policy saved");
                 }
@@ -326,8 +336,9 @@ impl SettingsView {
         }
         self.privacy_saved = c.privacy.clone();
         self.preview = None;
-        self.config_notes =
-            [&c.recorder_problem, &c.privacy_problem, &c.file_error].into_iter().flatten().cloned().collect();
+        self.recorder_problem.clone_from(&c.recorder_problem);
+        self.privacy_problem.clone_from(&c.privacy_problem);
+        self.config_notes = c.file_error.iter().cloned().collect();
     }
 
     /// Has the recorder form edits that were not saved?
@@ -349,6 +360,7 @@ impl SettingsView {
         let pending = self.pending_save.take();
         match (self.save.value().cloned(), self.save.error().cloned()) {
             (Some(out), _) => {
+                self.recorder_problem = None;
                 if let Some(s) = pending {
                     self.saved = s;
                     // show what was saved ("2000" for "2s"); edits typed while saving are kept
@@ -401,12 +413,36 @@ impl SettingsView {
         });
     }
 
+    /// The section list in the look of the side rail: rows as wide as the list, the chosen one with a bar.
     fn left_list(&mut self, ui: &mut Ui, t: &Tokens) {
         ui.add_space(2.0);
         for s in Section::ALL {
             let on = self.section == s;
-            let text = RichText::new(self.list_label(s)).color(if on { t.accent } else { t.text });
-            if crate::widgets::selectable_label(ui, on, text).clicked() {
+            let label = self.list_label(s);
+            let width = ui.available_width();
+            let button = egui::Button::new((RichText::new(&label).color(t.text), egui::Atom::grow()))
+                .selected(on)
+                .fill(if on { t.bg_hover } else { Color32::TRANSPARENT })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(width, theme::BUTTON_HEIGHT))
+                .corner_radius(4);
+            let ground = ui.painter().add(egui::Shape::Noop);
+            let r = ui.add(button);
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
+            if r.hovered() && !on {
+                let tint = theme::Theme::alpha(t.bg_hover, 140);
+                ui.painter().set(ground, egui::Shape::rect_filled(r.rect, 4, tint));
+            }
+            if r.has_focus() {
+                let line = egui::Stroke::new(1.5, t.accent);
+                ui.painter().rect_stroke(r.rect, 4, line, egui::StrokeKind::Inside);
+            }
+            if on {
+                let bar = egui::vec2(3.0, r.rect.height() - 8.0);
+                let at = r.rect.left_top() + egui::vec2(0.0, 4.0);
+                ui.painter().rect_filled(egui::Rect::from_min_size(at, bar), 2, t.accent);
+            }
+            if r.clicked() {
                 self.section = s;
             }
         }

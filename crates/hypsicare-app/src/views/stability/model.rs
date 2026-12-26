@@ -728,36 +728,37 @@ pub fn memory_lines(spec: &TestSpec, env: &Env) -> Vec<String> {
     match spec.kind {
         TestKind::Ram => {
             let Ok(p) = serde_json::from_value::<RamParams>(spec.params.clone()) else {
-                return vec!["    locks memory (the amount could not be read from the plan)".to_string()];
+                return vec!["  locks memory (the amount could not be read from the plan)".to_string()];
             };
             let lock = if p.mlock { "locks" } else { "fills" };
-            let margin = p
-                .safety_margin_bytes
-                .map_or_else(|| "a default margin kept free".to_string(), |m| format!("{} kept free", gib(m)));
+            let margin = p.safety_margin_bytes.map_or_else(
+                || "  a default margin is kept free".to_string(),
+                |m| format!("  {} is kept free", gib(m)),
+            );
             let line = match (p.size_bytes, env.host.mem_available) {
                 (Some(sz), Some(av)) => {
-                    format!("    {lock} up to {} (of {} available; {margin})", gib(sz), gib(av))
+                    format!("  {lock} up to {} of {} available", gib(sz), gib(av))
                 }
-                (Some(sz), None) => format!("    {lock} up to {} (available memory unknown; {margin})", gib(sz)),
+                (Some(sz), None) => format!("  {lock} up to {} (the amount available is unknown)", gib(sz)),
                 (None, Some(av)) => {
                     let share = (p.fraction_of_available.clamp(0.0, 1.0) * av as f64) as u64;
                     format!(
-                        "    {lock} up to {} ({:.0} % of the {} available; {margin})",
+                        "  {lock} up to {} ({:.0} % of {} available)",
                         gib(share),
                         p.fraction_of_available.clamp(0.0, 1.0) * 100.0,
                         gib(av)
                     )
                 }
                 (None, None) => format!(
-                    "    {lock} {:.0} % of the available memory (the amount available is unknown; {margin})",
+                    "  {lock} {:.0} % of the available memory (the amount is unknown)",
                     p.fraction_of_available.clamp(0.0, 1.0) * 100.0
                 ),
             };
-            vec![line]
+            vec![line, margin]
         }
         TestKind::Vram => match vram_bound(spec, env.vram_total) {
-            Some(b) => vec![format!("    takes up to {} of video memory", gib(b))],
-            None => vec!["    takes video memory (the amount could not be read from the plan)".to_string()],
+            Some(b) => vec![format!("  takes up to {} of video memory", gib(b))],
+            None => vec!["  takes video memory (the amount could not be read from the plan)".to_string()],
         },
         _ => Vec::new(),
     }
@@ -974,7 +975,7 @@ mod tests {
         let lines = memory_lines(&ram, &e).join("\n");
         assert!(lines.contains("locks up to"), "{lines}");
         assert!(lines.contains("available"), "{lines}");
-        assert!(lines.contains("kept free"), "{lines}");
+        assert!(lines.contains("is kept free"), "{lines}");
         let mut plan = Plan::for_preset(PresetChoice::Custom);
         plan.enabled = BTreeSet::from([Component::Vram]);
         let vram = build_specs(&plan, &e).expect("valid").remove(0);

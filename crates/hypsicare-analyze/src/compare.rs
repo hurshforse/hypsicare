@@ -649,7 +649,8 @@ pub fn compare(q: &Query, req: &CompareRequest) -> Result<CompareReport> {
             missing.push(format!("the {name} recording holds no test run, so it has no verified-error count"));
         } else if side.test.is_none() {
             not_like.push(format!(
-                "the {name} error count adds up {t} test run(s) recorded inside the session; it is not a single run's count"
+                "the {name} error count adds up {} recorded inside the session; it is not a single run's count",
+                crate::counted(t, "test run", "test runs")
             ));
         }
     }

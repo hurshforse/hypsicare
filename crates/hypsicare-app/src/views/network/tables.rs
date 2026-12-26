@@ -3,23 +3,25 @@
 //! Only metadata is shown (addresses, ports, state, queue sizes, owner): packet contents are never read.
 
 use super::super::ViewCtx;
-use super::detail_prose;
 use super::paint::{card, key};
+use super::{detail_prose, small_prose};
 use crate::theme;
 use crate::units::UnitPrefs;
 use crate::widgets::{
     Column, StateHints, TableState, VirtualTable, caption, describe_missing, reading_label, reading_value,
-    sanitize_inline, section_heading, state_label,
+    sanitize_inline, section_heading, state_label, text_width,
 };
 use egui::{Align, Layout, RichText, Ui, vec2};
-use hypsicare_core::{Reading, Unit};
+use hypsicare_core::{Reading, Unavailable, Unit};
 use hypsicare_net::NetworkSnapshot;
 use hypsicare_net::conns::{Connection, ProcessRef, Proto, SockState};
 use hypsicare_net::routes::Route;
 use std::cmp::Ordering;
 
-/// Height of each table area; the table scrolls inside it.
-const TABLE_HEIGHT: f32 = 210.0;
+/// Rows a table shows before it scrolls.
+const ROWS_SHOWN: usize = 9;
+/// Height of a row of both tables, without the margin of its cells.
+const ROW_HEIGHT: f32 = 20.0;
 
 /// One route.
 pub(super) struct RouteRow {
@@ -123,9 +125,29 @@ impl ConnFilter {
     }
 }
 
-/// Table cells cut their text with an ellipsis instead of wrapping or running on.
+/// Table cells cut their text with an ellipsis instead of wrapping or running on, and keep its colour in the
+/// marked row.
 fn cut(ui: &mut Ui) {
+    ui.visuals_mut().override_text_color = Some(theme::current(ui.ctx()).tokens.text);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+}
+
+/// In a wrapping row: a gap before `name` and the `width` points that belong to it, or a new line for both.
+fn keep_together(ui: &mut Ui, name: &str, width: f32) {
+    const GAP: f32 = 10.0;
+    let need = text_width(ui, name, &egui::TextStyle::Small) + ui.spacing().item_spacing.x + width;
+    if ui.available_size_before_wrap().x >= GAP + need {
+        ui.add_space(GAP);
+    } else {
+        ui.end_row();
+        // the height of a field, so that the name before it is centred on it
+        ui.set_row_height(theme::BUTTON_HEIGHT);
+    }
+}
+
+/// The metric of a route in words. The kernel gives its own fallback routes the largest number there is.
+fn metric_words(metric: u32) -> String {
+    if metric == u32::MAX { format!("lowest priority ({metric})") } else { format!("metric {metric}") }
 }
 
 fn routes_table() -> VirtualTable<RouteRow> {
@@ -138,7 +160,8 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 cell: |ui: &mut Ui, r: &RouteRow| {
                     cut(ui);
                     ui.label(&r.iface).on_hover_ui(|ui| {
-                        ui.label(format!("{} on {} via {}, metric {}", r.dest, r.iface, r.gateway, r.metric));
+                        let (dest, metric) = (&r.dest, metric_words(r.metric));
+                        ui.label(format!("{dest} on {} via {}, {metric}", r.iface, r.gateway));
                     });
                 },
                 right: false,
@@ -174,15 +197,20 @@ fn routes_table() -> VirtualTable<RouteRow> {
                 cmp: Some(|a: &RouteRow, b: &RouteRow| a.metric.cmp(&b.metric)),
                 cell: |ui: &mut Ui, r: &RouteRow| {
                     cut(ui);
-                    ui.label(RichText::new(r.metric.to_string()).monospace());
+                    if r.metric == u32::MAX {
+                        let t = theme::current(ui.ctx()).tokens;
+                        ui.label(RichText::new("none").color(t.text_faint)).on_hover_text(metric_words(r.metric));
+                    } else {
+                        ui.label(RichText::new(r.metric.to_string()).monospace());
+                    }
                 },
-                right: false,
+                right: true,
             },
         ],
         |r| format!("{} {} {} {}", r.iface, r.dest, r.gateway, if r.is_default { "default" } else { "" }),
     )
     .with_row_name(|r: &RouteRow| format!("{} {}", r.iface, r.dest))
-    .with_row_height(20.0)
+    .with_row_height(ROW_HEIGHT)
     .with_priorities(&[u8::MAX, u8::MAX, 5, 1])
     .with_max_widths(&[220.0, 380.0, 340.0, 120.0])
 }
@@ -283,7 +311,7 @@ fn conn_table() -> VirtualTable<ConnRow> {
         },
     )
     .with_row_name(|r: &ConnRow| format!("{} {} {}", proto_words(r.proto), r.local, r.remote))
-    .with_row_height(20.0)
+    .with_row_height(ROW_HEIGHT)
     .with_priorities(&[2, u8::MAX, 4, 5, u8::MAX, 1])
     .with_max_widths(&[80.0, 340.0, 340.0, 150.0, 380.0, 150.0])
 }
@@ -296,6 +324,8 @@ pub(super) struct Tables {
     conn_state: TableState,
     filter: ConnFilter,
     built_for: Option<(i64, ConnFilter)>,
+    /// Whether each table names columns it has no room for: a line above its header.
+    hides: [bool; 2],
 }
 
 impl Default for Tables {
@@ -307,6 +337,7 @@ impl Default for Tables {
             conn_state: TableState::default(),
             filter: ConnFilter::All,
             built_for: None,
+            hides: [false; 2],
         }
     }
 }
@@ -334,12 +365,32 @@ impl Tables {
         self.built_for = Some(key);
     }
 
-    fn table_area<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), TABLE_HEIGHT), Layout::top_down(Align::Min), |ui| {
-            ui.set_min_height(TABLE_HEIGHT);
-            add(ui)
-        })
-        .inner
+    /// Draws `table` with room for whole rows: as many as match, up to [`ROWS_SHOWN`].
+    fn table_area<R>(ui: &mut Ui, id: &str, table: &mut VirtualTable<R>, state: &mut TableState, hides: &mut bool) {
+        table.refresh_view(state);
+        let rows = table.visible_len();
+        let style = &ui.visuals().table;
+        let margin = style.cell_margin.sum().y;
+        let line =
+            if *hides { ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y } else { 0.0 };
+        let shown = rows.min(ROWS_SHOWN) as f32;
+        let header = ROW_HEIGHT + 4.0 + margin + style.header_stroke.width;
+        let body = shown * (ROW_HEIGHT + margin + style.row_stroke.width);
+        let size = vec2(ui.available_width(), line + header + body);
+        let hidden = ui
+            .allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                // a table without rows takes no height of its own
+                ui.set_min_height(line + header);
+                table.show(ui, id, state).hidden
+            })
+            .inner;
+        if *hides == hidden.is_empty() {
+            *hides = !hidden.is_empty();
+            ui.ctx().request_repaint();
+        }
+        if rows == 0 {
+            caption(ui, "Nothing matches this filter.");
+        }
     }
 
     /// Routes table with its IPv4 / IPv6 availability.
@@ -349,7 +400,7 @@ impl Tables {
         card(ui, &t, |ui| {
             ui.horizontal_wrapped(|ui| {
                 section_heading(ui, "Routes");
-                ui.add_space(8.0);
+                keep_together(ui, "Filter", 220.0);
                 let label = ui.label(RichText::new("Filter").size(theme::SIZE_CAPTION).color(t.text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.route_state.filter)
@@ -372,7 +423,7 @@ impl Tables {
             ui.horizontal_wrapped(|ui| {
                 key(ui, &t, "Default gateway");
                 reading_label(ui, &gw, &StateHints::thing("default gateway"), Clone::clone);
-                ui.add_space(12.0);
+                keep_together(ui, "Gateway MAC", text_width(ui, "00:00:00:00:00:00", &egui::TextStyle::Monospace));
                 key(ui, &t, "Gateway MAC");
                 reading_label(ui, &snap.gateway_mac, &StateHints::thing("gateway hardware address"), |m| {
                     sanitize_inline(m, 24)
@@ -381,9 +432,7 @@ impl Tables {
             if self.routes.is_empty() {
                 caption(ui, "No route could be read.");
             } else {
-                Self::table_area(ui, |ui| {
-                    self.routes.show(ui, "net-routes", &mut self.route_state);
-                });
+                Self::table_area(ui, "net-routes", &mut self.routes, &mut self.route_state, &mut self.hides[0]);
             }
         });
     }
@@ -405,7 +454,7 @@ impl Tables {
                         self.filter = f;
                     }
                 }
-                ui.add_space(8.0);
+                keep_together(ui, "Filter", 220.0);
                 let label = ui.label(RichText::new("Filter").size(theme::SIZE_CAPTION).color(t.text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.conn_state.filter)
@@ -422,25 +471,48 @@ impl Tables {
                     state_label(ui, &describe_missing(m, &StateHints::thing("local connections")));
                 }
                 Some(Reading::Value(all)) => {
+                    self.conns.refresh_view(&self.conn_state);
                     caption(
                         ui,
                         format!(
                             "{} sockets read, {} shown. Only addresses, ports, state and owner are read; packet contents never are.",
                             all.len(),
-                            self.conns.len()
+                            self.conns.visible_len()
                         ),
                     );
                     if self.conns.is_empty() {
                         caption(ui, "No socket matches this filter.");
                     } else {
-                        Self::table_area(ui, |ui| {
-                            self.conns.show(ui, "net-conns", &mut self.conn_state);
-                        });
+                        Self::table_area(ui, "net-conns", &mut self.conns, &mut self.conn_state, &mut self.hides[1]);
                     }
                 }
             }
         });
     }
+}
+
+/// Width of a column of rates.
+const RATE_WIDTH: f32 = 96.0;
+
+/// One cell of a column of rates, its content at the right edge under the heading.
+fn rate_cell(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let size = vec2(RATE_WIDTH, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.set_min_width(RATE_WIDTH);
+        add(ui);
+    });
+}
+
+/// A table of down and up rates; `first` names what they belong to.
+fn rates(ui: &mut Ui, id: &str, first: &str, rows: impl FnOnce(&mut Ui)) {
+    let t = theme::current(ui.ctx()).tokens;
+    egui::Grid::new(id).num_columns(3).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {
+        key(ui, &t, first);
+        rate_cell(ui, |ui| key(ui, &t, "Down"));
+        rate_cell(ui, |ui| key(ui, &t, "Up"));
+        ui.end_row();
+        rows(ui);
+    });
 }
 
 /// Per-process bandwidth with its honest state, and the per-interface rates that are available instead.
@@ -452,48 +524,42 @@ pub(super) fn show_process_bandwidth(ui: &mut Ui, ctx: &ViewCtx<'_>, snap: &Netw
         match &snap.process_bandwidth {
             Reading::Unavailable(m) => {
                 state_label(ui, &describe_missing(m, &StateHints::thing("per-process network bandwidth")));
-                detail_prose(ui, sanitize_inline(&m.detail, 260));
+                if m.kind == Unavailable::Unsupported {
+                    // the technical reason is the tooltip of the state
+                    let text =
+                        "Linux counts traffic per interface, not per program; only a tool with root rights can tell.";
+                    small_prose(ui, t.text_faint, text);
+                } else {
+                    detail_prose(ui, sanitize_inline(&m.detail, 260));
+                }
             }
-            Reading::Value(list) => {
-                egui::Grid::new("net-proc-bw").num_columns(3).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {
-                    for h in ["Process", "Down", "Up"] {
-                        key(ui, &t, h);
+            Reading::Value(list) => rates(ui, "net-proc-bw", "Process", |ui| {
+                for p in list {
+                    ui.label(owner_text(&p.process));
+                    for v in [p.rx_bps, p.tx_bps] {
+                        let text = crate::units::format_value(Unit::BytesPerSec, v, prefs);
+                        rate_cell(ui, |ui| {
+                            ui.label(RichText::new(text).monospace());
+                        });
                     }
                     ui.end_row();
-                    for p in list {
-                        ui.label(owner_text(&p.process));
-                        ui.label(
-                            RichText::new(crate::units::format_value(Unit::BytesPerSec, p.rx_bps, prefs)).monospace(),
-                        );
-                        ui.label(
-                            RichText::new(crate::units::format_value(Unit::BytesPerSec, p.tx_bps, prefs)).monospace(),
-                        );
-                        ui.end_row();
-                    }
-                });
-            }
+                }
+            }),
         }
-        ui.add_space(theme::SPACE);
-        key(ui, &t, "Per-interface rates (available)");
         let h = &ctx.services.histories;
         if let Reading::Value(ifs) = &snap.interfaces {
-            egui::Grid::new("net-if-rates").num_columns(3).spacing([16.0, 3.0]).show(ui, |ui| {
+            ui.add_space(theme::SPACE);
+            ui.label(RichText::new("Rates per interface").strong());
+            rates(ui, "net-if-rates", "Interface", |ui| {
                 for i in ifs.iter().filter(|i| i.name != "lo") {
                     ui.label(sanitize_inline(&i.name, 24));
-                    reading_value(
-                        ui,
-                        &h.latest(&format!("net.{}.rx_bps", hypsicare_core::MetricId::net_segment(&i.name))),
-                        Unit::BytesPerSec,
-                        prefs,
-                        &StateHints::thing("receive rate"),
-                    );
-                    reading_value(
-                        ui,
-                        &h.latest(&format!("net.{}.tx_bps", hypsicare_core::MetricId::net_segment(&i.name))),
-                        Unit::BytesPerSec,
-                        prefs,
-                        &StateHints::thing("transmit rate"),
-                    );
+                    let id = hypsicare_core::MetricId::net_segment(&i.name);
+                    for (which, thing) in [("rx_bps", "receive rate"), ("tx_bps", "transmit rate")] {
+                        let now = h.latest(&format!("net.{id}.{which}"));
+                        rate_cell(ui, |ui| {
+                            reading_value(ui, &now, Unit::BytesPerSec, prefs, &StateHints::thing(thing));
+                        });
+                    }
                     ui.end_row();
                 }
             });

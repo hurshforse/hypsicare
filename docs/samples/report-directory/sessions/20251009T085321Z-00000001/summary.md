@@ -20,25 +20,25 @@
 
 ### Files of this session
 
-- [events (4 rows in 1 file(s))](events-001.md#session-s1-events-001) (4 item(s))
-- [metrics (3 series in 1 file(s))](metrics-001.md#session-s1-metrics-001) (3 item(s))
-- [tests](tests.md#session-s1-tests) (3 item(s))
-- [inventory](inventory.md#session-s1-inventory) (2 item(s))
-- [incident report](incident.md#session-s1-incident-report) (1 item(s))
+- [events (4 rows in 1 file)](events-001.md#session-s1-events-001) (4 items)
+- [metrics (3 series in 1 file)](metrics-001.md#session-s1-metrics-001) (3 items)
+- [tests](tests.md#session-s1-tests) (3 items)
+- [inventory](inventory.md#session-s1-inventory) (2 items)
+- [incident report](incident.md#session-s1-incident-report) (1 item)
 
 A previous-run analysis is only produced for sessions that ended without an end record.
 
 ### Recorded gaps
 
-1 gap(s), 40.000s in total. Data is missing for these periods; it is not zero.
+1 gap, 40.000s in total. Data is missing for these periods; it is not zero.
 
 | From (UTC) | Boot time | To (UTC) | Length | Reason | Store position |
 | --- | --- | --- | --- | --- | --- |
-| 2025-10-09T08:55:21.000Z | up 00:02:06.000 | 2025-10-09T08:56:01.000Z | 40.000s | recorder was suspended | `1:6094` |
+| 2025-10-09T08:55:21.000Z | up 00:02:06.000 | 2025-10-09T08:56:01.000Z | 40.000s | recorder was suspended | `1:6095` |
 
 ### Service state changes
 
 | Time (UTC) | Boot time | Unit | From | To | Store position |
 | --- | --- | --- | --- | --- | --- |
-| 2025-10-09T08:54:05.000Z | up 00:00:50.000 | `sshd.service` | `active/running` | `failed/failed` | `1:8118` |
+| 2025-10-09T08:54:05.000Z | up 00:00:50.000 | `sshd.service` | `active/running` | `failed/failed` | `1:8119` |
 

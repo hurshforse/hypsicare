@@ -66,3 +66,60 @@ fn copy_tree(src: &Path, dst: &Path) {
         }
     }
 }
+
+/// A real child process that waits until it is told to end.
+pub(crate) struct Child {
+    process: std::process::Child,
+    answers: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Child {
+    /// A shell that runs the lines it is given and does nothing in between.
+    pub(crate) fn sleeping() -> Self {
+        use std::process::{Command, Stdio};
+        let mut process = Command::new("/bin/sh")
+            .args(["-c", "while read -r line; do eval \"$line\"; echo done; done"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start a shell");
+        let answers = std::io::BufReader::new(process.stdout.take().expect("piped"));
+        let mut child = Self { process, answers };
+        child.run(":"); // it is running the loop now, not still starting
+        child
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// Lets the shell run one line (for example `exec 7</dev/null`) and waits for it.
+    pub(crate) fn run(&mut self, line: &str) {
+        use std::io::{BufRead, Write};
+        let input = self.process.stdin.as_mut().expect("piped");
+        writeln!(input, "{line}").expect("write");
+        let mut answer = String::new();
+        self.answers.read_line(&mut answer).expect("read");
+        assert_eq!(answer, "done\n");
+    }
+
+    pub(crate) fn signal(&self, name: &str) {
+        let kill = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("kill -{name} {}", self.pid())])
+            .status()
+            .expect("kill");
+        assert!(kill.success());
+    }
+
+    /// Ends the process and waits until its pid is free.
+    pub(crate) fn end(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.end();
+    }
+}

@@ -417,6 +417,7 @@ impl EventsProvider for DemoEvents {
             total: Some(total as u64),
             total_is_lower_bound: false,
             notes: vec!["kernel ring buffer: permission denied for part of the history (synthetic gap)".into()],
+            limit: None,
         })
     }
 

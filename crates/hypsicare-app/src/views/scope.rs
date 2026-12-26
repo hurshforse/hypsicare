@@ -187,7 +187,7 @@ pub(crate) fn filter_words(f: &EventFilter) -> String {
         parts.push(format!("{} or worse", s.name()));
     }
     if !f.sources.is_empty() {
-        parts.push(format!("{} source(s)", f.sources.len()));
+        parts.push(crate::widgets::chips::count(f.sources.len(), "source", "sources"));
     }
     for (k, v) in [("component", &f.component), ("process", &f.process), ("unit", &f.unit), ("text", &f.text)] {
         if let Some(v) = v {
@@ -195,7 +195,7 @@ pub(crate) fn filter_words(f: &EventFilter) -> String {
         }
     }
     if !f.tags.is_empty() {
-        parts.push(format!("{} tag(s)", f.tags.len()));
+        parts.push(crate::widgets::chips::count(f.tags.len(), "tag", "tags"));
     }
     if parts.is_empty() { "all events".to_string() } else { parts.join(", ") }
 }

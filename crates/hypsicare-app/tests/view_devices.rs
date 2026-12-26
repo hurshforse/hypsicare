@@ -35,7 +35,10 @@ fn has(h: &Harness<'static, Shell>, needle: &str) -> bool {
 
 #[test]
 fn the_devices_view_renders_the_demo_machine_with_the_exact_vocabulary() {
-    let (h, _home) = open_devices();
+    let (mut h, _home) = open_devices();
+    // wide enough for every column
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(4);
     for needle in [
         "No driver bound (3)",
         "Load failures (3)",

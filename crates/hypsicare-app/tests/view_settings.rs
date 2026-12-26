@@ -119,9 +119,9 @@ fn an_invalid_interval_is_refused_inline_and_a_valid_one_is_kept_in_memory_only(
         h.run_steps(3);
     };
     edit(&mut h, "10");
-    assert!(has(&h, "need attention"));
+    assert!(has(&h, "needs attention"));
     edit(&mut h, "2s");
-    assert!(!has(&h, "need attention"), "2s is a valid interval");
+    assert!(!has(&h, "needs attention"), "2s is a valid interval");
     assert!(has(&h, "unsaved changes"));
 }
 
@@ -134,7 +134,7 @@ fn the_privacy_preview_and_paths_work_in_demo() {
     section(&mut h, "Privacy");
     until(&mut h, "preview", |h| has(h, "<host-1>"));
     section(&mut h, "Paths and storage");
-    until(&mut h, "disk", |h| has(h, "recording(s)"));
+    until(&mut h, "disk", |h| has(h, "in 3 recordings"));
     assert!(
         h.query_all_by_role_and_label(Role::Button, "Open folder").all(|b| b.accesskit_node().is_disabled()),
         "open-folder is disabled in demo"
@@ -186,7 +186,7 @@ fn every_section_fits_every_size() {
         ("Interface", "Repaint cap"),
         ("Tests", "Memory safety margin"),
         ("Privacy", "<host-1>"),
-        ("Paths and storage", "recording(s)"),
+        ("Paths and storage", "in 3 recordings"),
         ("About and licences", "Demo notices"),
     ] {
         section(&mut h, name);
@@ -275,7 +275,7 @@ fn shots() {
     for (name, file, ready) in [
         ("Tests", "tests", "Memory safety margin"),
         ("Privacy", "privacy", "<host-1>"),
-        ("Paths and storage", "paths", "recording(s)"),
+        ("Paths and storage", "paths", "in 3 recordings"),
     ] {
         view_sweep_support::resize(&mut h, (1280.0, 2000.0), 100, hypsicare_app::theme::ThemePreference::Dark);
         section(&mut h, name);

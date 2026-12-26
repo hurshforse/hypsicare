@@ -5,9 +5,11 @@
 //! timespan or a unit name is counted as malformed and skipped, never turned into a zero.
 
 use crate::events::missing_from_tool;
-use crate::services::valid_unit_name;
+use crate::services::{parse_show_blocks, valid_unit_name};
 use hypsicare_core::{CommandRunner, CommandSpec, Missing, Reading, Unavailable};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const TOOL: &str = "systemd-analyze";
@@ -84,7 +86,7 @@ pub enum TimingSource {
 pub struct BootAnalysis {
     /// Phase breakdown.
     pub timing: Reading<BootTiming>,
-    /// Slowest units first.
+    /// The units that were started during the boot, slowest first (see [`fetch_boot_analysis`]).
     pub blame: Reading<Vec<BlameEntry>>,
     /// Lines of tool output that could not be understood.
     pub malformed: u64,
@@ -243,7 +245,7 @@ const TIMING_PROPERTIES: [&str; 6] = [
     "FinishTimestampMonotonic",
 ];
 
-/// Builds a [`BootTiming`] from the six Manager timestamps, microseconds, in [`TIMING_PROPERTIES`] order.
+/// Builds a [`BootTiming`] from the six Manager timestamps, microseconds, in `TIMING_PROPERTIES` order.
 ///
 /// The firmware and loader values are how long before the kernel started those stages began; the others are
 /// monotonic times since kernel start. A zero means "not recorded" (no EFI timing, no initrd) and becomes
@@ -384,8 +386,20 @@ pub fn parse_critical_chain(text: &str) -> (Vec<ChainEntry>, u64) {
 
 /// Reads the boot timing (D-Bus first, `systemd-analyze time` as fallback), the per-unit blame list and
 /// the critical chain. All calls are read-only and argv-only.
+///
+/// `systemd-analyze blame` lists the last start of every unit, also of a job that a timer runs every night. Units
+/// known to have been started after the boot had finished are left out; when that cannot be found out, all are listed.
 #[must_use]
 pub fn fetch_boot_analysis(runner: &dyn CommandRunner) -> BootAnalysis {
+    let (mut a, _) = fetch_boot_times(runner);
+    fetch_critical_chain(runner, &mut a);
+    a
+}
+
+/// The boot timing and the blame list: all that decides whether the boot was slow. The critical chain, which only
+/// words the explanation, costs the service manager as much again and is `NotSampled`. Also says whether the answer is
+/// final: complete, and only about the boot.
+fn fetch_boot_times(runner: &dyn CommandRunner) -> (BootAnalysis, bool) {
     let (timing, timing_source) = match fetch_boot_timing_dbus(runner) {
         Reading::Value(t) => (Reading::Value(t), Some(TimingSource::Dbus)),
         // A finished-boot question the bus answered ("not finished") is final; do not ask again.
@@ -400,22 +414,61 @@ pub fn fetch_boot_analysis(runner: &dyn CommandRunner) -> BootAnalysis {
         },
     };
     let mut malformed = 0;
+    let mut is_final = false;
     let blame = match run_tool(runner, "blame") {
         Ok(t) => {
-            let (entries, bad) = parse_analyze_blame(&t);
+            let (mut entries, bad) = parse_analyze_blame(&t);
             malformed += bad;
             if entries.is_empty() && bad > 0 {
                 Reading::missing_with(Unavailable::Error, "systemd-analyze blame output not recognised")
             } else {
+                is_final = drop_later_units(runner, &timing, &mut entries);
                 Reading::Value(entries)
             }
         }
         Err(m) => Reading::Unavailable(m),
     };
-    let critical_chain = match run_tool(runner, "critical-chain") {
+    let critical_chain = Reading::missing(Unavailable::NotSampled);
+    (BootAnalysis { timing, blame, malformed, critical_chain, timing_source }, is_final)
+}
+
+/// Drops the units that were started after the boot had finished. `false` when that could not be found out; the list
+/// is then as it was.
+fn drop_later_units(runner: &dyn CommandRunner, timing: &Reading<BootTiming>, blame: &mut Vec<BlameEntry>) -> bool {
+    // the phases of the operating system follow each other from the start of the clock the units are timed with
+    let finished = match timing {
+        Reading::Value(t) if t.kernel.is_value() && t.userspace.is_value() => t.os_time().into_value(),
+        _ => None,
+    };
+    let Some(finished) = finished else { return false };
+    if blame.is_empty() {
+        return true;
+    }
+    let mut args: Vec<&str> = vec!["--no-pager", "show", "--property=Id,InactiveExitTimestampMonotonic", "--"];
+    args.extend(blame.iter().map(|e| e.unit.as_str()));
+    let spec = CommandSpec::new("systemctl", args).timeout(TIMEOUT).output_cap(OUTPUT_CAP);
+    let Ok(out) = runner.run(&spec) else { return false };
+    if !out.success() || out.stdout_truncated || out.output_incomplete {
+        return false;
+    }
+    let blocks = parse_show_blocks(&out.stdout_lossy());
+    let later: HashSet<&str> = blocks
+        .iter()
+        .filter(|b| {
+            let started = b.get("InactiveExitTimestampMonotonic").and_then(|us| us.parse().ok());
+            started.is_some_and(|us| Duration::from_micros(us) > finished)
+        })
+        .filter_map(|b| b.get("Id").map(String::as_str))
+        .collect();
+    blame.retain(|e| !later.contains(e.unit.as_str()));
+    true
+}
+
+fn fetch_critical_chain(runner: &dyn CommandRunner, a: &mut BootAnalysis) {
+    a.critical_chain = match run_tool(runner, "critical-chain") {
         Ok(t) => {
             let (entries, bad) = parse_critical_chain(&t);
-            malformed += bad;
+            a.malformed += bad;
             if entries.is_empty() && bad > 0 {
                 Reading::missing_with(Unavailable::Error, "systemd-analyze critical-chain output not recognised")
             } else {
@@ -424,7 +477,55 @@ pub fn fetch_boot_analysis(runner: &dyn CommandRunner) -> BootAnalysis {
         }
         Err(m) => Reading::Unavailable(m),
     };
-    BootAnalysis { timing, blame, malformed, critical_chain, timing_source }
+}
+
+/// The boot analysis of this boot, asked for once: a finished boot does not change, and `systemd-analyze` makes the
+/// service manager itself work for more than a second per question. Only final answers are remembered: what could not
+/// be read (a boot that has not finished), and a blame list that may name units started since, is asked for again next
+/// time.
+#[derive(Debug, Default)]
+pub struct BootMemory {
+    known: Mutex<Option<BootAnalysis>>,
+}
+
+impl BootMemory {
+    /// Boot timing and blame list, enough to tell whether the boot was slow; the critical chain only if [`Self::full`]
+    /// has read it.
+    #[must_use]
+    pub fn times(&self, runner: &dyn CommandRunner) -> BootAnalysis {
+        Self::times_in(&mut self.known.lock(), runner)
+    }
+
+    /// Everything [`fetch_boot_analysis`] reads.
+    #[must_use]
+    pub fn full(&self, runner: &dyn CommandRunner) -> BootAnalysis {
+        // held while asking: a second caller waits for the answer instead of asking the same
+        let mut known = self.known.lock();
+        let mut a = Self::times_in(&mut known, runner);
+        if a.critical_chain.is_unavailable() {
+            fetch_critical_chain(runner, &mut a);
+            if known.is_some() && a.critical_chain.is_value() {
+                *known = Some(a.clone());
+            }
+        }
+        a
+    }
+
+    /// Asks again next time (the Refresh button). Waits for a question that is being asked: call it from a job.
+    pub fn forget(&self) {
+        *self.known.lock() = None;
+    }
+
+    fn times_in(known: &mut Option<BootAnalysis>, runner: &dyn CommandRunner) -> BootAnalysis {
+        if let Some(a) = known {
+            return a.clone();
+        }
+        let (a, is_final) = fetch_boot_times(runner);
+        if is_final {
+            *known = Some(a.clone());
+        }
+        a
+    }
 }
 
 #[cfg(test)]
@@ -495,6 +596,79 @@ mod tests {
         assert!(a.timing.is_value());
         assert_eq!(a.blame.value().unwrap().len(), 2);
         assert_eq!(a.malformed, 0);
+    }
+
+    #[test]
+    fn a_finished_boot_is_asked_about_once() {
+        let r = ScriptedCommandRunner::new();
+        r.ok("systemd-analyze", &["time", "--no-pager"], FULL);
+        r.ok("systemd-analyze", &["blame", "--no-pager"], "5s x.service\n");
+        r.ok("systemd-analyze", &["critical-chain", "--no-pager"], "x.service @5s +1s\n");
+        r.ok("systemctl", &show_args(&["x.service"]), "Id=x.service\nInactiveExitTimestampMonotonic=9000000\n");
+        let asked = |verb: &str| r.calls().iter().filter(|c| c[0] == "systemd-analyze" && c[1] == verb).count();
+        let m = BootMemory::default();
+        let quick = m.times(&r);
+        assert!(quick.timing.is_value() && quick.blame.is_value());
+        assert_eq!(quick.critical_chain.missing_reason().unwrap().kind, Unavailable::NotSampled);
+        assert_eq!((asked("blame"), asked("critical-chain")), (1, 0), "the chain is not needed for the verdict");
+        let full = m.full(&r);
+        assert_eq!(full, fetch_boot_analysis(&r), "the same as asking for everything at once");
+        assert_eq!((asked("blame"), asked("critical-chain")), (2, 2), "one of each is the comparison above");
+        assert_eq!((m.full(&r), m.times(&r)), (full.clone(), full));
+        assert_eq!((asked("blame"), asked("critical-chain")), (2, 2));
+        m.forget();
+        let _ = m.full(&r);
+        assert_eq!((asked("blame"), asked("critical-chain")), (3, 3), "Refresh asks again");
+    }
+
+    #[test]
+    fn a_unit_started_after_the_boot_did_not_slow_it_down() {
+        let r = ScriptedCommandRunner::new();
+        r.ok("systemd-analyze", &["time", "--no-pager"], FULL);
+        let blame = "1min 20s plocate-updatedb.service\n5s x.service\n2s odd.service\n1s lost.service\n";
+        r.ok("systemd-analyze", &["blame", "--no-pager"], blame);
+        let units = ["plocate-updatedb.service", "x.service", "odd.service", "lost.service"];
+        // the boot took 20.912 s without firmware and loader; the job of the night ran 32 hours later
+        let started = "Id=plocate-updatedb.service\nInactiveExitTimestampMonotonic=116121272780\n\nId=x.service\nInactiveExitTimestampMonotonic=9000000\n\nId=odd.service\nInactiveExitTimestampMonotonic=0\n";
+        r.ok("systemctl", &show_args(&units), started);
+        let m = BootMemory::default();
+        for a in [fetch_boot_analysis(&r), m.times(&r), m.full(&r)] {
+            let left: Vec<&str> = a.blame.value().unwrap().iter().map(|e| e.unit.as_str()).collect();
+            assert_eq!(left, ["x.service", "odd.service", "lost.service"], "only what is known to be later goes");
+        }
+        let asked = |program: &str| r.calls().iter().filter(|c| c[0] == program).count();
+        assert_eq!(asked("systemctl"), 2, "remembered with the rest");
+
+        // without the start times the list may name units that did not take part: shown, but not remembered
+        let r = ScriptedCommandRunner::new();
+        r.ok("systemd-analyze", &["time", "--no-pager"], FULL);
+        r.ok("systemd-analyze", &["blame", "--no-pager"], blame);
+        let m = BootMemory::default();
+        assert_eq!(m.times(&r).blame.value().map(Vec::len), Some(4));
+        r.ok("systemctl", &show_args(&units), started);
+        assert_eq!(m.times(&r).blame.value().map(Vec::len), Some(3));
+    }
+
+    fn show_args<'a>(units: &[&'a str]) -> Vec<&'a str> {
+        let mut a = vec!["--no-pager", "show", "--property=Id,InactiveExitTimestampMonotonic", "--"];
+        a.extend(units);
+        a
+    }
+
+    #[test]
+    fn a_boot_that_could_not_be_read_is_asked_about_again() {
+        let m = BootMemory::default();
+        let r = ScriptedCommandRunner::new();
+        r.exit("systemd-analyze", &["time", "--no-pager"], 1, "", "Bootup is not yet finished.\n");
+        r.exit("systemd-analyze", &["blame", "--no-pager"], 1, "", "Bootup is not yet finished.\n");
+        assert!(m.times(&r).blame.is_unavailable() && m.full(&r).blame.is_unavailable());
+        let r = ScriptedCommandRunner::new();
+        r.ok("systemd-analyze", &["time", "--no-pager"], FULL);
+        r.ok("systemd-analyze", &["blame", "--no-pager"], "5s x.service\n");
+        let a = m.full(&r);
+        assert!(a.blame.is_value() && a.critical_chain.is_unavailable());
+        r.ok("systemd-analyze", &["critical-chain", "--no-pager"], "x.service @5s +1s\n");
+        assert!(m.full(&r).critical_chain.is_value(), "a missing part is asked for again");
     }
 
     #[test]

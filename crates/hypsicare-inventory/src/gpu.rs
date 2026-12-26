@@ -471,6 +471,28 @@ pub fn collect(
     pci: &Reading<Vec<PciDevice>>,
     cancel: &CancelToken,
 ) -> Result<Reading<Vec<Gpu>>, hypsicare_core::Cancelled> {
+    collect_with(root, runner, pci, cancel, true)
+}
+
+/// As [`collect`], for callers that want only the kernel driver, its package and its events: `nvidia-smi` and
+/// `vulkaninfo`, which load the whole user-space driver to answer, are not started, and what only they know is
+/// `NotSampled`.
+pub fn collect_drivers(
+    root: &SysRoot,
+    runner: &dyn CommandRunner,
+    pci: &Reading<Vec<PciDevice>>,
+    cancel: &CancelToken,
+) -> Result<Reading<Vec<Gpu>>, hypsicare_core::Cancelled> {
+    collect_with(root, runner, pci, cancel, false)
+}
+
+fn collect_with(
+    root: &SysRoot,
+    runner: &dyn CommandRunner,
+    pci: &Reading<Vec<PciDevice>>,
+    cancel: &CancelToken,
+    ask_user_space: bool,
+) -> Result<Reading<Vec<Gpu>>, hypsicare_core::Cancelled> {
     let devices = match pci {
         Reading::Value(d) => d,
         Reading::Unavailable(m) => return Ok(Reading::Unavailable(m.clone())),
@@ -492,7 +514,9 @@ pub fn collect(
         Reading::Unavailable(m) => Reading::Unavailable(m),
     };
     let any_nvidia = gpus.iter().any(|g| g.vendor_id.value().is_some_and(|v| v == "10de"));
-    let smi = if any_nvidia {
+    let smi = if any_nvidia && !ask_user_space {
+        Reading::missing_with(Unavailable::NotSampled, "nvidia-smi was not asked")
+    } else if any_nvidia {
         run_stdout(
             runner,
             cancel,
@@ -504,7 +528,11 @@ pub fn collect(
         Reading::missing_with(Unavailable::NotPresent, "no NVIDIA GPU")
     };
     cancel.check()?;
-    let vulkan = run_vulkaninfo(runner, cancel).map(|t| parse_vulkaninfo_summary(&t));
+    let vulkan = if ask_user_space {
+        run_vulkaninfo(runner, cancel).map(|t| parse_vulkaninfo_summary(&t))
+    } else {
+        Reading::missing_with(Unavailable::NotSampled, "vulkaninfo was not asked")
+    };
     cancel.check()?;
 
     let all_addrs: Vec<String> = gpus.iter().map(|g| g.address.clone()).collect();

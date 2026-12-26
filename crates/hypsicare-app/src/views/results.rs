@@ -18,15 +18,15 @@ use super::{View, ViewCtx};
 use crate::nav::{EvidenceTarget, ViewId};
 use crate::services::jobs::Async;
 use crate::theme::{self, Tokens};
-use crate::units::{UnitPrefs, format_seconds, format_utc_datetime, format_value};
+use crate::units::{UnitPrefs, format_bytes, format_seconds, format_utc_datetime, format_value};
 use crate::widgets::graph::{GraphSeries, TimeGraph, XLabels, YAxis};
 use crate::widgets::{
-    Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption,
-    card_grid, columns_for, describe_missing, master_detail, open_details, page_header, page_scroll, prose,
-    sanitize_inline, section_heading, state_label, verdict_chip, verdict_text,
+    Column, ConfirmRequest, MasterDetail, Pane, PasswordPrompt, StateHints, TableState, VirtualTable, caption, card,
+    card_grid, chips, columns_for, count, describe_missing, master_detail, open_details, page_header, page_scroll,
+    prose, sanitize_inline, section_heading, selected_row_mark, state_label, text_width, verdict_chip, verdict_text,
 };
 use demo::DemoProvider;
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Align, Layout, RichText, TextStyle, Ui, vec2};
 use hypsicare_analyze::compare::{OverclockVerdict, ScoreDelta};
 use hypsicare_core::{Reading, TestKind, TestRunId, Unit};
 use model::{
@@ -49,6 +49,10 @@ const SYNC: &str = "results-compare";
 const OTHER_CHANGES_SHOWN: usize = 12;
 /// Longest baseline label.
 const LABEL_MAX: usize = 40;
+/// Narrowest a run's name gets on the line of the picks before that line may wrap.
+const PICK_NAME_MIN: f32 = 120.0;
+/// Narrowest a column of the comparison's tables gets before its rows become blocks.
+const FACT_MIN: f32 = 72.0;
 
 /// Kinds offered in the kind filter, in menu order.
 const KIND_CHOICES: [TestKind; 13] = [
@@ -81,8 +85,8 @@ pub struct ResultsView {
     /// The pair the running or finished comparison belongs to.
     comparing: Option<(RunKey, RunKey)>,
     mark_label: String,
-    /// The mark that was confirmed and is being written, or was written last.
-    mark_sent: Option<String>,
+    /// The run and label of the mark that was confirmed and is being written, or was written last.
+    mark_sent: Option<(TestRunId, String)>,
     /// The result the open confirmation is about (the run and its start time).
     mark_target: Option<(RunKey, Option<i64>)>,
     /// The run whose mark is being written.
@@ -157,19 +161,32 @@ fn tokens_of(ui: &Ui) -> Tokens {
     theme::current(ui.ctx()).tokens
 }
 
-/// A table cell's text: cut with an ellipsis rather than widening the table.
+/// A table cell's text: cut with an ellipsis rather than widening the table. The caller gives the tooltip. The
+/// colour is the usual one in a marked row too: the bar marks it, and a number in the accent reads as a warning.
 fn cell(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    ui.add(egui::Label::new(text).truncate())
+    ui.visuals_mut().override_text_color = Some(tokens_of(ui).text);
+    ui.add(egui::Label::new(text).truncate().show_tooltip_when_elided(false))
+}
+
+/// The verdict chip of a row, with one tooltip: a chip that is cut short shows its whole text itself.
+fn verdict_cell(ui: &mut Ui, v: &hypsicare_core::Verdict) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let (color, outline) = chips::verdict_style(v, &theme::current(ui.ctx()));
+    let text = verdict_text(v);
+    let chip = chips::chip(ui, &text, color, outline);
+    let font = egui::FontId::proportional(theme::SIZE_CAPTION + 0.5);
+    let whole = ui.fonts_mut(|f| f.layout_no_wrap(text, font, color).size().x) + chips::CHIP_EXTRA;
+    if chip.rect.width() > whole - 1.0 {
+        chip.on_hover_text(chips::verdict_explanation(v));
+    }
 }
 
 /// Everything a row says, for the tooltip: columns may be hidden or cut short.
 fn row_text(r: &ResultRow) -> String {
     let verdict = if r.provisional { "still running, not final".to_string() } else { verdict_text(&r.verdict) };
     let mut s = format!(
-        "{} \u{b7} {} \u{b7} {}\nVerdict: {verdict}\nScore: {}\nDuration: {}\nSession: {}",
-        r.date,
-        r.test,
-        r.preset,
+        "{}\nVerdict: {verdict}\nScore: {}\nDuration: {}\nSession: {}",
+        r.name(),
         r.score.as_deref().unwrap_or("\u{2014}"),
         r.duration_text(),
         r.session
@@ -184,64 +201,76 @@ fn row_text(r: &ResultRow) -> String {
 fn new_table() -> VirtualTable<ResultRow> {
     let columns = vec![
         Column {
-            title: "Date",
-            // wide enough that the date stays whole when the columns are squeezed beside the comparison
-            width: 164.0,
+            title: "Date (UTC)",
+            width: 134.0,
             cmp: Some(by_date),
             cell: |ui: &mut Ui, r: &ResultRow| {
+                // the table marks the candidate only; both runs of a comparison carry the bar
+                if r.role != Role::None {
+                    selected_row_mark(ui);
+                }
                 cell(ui, &r.date).on_hover_text(row_text(r));
             },
             right: false,
         },
         Column {
             title: "Test",
-            width: 150.0,
+            width: 190.0,
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.test.cmp(&b.test)),
             cell: |ui: &mut Ui, r: &ResultRow| {
                 if r.role != Role::None {
                     ui.label(RichText::new(r.role.word()).strong().color(tokens_of(ui).accent));
                 }
-                let l = cell(ui, RichText::new(&r.test).strong());
+                let name = text_width(ui, &r.test, &TextStyle::Body);
+                let room = ui.available_width() - name - ui.spacing().item_spacing.x;
                 // the whole row too: the name is often cut beside the comparison
                 let row = row_text(r);
-                l.on_hover_text(match r.kind {
+                cell(ui, RichText::new(&r.test).strong()).on_hover_text(match r.kind {
                     Some(k) => format!("{} ({})\n{row}", kind_label(k), k.name()),
                     None => row,
                 });
+                // whole, or left to the tooltip; only a long label is cut
+                if let Some(tag) =
+                    r.tag.as_ref().filter(|tag| room >= text_width(ui, tag, &TextStyle::Small).min(120.0))
+                {
+                    let tag = RichText::new(tag).small().strong().color(tokens_of(ui).accent_2);
+                    cell(ui, tag).on_hover_text(row_text(r));
+                }
             },
             right: false,
         },
         Column {
             title: "Preset",
-            width: 106.0,
+            width: 88.0,
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.preset.cmp(&b.preset)),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                cell(ui, RichText::new(&r.preset).color(tokens_of(ui).text_dim));
+                cell(ui, RichText::new(&r.preset).color(tokens_of(ui).text_dim)).on_hover_text(&r.preset);
             },
             right: false,
         },
         Column {
             title: "Verdict",
-            width: 236.0,
+            width: 206.0,
             cmp: Some(by_verdict),
             cell: |ui: &mut Ui, r: &ResultRow| {
                 if r.provisional {
                     cell(ui, RichText::new("still running, not final").color(tokens_of(ui).text_dim))
                         .on_hover_text("The recording is still open and no result has been written for this run yet.");
                 } else {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    verdict_chip(ui, &r.verdict).on_hover_text(verdict_text(&r.verdict));
+                    verdict_cell(ui, &r.verdict);
                 }
             },
             right: false,
         },
         Column {
             title: "Score",
-            width: 150.0,
+            // as the last column it gets three quarters of this: still a whole score of five digits
+            width: 132.0,
             cmp: Some(by_score),
             cell: |ui: &mut Ui, r: &ResultRow| match &r.score {
                 Some(s) => {
-                    cell(ui, s).on_hover_text(&r.score_hover);
+                    // the heading says what the number is; the tooltip has the unit
+                    cell(ui, s.strip_suffix(" points").unwrap_or(s)).on_hover_text(&r.score_hover);
                 }
                 None => {
                     cell(ui, RichText::new("\u{2014}").color(tokens_of(ui).text_dim))
@@ -252,23 +281,20 @@ fn new_table() -> VirtualTable<ResultRow> {
         },
         Column {
             title: "Duration",
-            width: 84.0,
+            width: 80.0,
             cmp: Some(by_duration),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                cell(ui, r.duration_text());
+                cell(ui, r.duration_text()).on_hover_text(row_text(r));
             },
             right: true,
         },
         Column {
             title: "Session",
-            width: 200.0,
+            width: 170.0,
             cmp: Some(|a: &ResultRow, b: &ResultRow| a.session.cmp(&b.session)),
             cell: |ui: &mut Ui, r: &ResultRow| {
-                let t = tokens_of(ui);
-                if let Some(tag) = &r.tag {
-                    ui.label(RichText::new(tag).small().strong().color(t.accent_2));
-                }
-                cell(ui, RichText::new(&r.session).monospace().small().color(t.text_dim)).on_hover_text(&r.session);
+                let text = RichText::new(&r.session).monospace().small().color(tokens_of(ui).text_dim);
+                cell(ui, text).on_hover_text(&r.session);
             },
             right: false,
         },
@@ -279,20 +305,9 @@ fn new_table() -> VirtualTable<ResultRow> {
         // three rows: the page is short of room long before the default 200 points fit under the pick lines
         .with_min_body_height(84.0)
         .with_priorities(&[u8::MAX, u8::MAX, 3, u8::MAX, 4, 2, 1])
-        .with_max_widths(&[164.0, 240.0, 180.0, 480.0, 320.0, 120.0, 260.0])
-}
-
-fn card<R>(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(t.bg_raised)
-        .stroke(Stroke::new(1.0, t.line))
-        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+        // the date and the score stay whole when the columns are squeezed beside the comparison
+        .with_min_widths(&[122.0, 0.0, 0.0, 0.0, 118.0])
+        .with_max_widths(&[164.0, 260.0, 180.0, 480.0, 320.0, 120.0, 260.0])
 }
 
 /// `+870`, `-23.5`, `0`: a change with its sign, never a bare number.
@@ -359,9 +374,88 @@ fn kind_word(k: hypsicare_analyze::inventory::ChangeKind) -> &'static str {
     }
 }
 
+/// The words for an entry of the hardware and software inventory, by its path without the `[item]` parts.
+const ITEM_WORDS: [(&str, &str); 47] = [
+    ("bios.date", "BIOS date"),
+    ("bios.firmware_mode", "Boot mode"),
+    ("bios.release", "BIOS release"),
+    ("bios.secure_boot", "Secure Boot"),
+    ("bios.setup_mode", "Secure Boot setup mode"),
+    ("bios.vendor", "BIOS vendor"),
+    ("bios.version", "BIOS version"),
+    ("cpu.microcode", "CPU microcode"),
+    ("drives", "Drive"),
+    ("drives.firmware_rev", "Drive firmware"),
+    ("firmware", "Device with firmware"),
+    ("firmware.version", "Device firmware"),
+    ("gpus", "Graphics card"),
+    ("gpus.driver.candidate_version", "Driver version on offer"),
+    ("gpus.driver.cmdline_params", "Driver boot options"),
+    ("gpus.driver.firmware_files", "GPU firmware files"),
+    ("gpus.driver.kernel_driver", "Kernel driver in use"),
+    ("gpus.driver.mesa_version", "Mesa version"),
+    ("gpus.driver.module_srcversion", "Driver module build"),
+    ("gpus.driver.module_version", "Driver module version"),
+    ("gpus.driver.nvidia_driver_version", "NVIDIA driver version"),
+    ("gpus.driver.nvidia_flavor", "NVIDIA module type"),
+    ("gpus.driver.nvml_driver_version", "NVML driver version"),
+    ("gpus.driver.opengl_renderer", "OpenGL renderer"),
+    ("gpus.driver.package", "Driver package"),
+    ("gpus.driver.package_version", "Driver package version"),
+    ("gpus.driver.update_available", "Driver update on offer"),
+    ("gpus.driver.vulkan.api_version", "Vulkan version"),
+    ("gpus.driver.vulkan.driver_info", "Vulkan driver build"),
+    ("gpus.driver.vulkan.driver_name", "Vulkan driver"),
+    ("gpus.vbios_version", "Video BIOS version"),
+    ("kernel.cmdline", "Kernel command line"),
+    ("kernel.lockdown", "Kernel lockdown"),
+    ("kernel.release", "Kernel version"),
+    ("kernel.taint_mask", "Kernel taint"),
+    ("kernel.version", "Kernel build"),
+    ("memory.modules", "Memory module"),
+    ("memory.modules.configured_speed_mts", "Memory speed in use"),
+    ("memory.modules.size_bytes", "Memory module size"),
+    ("memory.modules.speed_mts", "Memory speed rating"),
+    ("memory.slots_total", "Memory slots"),
+    ("memory.total_bytes", "Memory size"),
+    ("network", "Network adapter"),
+    ("pci_devices", "PCI device"),
+    ("pci_devices.link.current_width", "PCI link width"),
+    ("pci_devices.link.max_speed_mts", "PCI link speed limit"),
+    ("pci_devices.link.max_width", "PCI link width limit"),
+];
+
+/// What the inventory entry at `path` is called: its words, with the card, drive or slot it is about, or the path
+/// itself where it has no words.
+fn item_name(path: &str) -> String {
+    let (mut plain, mut item) = (String::new(), None);
+    let mut rest = path;
+    while let Some((head, tail)) = rest.split_once('[') {
+        let (key, after) = tail.split_once(']').unwrap_or((tail, ""));
+        plain.push_str(head);
+        item = Some(key);
+        rest = after;
+    }
+    plain.push_str(rest);
+    match (ITEM_WORDS.iter().find(|(p, _)| *p == plain), item) {
+        (Some((_, words)), Some(item)) => format!("{words} ({})", sanitize_inline(item, 70)),
+        (Some((_, words)), None) => (*words).to_string(),
+        (None, _) => sanitize_inline(path, 70),
+    }
+}
+
 /// A JSON value as the text a person reads: strings without their quotes.
 fn shown(v: &Option<String>) -> String {
     v.as_deref().map_or_else(|| "(not set)".to_string(), |s| sanitize_inline(s.trim_matches('"'), 80))
+}
+
+/// The value of the inventory entry at `path`, with the unit that the end of the path stands for.
+fn shown_with_unit(path: &str, v: &Option<String>) -> String {
+    match v.as_deref().and_then(|s| s.parse::<u64>().ok()) {
+        Some(n) if path.ends_with("_bytes") => format_bytes(n as f64),
+        Some(n) if path.ends_with("_mts") => format!("{n} MT/s"),
+        _ => shown(v),
+    }
 }
 
 fn all_rows<'a>(rows: &'a [ResultRow], unrecorded: &'a [ResultRow]) -> impl Iterator<Item = &'a ResultRow> {
@@ -484,10 +578,26 @@ impl ResultsView {
     }
 
     fn pick_text(&self, key: Option<&RunKey>) -> String {
-        match key.and_then(|k| self.row_of(k)) {
-            Some(r) => format!("{} \u{b7} {} \u{b7} {}", r.test, r.preset, r.date),
-            None => "\u{2014}".to_string(),
-        }
+        key.and_then(|k| self.row_of(k)).map_or_else(|| "\u{2014}".to_string(), ResultRow::name)
+    }
+
+    /// The name of a picked run in at most `width` points; the tooltip says everything about it.
+    fn pick_name(&self, ui: &mut Ui, key: Option<&RunKey>, width: f32) {
+        let name = self.pick_text(key);
+        let width = text_width(ui, &name, &TextStyle::Body).ceil().min(width);
+        let size = vec2(width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            let label = cell(ui, name);
+            if let Some(r) = key.and_then(|k| self.row_of(k)) {
+                label.on_hover_text(row_text(r));
+            }
+        });
+    }
+
+    /// No result is stored, none is being read for the first time and the filters are not the reason: there is
+    /// nothing to filter, pick or mark.
+    fn nothing_stored(&self) -> bool {
+        self.all_rows().next().is_none() && (self.loaded || self.data.error().is_some())
     }
 
     // ---- top bars -----------------------------------------------------------------------------------------
@@ -495,6 +605,7 @@ impl ResultsView {
     fn filter_bar(&mut self, ui: &mut Ui, ctx: &ViewCtx<'_>) {
         let focus_search = std::mem::take(&mut self.focus_pending) || ctx.state.focus_search;
         let mut changed = false;
+        let found = self.count_text();
         ui.horizontal_wrapped(|ui| {
             // a label and its control stay together on one row
             let keep = |ui: &mut Ui, width: f32| {
@@ -550,24 +661,40 @@ impl ResultsView {
                 self.filters = Filters::default();
                 changed = true;
             }
+            // at the right end where the row has room for it, else on the next line
+            let room = ui.available_size_before_wrap().x - text_width(ui, &found, &TextStyle::Body).ceil() - 1.0;
+            if !found.is_empty() {
+                if room >= 0.0 {
+                    ui.add_space(room);
+                } else {
+                    ui.end_row();
+                }
+                ui.label(found);
+            }
         });
         if changed {
             self.refilter();
+            // the table applies the filter after this row was drawn: the count follows in the next frame
+            ui.ctx().request_repaint();
         }
     }
 
-    fn count_line(&self, ui: &mut Ui) {
+    fn count_text(&self) -> String {
         let shown = self.table.visible_len();
         let total = self.all_rows().count();
-        let mut s = format!(
-            "{shown} of {total} result{} from {} recording{}",
-            if total == 1 { "" } else { "s" },
-            self.sessions,
-            if self.sessions == 1 { "" } else { "s" }
-        );
+        // before the first read ends the counts are not the answer yet
+        if !self.loaded && total == 0 {
+            return String::new();
+        }
+        if !self.loaded {
+            return format!("{shown} of {total} results so far: still reading");
+        }
+        let results = |n: usize, what: &str| count(n as u64, &format!("{what}result"), &format!("{what}results"));
+        let recordings = count(self.sessions as u64, "recording", "recordings");
+        let mut s = format!("{shown} of {} from {recordings}", results(total, ""));
         let saved = self.rows.iter().filter(|r| r.session == provider::SAVED_RESULT).count();
         if saved > 0 {
-            s.push_str(&format!(" and {saved} saved result{} without a recording", if saved == 1 { "" } else { "s" }));
+            s.push_str(&format!(" and {} without a recording", results(saved, "saved ")));
         }
         let unrecorded = total - self.rows.len();
         if unrecorded > 0 {
@@ -576,77 +703,78 @@ impl ResultsView {
         if shown != total {
             s.push_str(" (filtered)");
         }
-        // before the first read ends the counts are not the answer yet
-        if !self.loaded {
-            s = format!("{shown} of {total} results so far: still reading");
-        }
-        crate::widgets::summary_line(ui, s);
+        s
     }
 
-    fn selection_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let mut clear = false;
-        let mut swap = false;
-        let mut copy = false;
-        {
-            if self.picks.is_empty() && self.loaded {
-                let how = "The older run is the baseline and the newer one the candidate, unless one is marked as a baseline; Swap exchanges them. A third click replaces your earlier pick; click a picked row to unpick it.";
-                if is_short(ui) {
-                    caption(ui, "Click two rows to compare them.").on_hover_text(how);
-                } else {
-                    caption(ui, format!("Click two rows to compare them. {how}"));
+    /// The picks with their buttons, and below them the baseline label. Where the comparison opens beside the
+    /// table both are one line each with no pick, one and two, so that the rows stay under the pointer.
+    fn selection_bar(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, one_line: bool) {
+        let (mut clear, mut swap, mut copy) = (false, false, false);
+        let gap = ui.spacing().item_spacing.x;
+        let word = |ui: &Ui, s: &str| text_width(ui, s, &TextStyle::Body) + gap;
+        let button = |ui: &Ui, s: &str| text_width(ui, s, &TextStyle::Button) + 2.0 * theme::CONTROL_PADDING.x + gap;
+        let copy_tip = "Copies the picked runs with identifiers replaced";
+        if let [key] = self.picks.keys() {
+            // a single pick has no pair yet: it is shown by role
+            let waiting = self.awaiting_earlier && self.picks.role(key) == Role::Candidate;
+            let (role, next) = if waiting {
+                ("Candidate:", "Pick the earlier run to compare with.")
+            } else {
+                ("Picked:", "Pick a second result to compare.")
+            };
+            let mut line = |ui: &mut Ui, name: f32, say_next: bool| {
+                ui.label(RichText::new(role).strong()).on_hover_text(next);
+                self.pick_name(ui, Some(key), name);
+                if say_next {
+                    caption(ui, next);
                 }
+                clear = ui.button("Clear").clicked();
+                copy = ui.button("Copy as Markdown").on_hover_text(copy_tip).clicked();
+            };
+            let room = ui.available_width() - word(ui, role) - button(ui, "Clear") - button(ui, "Copy as Markdown");
+            let beside_next = room - word(ui, next);
+            if room >= PICK_NAME_MIN {
+                let say_next = beside_next >= word(ui, &self.pick_text(Some(key)));
+                ui.horizontal(|ui| line(ui, if say_next { beside_next } else { room }, say_next));
+            } else {
+                ui.horizontal_wrapped(|ui| line(ui, ui.available_width(), true));
             }
-            if self.picks.len() == 1 {
-                // a single pick has no pair yet: show it by role
-                if let Some(r) = self.picks.keys().first().and_then(|k| find(&self.rows, &self.unrecorded, k)) {
-                    let waiting = self.awaiting_earlier && self.picks.role(&r.key) == Role::Candidate;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(if waiting { "Candidate:" } else { "Picked:" }).strong());
-                        ui.label(format!("{} \u{b7} {} \u{b7} {}", r.test, r.preset, r.date));
-                        caption(
-                            ui,
-                            if waiting {
-                                "Pick the earlier run to compare with."
-                            } else {
-                                "Pick a second result to compare."
-                            },
-                        );
-                        clear = ui.button("Clear").clicked();
-                        copy = ui.button("Copy as Markdown").clicked();
-                    });
-                    // what a narrow table may not show, in words
-                    let mut s = format!(
-                        "{} \u{b7} score {} \u{b7} {} \u{b7} session {}",
-                        if r.provisional { "still running, not final".to_string() } else { verdict_text(&r.verdict) },
-                        r.score.as_deref().unwrap_or("\u{2014}"),
-                        r.duration_text(),
-                        r.session
-                    );
-                    if let Some(tag) = &r.tag {
-                        s.push_str(&format!(" \u{b7} {tag}"));
-                    }
-                    caption(ui, s);
+        } else if self.picks.len() == 2 {
+            let mut line = |ui: &mut Ui, first: f32, both: f32| {
+                ui.label(RichText::new("Baseline:").strong());
+                self.pick_name(ui, self.picks.baseline(), first);
+                // the word stays with its run
+                let candidate = word(ui, "Candidate:") + word(ui, &self.pick_text(self.picks.candidate()));
+                if !one_line && ui.available_size_before_wrap().x < candidate {
+                    ui.end_row();
+                    // the height of the buttons after it, so that the word is centred on them
+                    ui.set_row_height(theme::BUTTON_HEIGHT);
                 }
+                ui.label(RichText::new("Candidate:").strong());
+                self.pick_name(ui, self.picks.candidate(), both - first);
+                swap = ui.button("Swap").on_hover_text("Exchange baseline and candidate").clicked();
+                clear = ui.button("Clear").clicked();
+                copy = ui.button("Copy as Markdown").on_hover_text(copy_tip).clicked();
+            };
+            if one_line {
+                let words = word(ui, "Baseline:") + word(ui, "Candidate:") + 2.0 * gap;
+                let buttons = button(ui, "Swap") + button(ui, "Clear") + button(ui, "Copy as Markdown");
+                let both = (ui.available_width() - words - buttons).max(0.0);
+                // a short name leaves its room to the other
+                let first = word(ui, &self.pick_text(self.picks.baseline()));
+                let second = word(ui, &self.pick_text(self.picks.candidate()));
+                let first = first.min((both - second).max(both / 2.0));
+                ui.horizontal(|ui| line(ui, first, both));
+            } else {
+                let whole = ui.available_width();
+                ui.horizontal_wrapped(|ui| line(ui, whole, 2.0 * whole));
             }
-            if self.picks.len() == 2 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Baseline:").strong());
-                    ui.label(self.pick_text(self.picks.baseline()));
-                    ui.label(RichText::new("Candidate:").strong());
-                    ui.label(self.pick_text(self.picks.candidate()));
-                    swap = ui.button("Swap").on_hover_text("Exchange baseline and candidate").clicked();
-                    clear = ui.button("Clear").clicked();
-                    copy = ui
-                        .button("Copy as Markdown")
-                        .on_hover_text("Copies both picked runs, identifiers replaced")
-                        .clicked();
-                });
-            }
-            // where height is short, the row waits until there is something to mark
-            if !self.picks.is_empty() || ui.available_width() >= 600.0 {
-                self.baseline_row(ui, ctx);
-            }
+        } else {
+            ui.horizontal(|ui| {
+                caption(ui, "Click two rows to compare them.").on_hover_text("The older run is the baseline and the newer one the candidate, unless one is marked as a baseline; Swap exchanges them. A third click replaces your earlier pick; click a picked row to unpick it.");
+            });
         }
+        self.baseline_row(ui, ctx);
         if let (true, false, Some(p)) = (copy, self.copy.is_busy(), self.provider.clone()) {
             let keys = self.picks.ordered();
             self.copy.start(ctx, move |redactor, cancel| p.markdown(&keys, redactor, cancel));
@@ -665,10 +793,6 @@ impl ResultsView {
 
     /// "Mark as baseline": a note in the saved copy of the picked result. No recording has to be running.
     fn baseline_row(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        // nothing to mark yet: a short window shows rows instead
-        if self.picks.is_empty() && is_short(ui) {
-            return;
-        }
         let target = self.picks.keys().last().cloned();
         let target_row = target.as_ref().and_then(|k| find(&self.rows, &self.unrecorded, k));
         let label = sanitize_inline(self.mark_label.trim(), LABEL_MAX);
@@ -679,23 +803,38 @@ impl ResultsView {
             ui.add(egui::TextEdit::singleline(&mut self.mark_label).desired_width(120.0)).labelled_by(l.id);
             let ready = target_row.is_some() && !moved && !label.is_empty() && !self.marking.is_loading();
             let b = ui.add_enabled(ready, egui::Button::new("Mark picked result as baseline"));
+            // only a mark that was written is reported as made
+            let (note, hint) = if moved {
+                (format!("Cannot be a baseline. {VIEW_MOVED_REASON}"), false)
+            } else if self.marking.is_loading() {
+                ("Saving the mark\u{2026}".to_string(), false)
+            } else if let Some((_, m)) =
+                self.mark_sent.as_ref().filter(|(run, _)| target.as_ref().is_some_and(|k| k.run == *run))
+            {
+                (format!("Marked as \"baseline: {m}\"."), false)
+            } else if target_row.is_none() {
+                ("Pick a result first.".to_string(), true)
+            } else if label.eq_ignore_ascii_case("stock") {
+                ("\"stock\" declares the settings of that result to be your restored stock settings.".to_string(), true)
+            } else {
+                (String::new(), true)
+            };
             let b = b.on_hover_text(
                 "Adds the note \"baseline: <label>\" to the saved copy of the result you picked last. No recording needs to be running.",
             );
-            let b = if moved { b.on_disabled_hover_text(VIEW_MOVED_REASON) } else { b };
+            let b = if ready || note.is_empty() { b } else { b.on_disabled_hover_text(&note) };
             open = b.clicked();
-            if moved {
-                caption(ui, format!("Cannot be a baseline. {VIEW_MOVED_REASON}"));
-            } else if target_row.is_none() {
-                caption(ui, "Pick a result first.");
-            } else if label.eq_ignore_ascii_case("stock") {
-                caption(ui, "\"stock\" declares the settings of that result to be your restored stock settings.");
-            }
-            // only a mark that was written is reported as made
-            if self.marking.is_loading() {
-                caption(ui, "Saving the mark\u{2026}");
-            } else if let Some(m) = &self.mark_sent {
-                caption(ui, format!("Marked as \"baseline: {m}\"."));
+            // one line: a hint without room for it is the tooltip of the button only
+            let room = ui.available_size_before_wrap().x;
+            let text = RichText::new(note).size(theme::SIZE_CAPTION).color(tokens_of(ui).text_faint);
+            let label = egui::Label::new(text).truncate();
+            if room >= PICK_NAME_MIN {
+                ui.allocate_ui_with_layout(vec2(room, theme::BUTTON_HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(label);
+                });
+            } else if !hint {
+                ui.end_row();
+                ui.add(label);
             }
         });
         if open && let Some(row) = target_row {
@@ -704,10 +843,10 @@ impl ResultsView {
                 id: CONFIRM_ID.into(),
                 title: "Mark this result as a baseline?".into(),
                 summary: format!(
-                    "This adds the note \"baseline: {label}\" to the saved copy of {} ({}). It changes no setting and starts nothing. \
+                    "This adds the note \"baseline: {label}\" to the saved copy of {}. It changes no setting and starts nothing. \
                      Later comparisons show the result as a baseline. The label \"stock\" declares that the settings of that run are your restored stock settings. \
                      No password prompt follows.",
-                    row.test, row.date
+                    row.name()
                 ),
                 command: Some(format!("annotate: baseline: {label}")),
                 password: PasswordPrompt::None,
@@ -722,11 +861,12 @@ impl ResultsView {
     fn header(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
         let mut reload = false;
-        let loading = self.data.is_loading();
+        // the first read is shown where the table will be
+        let loading = self.data.is_loading() && self.all_rows().next().is_some();
         page_header(ui, &t, "Results", "Stored test results. Pick two to compare them.", |ui| {
             // before the button, so that it does not move while the recordings are read
             if loading {
-                ui.spinner();
+                crate::widgets::spinner(ui);
             }
             if ui.button("Refresh").on_hover_text("Read the recordings again").clicked() {
                 reload = true;
@@ -741,29 +881,29 @@ impl ResultsView {
             prose(ui, RichText::new(about).size(theme::SIZE_CAPTION).color(t.text_faint));
         }
         if ctx.state.synthetic {
-            prose(ui, RichText::new("Demo data: these recordings and results are synthetic, written for this window. None of them come from this machine.").color(t.warn));
+            let text = "Demo data: these recordings and results are synthetic; none of them come from this machine.";
+            prose(ui, RichText::new(text).size(theme::SIZE_CAPTION).color(t.info));
         }
-        ui.add_space(theme::SPACE / 2.0);
     }
 
-    /// Filters, the count and the picks: what belongs above the table.
-    fn top(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
-        let t = ctx.tokens();
-        self.filter_bar(ui, ctx);
+    /// What was left out of the list or is said about the run the user came from.
+    fn notes(&self, ui: &mut Ui, t: &Tokens) {
         for n in self.run_note.iter().chain(&self.notes) {
-            ui.label(RichText::new(sanitize_inline(n, 300)).color(t.warn));
+            prose(ui, RichText::new(sanitize_inline(n, 300)).color(t.warn));
         }
-        self.count_line(ui);
-        ui.add_space(theme::SPACE / 2.0);
-        self.selection_bar(ui, ctx);
-        ui.add_space(theme::SPACE / 2.0);
     }
 
-    /// The table (with [`Self::top`] above it when `with_top`). Returns `true` when a click completed a pair.
-    fn list(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, with_top: bool) -> bool {
-        if with_top {
-            self.top(ui, ctx);
+    /// Filters, the count and the picks: what belongs above the table. `beside`: the comparison opens beside it.
+    fn top(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, beside: bool) {
+        self.filter_bar(ui, ctx);
+        self.notes(ui, &ctx.tokens());
+        if self.loaded {
+            self.selection_bar(ui, ctx, beside);
         }
+    }
+
+    /// The table. Returns `true` when a click completed a pair.
+    fn list(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) -> bool {
         if self.table.visible_len() == 0 && (self.table.is_empty() || !self.loaded || self.data.error().is_some()) {
             self.empty_state(ui, ctx);
             return false;
@@ -846,8 +986,8 @@ impl ResultsView {
         section_heading(ui, "Comparison");
         if self.compare.is_loading() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Comparing the two runs...");
+                crate::widgets::spinner(ui);
+                ui.label("Comparing the two runs\u{2026}");
             });
             return;
         }
@@ -878,22 +1018,21 @@ impl ResultsView {
             ("Baseline", &c.baseline, &c.report.baseline, c.report.baseline_mark.as_ref()),
             ("Candidate", &c.candidate, &c.report.candidate, None),
         ];
-        card_grid(ui, 2, 250.0, 2, |ui, i| {
+        card_grid(ui, 2, 210.0, 2, |ui, i| {
             let (title, key, sum, mark) = sides[i];
-            card(ui, t, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(title).strong().color(t.accent));
-                    ui.label(RichText::new(sanitize_inline(&sum.label, 80)).strong());
-                });
+            plain_card(ui, t, |ui| {
+                // one line each, so that the two cards line up
+                ui.label(RichText::new(title).strong().color(t.accent));
+                ui.add(egui::Label::new(RichText::new(sanitize_inline(&sum.label, 80)).strong()).truncate());
                 if let Some(v) = &sum.verdict {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         verdict_chip(ui, v);
                     });
                 }
                 caption(
                     ui,
                     format!(
-                        "{} \u{b7} {}",
+                        "{} UTC \u{b7} {}",
                         format_utc_datetime(sum.span.start_ms),
                         format_seconds(sum.span.end_ms.saturating_sub(sum.span.start_ms) as f64 / 1000.0)
                     ),
@@ -905,7 +1044,7 @@ impl ResultsView {
                         None => "Hypsicare version not recorded".to_string(),
                     },
                 );
-                caption(ui, format!("recording {}", key.session));
+                caption(ui, key.session.to_string()).on_hover_text("The recording this run is in");
                 if let Some(m) = mark {
                     let stock = if m.stock { " (stock settings restored by the user)" } else { "" };
                     ui.label(
@@ -920,7 +1059,7 @@ impl ResultsView {
             caption(
                 ui,
                 format!(
-                    "The newest recording marked as stock settings before the candidate is {} (marked {}).",
+                    "The newest recording marked as stock settings before the candidate is {} (marked {} UTC).",
                     s.session,
                     format_utc_datetime(s.marked_ms)
                 ),
@@ -958,7 +1097,8 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        let rows: Vec<Vec<RichText>> = c.report.scores.iter().map(|s| score_row(t, s)).collect();
+        let rows: Vec<Vec<Fact>> =
+            c.report.scores.iter().map(|s| score_row(t, s).into_iter().map(Fact::from).collect()).collect();
         facts(ui, t, "results-scores", &["Score", "Baseline", "Candidate", "Change", "Reading"], &rows);
         ui.add_space(theme::SPACE);
     }
@@ -987,13 +1127,13 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        let rows: Vec<Vec<RichText>> = c
+        let rows: Vec<Vec<Fact>> = c
             .report
             .params
             .iter()
             .map(|p| {
                 vec![
-                    RichText::new(sanitize_inline(&p.path, 60)).monospace(),
+                    RichText::new(sanitize_inline(&p.path, 60)).monospace().into(),
                     shown(&p.baseline).into(),
                     shown(&p.candidate).into(),
                 ]
@@ -1029,17 +1169,18 @@ impl ResultsView {
         if notable.is_empty() {
             caption(ui, "No driver, kernel or firmware version differs.");
         }
-        let rows: Vec<Vec<RichText>> = notable
+        let rows: Vec<Vec<Fact>> = notable
             .iter()
             .map(|ch| {
+                let value = |v: &Option<String>| shown_with_unit(&ch.path, v);
                 vec![
-                    RichText::new(class_word(ch.class)).strong(),
-                    RichText::new(sanitize_inline(&ch.path, 70)).monospace().small(),
-                    shown(&ch.old).into(),
+                    RichText::new(class_word(ch.class)).strong().into(),
+                    Fact { text: item_name(&ch.path).into(), tip: Some(sanitize_inline(&ch.path, 200)) },
+                    value(&ch.old).into(),
                     if matches!(ch.kind, hypsicare_analyze::inventory::ChangeKind::Changed) {
-                        shown(&ch.new).into()
+                        value(&ch.new).into()
                     } else {
-                        format!("{}: {}", kind_word(ch.kind), shown(&ch.new)).into()
+                        format!("{}: {}", kind_word(ch.kind), value(&ch.new)).into()
                     },
                 ]
             })
@@ -1079,10 +1220,7 @@ impl ResultsView {
 
     fn graphs_section(&self, ui: &mut Ui, t: &Tokens, c: &Comparison, prefs: UnitPrefs) {
         section_heading(ui, "Side by side");
-        caption(
-            ui,
-            "Each graph starts at the beginning of its run; the time axis counts back from the end of the run. Both sides share one value axis.",
-        );
+        caption(ui, "Time since the start of each run. Both sides share one value axis.");
         for g in &c.graphs {
             self.graph_pair(ui, t, c, g, prefs);
             ui.add_space(theme::SPACE);
@@ -1134,9 +1272,9 @@ impl ResultsView {
                     TimeGraph::new(("results-graph", g.title, title), g.title, drawn, (0.0, len))
                         .height(92.0)
                         .y_axis(YAxis::Fixed(lo, hi))
-                        .gap_threshold_ms((len / 48.0 * 2.5).max(5000.0))
+                        .gap_threshold_ms(g.gap_ms)
                         .sync_group(SYNC)
-                        .x_labels(XLabels::RelativeToNow(len))
+                        .x_labels(XLabels::SinceStart)
                         .prefs(prefs)
                         .show(ui);
                     for (label, m) in missing {
@@ -1157,14 +1295,14 @@ impl ResultsView {
             ui.add_space(theme::SPACE);
             return;
         }
-        let rows: Vec<Vec<RichText>> = c
+        let rows: Vec<Vec<Fact>> = c
             .report
             .metrics
             .iter()
             .take(10)
             .map(|m| {
                 vec![
-                    RichText::new(sanitize_inline(&m.metric.0, 60)).monospace().small(),
+                    RichText::new(sanitize_inline(&m.metric.0, 60)).monospace().small().into(),
                     format_value(m.unit, m.baseline.avg, prefs).into(),
                     format_value(m.unit, m.candidate.avg, prefs).into(),
                     percent(m.mean_percent).into(),
@@ -1238,22 +1376,75 @@ fn score_row(t: &Tokens, s: &ScoreDelta) -> Vec<RichText> {
     ]
 }
 
+/// A card in a [`card_grid`], whose cells would stretch the words of a wrapped line over the whole width.
+fn plain_card(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) {
+    card(ui, t, |ui| ui.with_layout(Layout::top_down(Align::Min), add));
+}
+
+/// A cell of [`facts`]: its text and what it says when pointed at.
+struct Fact {
+    text: RichText,
+    tip: Option<String>,
+}
+
+impl<T: Into<RichText>> From<T> for Fact {
+    fn from(text: T) -> Self {
+        Self { text: text.into(), tip: None }
+    }
+}
+
+impl Fact {
+    fn show(&self, ui: &mut Ui) {
+        let label = ui.add(egui::Label::new(self.text.clone()).wrap());
+        if let Some(tip) = &self.tip {
+            label.on_hover_text(tip);
+        }
+    }
+}
+
+/// The widths of columns whose widest cells are `natural` points wide, over `room` points: what is spare is
+/// shared equally, and where they do not fit the widest give way first. `None` when a column would get
+/// narrower than [`FACT_MIN`].
+fn column_widths(natural: &[f32], room: f32) -> Option<Vec<f32>> {
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut left = room;
+    for (i, w) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - i) as f32;
+        if *w > share {
+            return (share >= FACT_MIN).then(|| natural.iter().map(|w| w.min(share)).collect());
+        }
+        left -= w;
+    }
+    let spare = left.max(0.0) / natural.len().max(1) as f32;
+    Some(natural.iter().map(|w| w + spare).collect())
+}
+
 /// A table of the comparison: a grid where the columns have room, and one block of "column: value" lines per
 /// row where they do not. The first cell of a row names it.
-fn facts(ui: &mut Ui, t: &Tokens, id: &str, headers: &[&str], rows: &[Vec<RichText>]) {
-    let n = headers.len();
-    let gap = 14.0;
-    let width = ui.available_width();
-    if width >= n as f32 * 100.0 {
-        let column = (width - gap * (n as f32 - 1.0)) / n as f32;
-        egui::Grid::new(id).striped(true).num_columns(n).spacing([gap, 4.0]).max_col_width(column).show(ui, |ui| {
-            for h in headers {
-                ui.label(RichText::new(*h).strong().color(t.text_dim));
-            }
-            ui.end_row();
-            for row in rows {
-                for value in row {
-                    ui.add(egui::Label::new(value.clone()).wrap());
+fn facts(ui: &mut Ui, t: &Tokens, id: &str, headers: &[&str], rows: &[Vec<Fact>]) {
+    let gap = 12.0;
+    let heads: Vec<Fact> = headers.iter().map(|h| RichText::new(*h).strong().color(t.text_dim).into()).collect();
+    let wide = |c: Option<&Fact>| {
+        c.map_or(0.0, |c| {
+            let text = egui::WidgetText::from(c.text.clone());
+            text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Body).size().x.ceil()
+        })
+    };
+    let natural: Vec<f32> =
+        (0..headers.len()).map(|i| rows.iter().map(|r| wide(r.get(i))).fold(wide(heads.get(i)), f32::max)).collect();
+    let room = ui.available_width() - gap * (headers.len() as f32 - 1.0);
+    if let Some(widths) = column_widths(&natural, room) {
+        let widest = widths.iter().copied().fold(0.0, f32::max);
+        let grid = egui::Grid::new(id).striped(true).num_columns(headers.len()).spacing([gap, 4.0]);
+        grid.max_col_width(widest).show(ui, |ui| {
+            for row in std::iter::once(&heads).chain(rows) {
+                for (fact, width) in row.iter().zip(&widths) {
+                    let size = vec2(*width, ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(*width);
+                        fact.show(ui);
+                    });
                 }
                 ui.end_row();
             }
@@ -1263,13 +1454,13 @@ fn facts(ui: &mut Ui, t: &Tokens, id: &str, headers: &[&str], rows: &[Vec<RichTe
     for (index, row) in rows.iter().enumerate() {
         let mut cells = row.iter().zip(headers);
         if let Some((name, _)) = cells.next() {
-            ui.label(name.clone().strong());
+            ui.label(name.text.clone().strong());
         }
         ui.indent((id, index), |ui| {
             for (value, header) in cells {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("{header}:")).color(t.text_dim));
-                    ui.label(value.clone());
+                    value.show(ui);
                 });
             }
         });
@@ -1296,26 +1487,17 @@ fn value_range<'a>(series: impl Iterator<Item = &'a GraphSeries>, unit: Unit) ->
         return (0.0, 1.0);
     }
     let pad = ((hi - lo) * 0.08).max(if hi.abs() > 1.0 { hi.abs() * 0.01 } else { 0.1 });
-    let zero = matches!(unit, Unit::Watts | Unit::Count);
+    if unit == Unit::Count {
+        // whole numbers: no axis of tenths of an event
+        return (0.0, (hi + pad).max(4.0));
+    }
+    let zero = unit == Unit::Watts;
     (if zero { 0.0_f64.min(lo) } else { lo - pad }, hi + pad)
 }
 
 impl View for ResultsView {
     fn id(&self) -> ViewId {
         ViewId::Results
-    }
-
-    fn accepts_global_search(&self) -> bool {
-        true
-    }
-
-    fn set_global_search(&mut self, query: &str, _ctx: &mut ViewCtx<'_>) {
-        self.tstate.filter = query.chars().take(200).collect();
-        self.refilter();
-    }
-
-    fn global_search_text(&self) -> Option<String> {
-        Some(self.tstate.filter.clone())
     }
 
     fn on_show(&mut self, ctx: &mut ViewCtx<'_>) {
@@ -1381,11 +1563,11 @@ impl View for ResultsView {
                 (label.is_empty(), self.mark_target.take(), self.provider.clone())
             {
                 let l = label.clone();
+                self.mark_sent = Some((key.run.clone(), label));
                 self.marked_key = Some(key.clone());
                 self.marking.start(&ctx.services.jobs, "results-mark-baseline", move |cancel| {
                     p.mark_baseline(&key, started, &l, cancel)
                 });
-                self.mark_sent = Some(label);
             }
         }
 
@@ -1395,23 +1577,33 @@ impl View for ResultsView {
         let beside = MasterDetail::new("results", None).panel_width(panel).side_by_side(width);
         let min_height = if beside { 420.0 } else { 560.0 };
         page_scroll(ui, "results-page", min_height, |ui| {
+            ui.add_space(theme::SPACE);
             self.header(ui, ctx);
+            if self.nothing_stored() {
+                self.notes(ui, &ctx.tokens());
+                self.empty_state(ui, ctx);
+                return;
+            }
             if self.picks.len() < 2 {
+                self.top(ui, ctx, beside);
                 // a click that completes the pair opens the comparison where it takes the page
-                if self.list(ui, ctx, true) {
+                if self.list(ui, ctx) {
                     open_details(ui.ctx(), "results");
                 }
                 return;
             }
             if beside {
-                self.top(ui, ctx);
+                self.top(ui, ctx, beside);
             }
             let name = format!("comparison with {}", self.pick_text(self.picks.candidate()));
             let t = ctx.tokens();
             let spec = MasterDetail::new("results", Some(&name)).panel_width(panel);
             master_detail(ui, &t, spec, |ui, pane, ctl| match pane {
                 Pane::List => {
-                    if self.list(ui, ctx, !beside) {
+                    if !beside {
+                        self.top(ui, ctx, beside);
+                    }
+                    if self.list(ui, ctx) {
                         ctl.open();
                     }
                 }
@@ -1469,6 +1661,46 @@ mod tests {
         assert_eq!(row[4], "not comparable (higher is better)");
         s.not_comparable = false;
         assert_eq!(text(&s)[4], "unchanged (higher is better)");
+    }
+
+    #[test]
+    fn columns_share_spare_room_and_the_widest_give_way_first() {
+        assert_eq!(column_widths(&[50.0, 100.0], 170.0), Some(vec![60.0, 110.0]));
+        // five columns in the 450 points of the panel at 1280: the short ones stay whole
+        let w = column_widths(&[62.0, 80.0, 80.0, 135.0, 150.0], 402.0).expect("a grid");
+        assert_eq!(w, [62.0, 80.0, 80.0, 90.0, 90.0]);
+        assert_eq!(column_widths(&[62.0, 80.0, 80.0, 135.0, 150.0], 320.0), None);
+        assert_eq!(column_widths(&[], 100.0), Some(vec![]));
+    }
+
+    #[test]
+    fn inventory_entries_have_words_and_name_the_item_they_are_about() {
+        for (path, name) in [
+            ("kernel.release", "Kernel version"),
+            ("bios.new_field", "bios.new_field"),
+            ("gpus[0000:01:00.0].driver.nvidia_driver_version", "NVIDIA driver version (0000:01:00.0)"),
+            ("pci_devices[0000:01:00.0].link.current_width", "PCI link width (0000:01:00.0)"),
+            ("memory.modules[DIMM 1]", "Memory module (DIMM 1)"),
+            // two drives of one model differ at the end only
+            (
+                "drives[Samsung SSD 990 PRO with Heatsink 2TB S7HENJ0W123456].firmware_rev",
+                "Drive firmware (Samsung SSD 990 PRO with Heatsink 2TB S7HENJ0W123456)",
+            ),
+        ] {
+            assert_eq!(item_name(path), name);
+        }
+        assert!(ITEM_WORDS.is_sorted(), "in order, so that an entry is easy to find");
+    }
+
+    #[test]
+    fn inventory_values_carry_their_unit() {
+        let value = |path: &str, v: &str| shown_with_unit(path, &Some(v.to_string()));
+        assert_eq!(value("memory.modules[A2].configured_speed_mts", "4800"), "4800 MT/s");
+        assert_eq!(value("memory.modules[A2].size_bytes", "17179869184"), "16.0 GiB");
+        assert_eq!(value("pci_devices[0000:01:00.0].link.current_width", "8"), "8");
+        // a state stays a state
+        assert_eq!(value("memory.modules[A2].speed_mts", "<unavailable: Error>"), "<unavailable: Error>");
+        assert_eq!(shown_with_unit("memory.modules[A2].size_bytes", &None), "(not set)");
     }
 
     #[test]

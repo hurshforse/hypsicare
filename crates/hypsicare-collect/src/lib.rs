@@ -38,6 +38,7 @@ pub mod hwmon;
 pub mod memory;
 pub mod net;
 pub mod process;
+pub(crate) mod procfs;
 pub mod sampler;
 #[cfg(test)]
 pub(crate) mod testutil;
@@ -54,4 +55,5 @@ pub use net::{NetCollector, NetIfInfo};
 pub use process::{
     CgroupInfo, CgroupKind, ProcessCollector, ProcessFilter, ProcessInfo, ProcessOptions, ProcessSnapshot,
 };
+pub use procfs::raise_open_file_limit;
 pub use sampler::{Batch, CollectorOverhead, OverheadSnapshot, Sampler, SamplerConfig, SamplerHandle};

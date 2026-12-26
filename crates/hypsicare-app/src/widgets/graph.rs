@@ -2,7 +2,7 @@
 //!
 //! Rules of the design (UI_DESIGN section 3): a gap is a *break*, drawn with a faint hatched band, never a
 //! line to zero. A graph never turns a missing sample into a number. The pure geometry ([`segment`],
-//! [`line_segments`], [`hatch_lines`], [`nice_ticks`]) is separated from drawing so it is unit-tested.
+//! [`line_segments`], [`hatch_lines`], [`value_ticks`]) is separated from drawing so it is unit-tested.
 //!
 //! Interaction: drag with the primary button to brush a range (the response reports it on release),
 //! `Ctrl`+scroll zooms around the pointer, horizontal scroll or a secondary-button drag pans, a double
@@ -226,30 +226,103 @@ pub fn hatch_lines(rect: Rect, spacing: f32) -> Vec<[Pos2; 2]> {
     out
 }
 
-/// "Nice" tick values covering `[lo, hi]`, about `target` of them.
+/// How the values of one axis are written: all its labels share a unit, chosen for its largest value.
+#[derive(Debug, Clone, Copy)]
+struct AxisUnit {
+    /// The value of one shown unit.
+    per: f64,
+    /// Added to the shown number (degrees Fahrenheit).
+    plus: f64,
+    suffix: &'static str,
+    /// Steps of more than one unit are powers of two.
+    binary: bool,
+}
+
+/// The unit for an axis whose largest value is `most`.
+fn axis_unit(unit: Unit, most: f64, prefs: UnitPrefs) -> AxisUnit {
+    const KI: f64 = 1024.0;
+    let pick = |units: &[(f64, &'static str)]| {
+        let (per, suffix) = units.iter().copied().find(|(per, _)| most >= *per).unwrap_or(units[units.len() - 1]);
+        AxisUnit { per, plus: 0.0, suffix, binary: false }
+    };
+    let one = |suffix| pick(&[(1.0, suffix)]);
+    match unit {
+        Unit::Percent => one("%"),
+        Unit::Hertz => pick(&[(1e9, " GHz"), (1e6, " MHz"), (1e3, " kHz"), (1.0, " Hz")]),
+        Unit::Celsius if prefs.fahrenheit => AxisUnit { per: 5.0 / 9.0, plus: 32.0, suffix: " \u{b0}F", binary: false },
+        Unit::Celsius => one(" \u{b0}C"),
+        Unit::Watts => one(" W"),
+        Unit::Volts => one(" V"),
+        Unit::Amps => one(" A"),
+        Unit::Rpm => one(" RPM"),
+        Unit::Bytes => AxisUnit {
+            binary: true,
+            ..pick(&[(KI.powi(4), " TiB"), (KI.powi(3), " GiB"), (KI.powi(2), " MiB"), (KI, " KiB"), (1.0, " B")])
+        },
+        Unit::BytesPerSec => AxisUnit {
+            binary: true,
+            ..pick(&[(KI.powi(3), " GiB/s"), (KI.powi(2), " MiB/s"), (KI, " KiB/s"), (1.0, " B/s")])
+        },
+        Unit::BitsPerSec => pick(&[(1e9, " Gbit/s"), (1e6, " Mbit/s"), (1e3, " kbit/s"), (1.0, " bit/s")]),
+        Unit::CountPerSec if most >= 1e4 => pick(&[(1e6, " M/s"), (1e3, " k/s")]),
+        Unit::CountPerSec => one(" /s"),
+        Unit::Seconds if most >= 7200.0 => pick(&[(3600.0, " h")]),
+        Unit::Seconds if most >= 120.0 => pick(&[(60.0, " min")]),
+        Unit::Seconds => pick(&[(1.0, " s"), (1e-3, " ms")]),
+        Unit::Millis => one(" ms"),
+        Unit::Count | Unit::None | Unit::Unknown if most >= 1e4 => pick(&[(1e6, " M"), (1e3, " k")]),
+        Unit::Count | Unit::None | Unit::Unknown | Unit::Ratio => one(""),
+    }
+}
+
+/// The smallest step of `least` or more that reads well: 1, 2 or 5 times a power of ten (also 25, 250, ... and with
+/// `quarters` 2.5 and 0.25), or a power of two for `binary` units from one unit up.
 #[must_use]
-pub fn nice_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
-    if !(lo.is_finite() && hi.is_finite()) || hi <= lo || target == 0 {
+pub fn nice_step(least: f64, binary: bool, quarters: bool) -> f64 {
+    if binary && least > 1.0 {
+        return 2f64.powf((least.log2() - 1e-9).ceil());
+    }
+    let mag = 10f64.powf(least.log10().floor());
+    let steps = [1.0, 2.0, if quarters || mag >= 10.0 { 2.5 } else { 5.0 }, 5.0];
+    steps.iter().map(|m| m * mag).find(|step| *step >= least * (1.0 - 1e-9)).unwrap_or(10.0 * mag)
+}
+
+/// The room a value label gets on the axis at least, in points, before the step between them grows.
+const LABEL_PITCH: f32 = 22.0;
+/// Where that leaves less than two labels, a step finer: a line of text and a little air. The last one also allows
+/// quarters, so that a plot four times as high always gets two.
+const TIGHT_PITCHES: [f32; 2] = [17.0, 9.0];
+
+/// The values of the horizontal grid lines from `lo` to `hi` on a plot `height` points high, lowest first, with
+/// their labels: round numbers in the unit shown, without decimals that say nothing.
+#[must_use]
+pub fn value_ticks(unit: Unit, lo: f64, hi: f64, height: f32, prefs: UnitPrefs) -> Vec<(f64, String)> {
+    if !(lo.is_finite() && hi.is_finite()) || hi <= lo || height <= 0.0 {
         return Vec::new();
     }
-    let raw = (hi - lo) / target as f64;
-    let mag = 10f64.powf(raw.log10().floor());
-    let norm = raw / mag;
-    let step = mag
-        * if norm < 1.5 {
-            1.0
-        } else if norm < 3.5 {
-            2.0
-        } else if norm < 7.5 {
-            5.0
-        } else {
-            10.0
-        };
-    let mut v = (lo / step).ceil() * step;
+    let u = axis_unit(unit, lo.abs().max(hi.abs()), prefs);
+    let (from, to) = (lo / u.per + u.plus, hi / u.per + u.plus);
     let mut out = Vec::new();
-    while v <= hi + step * 1e-9 && out.len() < 64 {
-        out.push(v);
-        v += step;
+    for pitch in [LABEL_PITCH].into_iter().chain(TIGHT_PITCHES) {
+        let step = nice_step((to - from) * f64::from((pitch / height).min(1.0)), u.binary, pitch == TIGHT_PITCHES[1]);
+        if !(step.is_finite() && step > 0.0) {
+            break;
+        }
+        let decimals = (0..6_i32).find(|d| {
+            let whole = step * 10f64.powi(*d);
+            (whole - whole.round()).abs() < 1e-6 * whole
+        });
+        let first = (from / step - 1e-9).ceil();
+        out = (0..64)
+            .map(|i| (first + f64::from(i)) * step)
+            .take_while(|v| *v <= to + step * 1e-9)
+            // a rounding error must not write "-0"
+            .map(|v| if v.abs() < step * 1e-6 { 0.0 } else { v })
+            .map(|v| ((v - u.plus) * u.per, format!("{v:.*}{}", decimals.unwrap_or(6) as usize, u.suffix)))
+            .collect();
+        if out.len() >= 2 {
+            break;
+        }
     }
     out
 }
@@ -349,9 +422,14 @@ pub enum YAxis {
 pub enum XLabels {
     /// Relative to `now_ms`: `-5 min` ... `now`.
     RelativeToNow(f64),
+    /// Time since the start, for a graph whose x runs from 0 to the length of a run in ms: `0 s`, `1 min`, `2 min`.
+    SinceStart,
     /// UTC clock time.
     Utc,
 }
+
+/// The room left of the plot for the value labels. The lanes of the Timeline line up with it.
+const LEFT_PAD: f32 = 54.0;
 
 /// A time-series graph.
 pub struct TimeGraph<'a> {
@@ -491,7 +569,7 @@ impl<'a> TimeGraph<'a> {
             view = (self.x_range.0, self.x_range.0 + 1000.0);
         }
 
-        let (left_pad, bottom_pad) = if self.axes { (54.0, 18.0) } else { (0.0, 0.0) };
+        let (left_pad, bottom_pad) = if self.axes { (LEFT_PAD, 18.0) } else { (0.0, 0.0) };
         let plot = Rect::from_min_max(
             pos2(outer.left() + left_pad, outer.top() + 2.0),
             pos2(outer.right() - 4.0 * f32::from(u8::from(self.axes)), outer.bottom() - bottom_pad),
@@ -659,24 +737,29 @@ impl<'a> TimeGraph<'a> {
         let t = th.tokens;
         let font = FontId::proportional(theme::SIZE_CAPTION);
         let unit = self.series.first().map_or(Unit::None, |s| s.unit);
-        // from the top down: the top label sits on the edge of the graph and is moved inwards rather than cut
-        // off, and in a low graph the label it then covers is left out (its line stays)
+        let ticks = value_ticks(unit, m.y.0, m.y.1, m.rect.height(), self.prefs);
+        // labels wider than their margin are written smaller rather than cut off
+        let widest = ticks.iter().fold(0.0_f32, |w, (_, text)| {
+            w.max(painter.layout_no_wrap(text.clone(), font.clone(), t.text_faint).size().x)
+        });
+        let fit = ((LEFT_PAD - 4.0) / widest.max(1.0)).min(1.0);
+        let small = FontId::proportional(theme::SIZE_CAPTION * fit);
+        // From the top down. The labels at the two edges are moved inwards, so that neither is cut off or runs into
+        // the row of times; one that is then too close to the last is left out (its line stays).
         let mut above = f32::NEG_INFINITY;
-        for v in nice_ticks(m.y.0, m.y.1, 4).into_iter().rev() {
+        for (v, text) in ticks.into_iter().rev() {
             let y = m.sy(v);
-            if y < m.rect.top() || y > m.rect.bottom() {
-                continue;
-            }
             painter.line_segment(
                 [pos2(m.rect.left(), y), pos2(m.rect.right(), y)],
                 Stroke::new(1.0, Theme::alpha(t.line, 160)),
             );
-            let label = painter.layout_no_wrap(short_value(unit, v, self.prefs), font.clone(), t.text_faint);
-            let centre = y.max(m.rect.top() - 2.0 + label.size().y / 2.0);
-            if centre - above < label.size().y * 0.75 {
+            let label = painter.layout_no_wrap(text, small.clone(), t.text_faint);
+            let half = label.size().y / 2.0;
+            let centre = y.min(m.rect.bottom() + 2.0 - half).max(m.rect.top() - 2.0 + half);
+            if centre - half < above + 4.0 {
                 continue;
             }
-            above = centre;
+            above = centre + half;
             let at = Align2::RIGHT_CENTER.anchor_size(pos2(m.rect.left() - 4.0, centre), label.size());
             painter.galley(at.min, label, t.text_faint);
         }
@@ -691,6 +774,7 @@ impl<'a> TimeGraph<'a> {
             let text = match self.x_labels {
                 XLabels::Utc => format_utc_clock(tick as i64),
                 XLabels::RelativeToNow(now) => relative_label(tick - now),
+                XLabels::SinceStart => since_start_label(tick),
             };
             labels.push((x, painter.layout_no_wrap(text, font.clone(), t.text_faint)));
         }
@@ -753,17 +837,25 @@ impl<'a> TimeGraph<'a> {
 }
 
 /// The times of the vertical grid lines from `lo` to `hi`, oldest first. Clock labels sit on round clock times;
-/// labels relative to now sit whole steps back from now, so that they read the same whenever they are drawn.
+/// labels relative to now sit whole steps back from now, so that they read the same whenever they are drawn; those of
+/// a run count from its start.
 fn time_ticks(lo: f64, hi: f64, step: f64, labels: XLabels) -> Vec<f64> {
     if !(step > 0.0 && lo.is_finite() && hi.is_finite()) {
         return Vec::new();
     }
     let anchor = match labels {
-        XLabels::Utc => 0.0,
+        XLabels::Utc | XLabels::SinceStart => 0.0,
         XLabels::RelativeToNow(now) => now,
     };
     let first = anchor + ((lo - anchor) / step).ceil() * step;
     (0..64).map(|i| first + f64::from(i) * step).take_while(|t| *t <= hi).collect()
+}
+
+/// A span of whole seconds in as many units as it takes to be exact: `45 s`, `2 min`, `2 min 30 s`, `1 h 30 min`.
+fn span_label(secs: u64) -> String {
+    let parts = [(secs / 86_400, "d"), (secs % 86_400 / 3600, "h"), (secs % 3600 / 60, "min"), (secs % 60, "s")];
+    let text: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n} {unit}")).collect();
+    if text.is_empty() { "0 s".to_string() } else { text.join(" ") }
 }
 
 fn relative_label(delta_ms: f64) -> String {
@@ -771,22 +863,12 @@ fn relative_label(delta_ms: f64) -> String {
     if s.abs() < 1.0 {
         return "now".to_string();
     }
-    let a = s.abs();
-    let sign = if s < 0.0 { "-" } else { "+" };
-    if a < 120.0 {
-        format!("{sign}{a:.0} s")
-    } else if a < 7200.0 {
-        format!("{sign}{:.0} min", a / 60.0)
-    } else {
-        format!("{sign}{:.0} h", a / 3600.0)
-    }
+    format!("{}{}", if s < 0.0 { "-" } else { "+" }, span_label(s.abs() as u64))
 }
 
-fn short_value(unit: Unit, v: f64, prefs: UnitPrefs) -> String {
-    match unit {
-        Unit::Percent => format!("{v:.0}%"),
-        _ => format_value(unit, v, prefs),
-    }
+fn since_start_label(ms: f64) -> String {
+    let s = (ms / 1000.0).round();
+    format!("{}{}", if s < 0.0 { "-" } else { "" }, span_label(s.abs() as u64))
 }
 
 /// The hover text for one series at time `t`: the nearest value, or the data state if `t` is in a gap.
@@ -847,6 +929,7 @@ fn readout(
     let head = match xl {
         XLabels::Utc => format!("{} UTC", format_utc_clock(t as i64)),
         XLabels::RelativeToNow(now) => format!("{} ({} UTC)", relative_label(t - now), format_utc_clock(t as i64)),
+        XLabels::SinceStart => format!("{} after the start", since_start_label(t)),
     };
     ui.label(RichText::new(head).color(tk.text_dim).size(theme::SIZE_CAPTION));
     for s in series.iter().take(40) {
@@ -980,11 +1063,75 @@ mod tests {
 
     #[test]
     fn ticks_are_nice() {
-        let t = nice_ticks(0.0, 100.0, 4);
-        assert_eq!(t, vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
-        assert!(nice_ticks(5.0, 5.0, 4).is_empty());
-        assert!(nice_ticks(f64::NAN, 1.0, 4).is_empty());
+        let labels = |unit, lo, hi, height| -> Vec<String> {
+            value_ticks(unit, lo, hi, height, UnitPrefs::default()).into_iter().map(|t| t.1).collect()
+        };
+        assert_eq!(labels(Unit::Percent, 0.0, 100.0, 120.0), ["0%", "20%", "40%", "60%", "80%", "100%"]);
+        assert_eq!(labels(Unit::Percent, 0.0, 100.0, 95.0), ["0%", "25%", "50%", "75%", "100%"]);
+        assert_eq!(labels(Unit::Percent, 0.0, 100.0, 60.0), ["0%", "50%", "100%"]);
+        assert_eq!(labels(Unit::Percent, 0.0, 100.0, 34.0), ["0%", "100%"]);
+        assert_eq!(labels(Unit::Percent, 0.0, 0.5, 60.0), ["0.0%", "0.2%", "0.4%"], "small shares keep decimals");
+        assert_eq!(labels(Unit::Celsius, 69.0, 92.0, 80.0), ["70 \u{b0}C", "80 \u{b0}C", "90 \u{b0}C"]);
+        assert_eq!(labels(Unit::Celsius, 54.0, 57.5, 34.0).len(), 2, "never one label alone");
+        assert_eq!(labels(Unit::Watts, 0.0, 311.0, 80.0), ["0 W", "100 W", "200 W", "300 W"]);
+        assert_eq!(labels(Unit::Hertz, 0.0, 4.9e9, 60.0), ["0 GHz", "2 GHz", "4 GHz"]);
+        assert_eq!(labels(Unit::Volts, 1.18, 1.23, 60.0), ["1.18 V", "1.20 V", "1.22 V"]);
+        assert!(labels(Unit::Percent, 5.0, 5.0, 60.0).is_empty() && labels(Unit::None, f64::NAN, 1.0, 60.0).is_empty());
         assert_eq!(time_tick_step_ms(300_000.0, 3), 120_000.0);
+    }
+
+    #[test]
+    fn byte_axes_step_in_powers_of_two_and_share_one_unit() {
+        let gib = 1024f64.powi(3);
+        let labels = |unit, hi, height| -> Vec<String> {
+            value_ticks(unit, 0.0, hi, height, UnitPrefs::default()).into_iter().map(|t| t.1).collect()
+        };
+        assert_eq!(labels(Unit::Bytes, 32.0 * gib, 100.0), ["0 GiB", "8 GiB", "16 GiB", "24 GiB", "32 GiB"]);
+        assert_eq!(labels(Unit::Bytes, 10.0 * gib, 80.0), ["0 GiB", "4 GiB", "8 GiB"]);
+        assert_eq!(labels(Unit::Bytes, 1.6 * gib, 80.0), ["0.0 GiB", "0.5 GiB", "1.0 GiB", "1.5 GiB"]);
+        assert_eq!(labels(Unit::BytesPerSec, 900.0 * 1024.0, 80.0), ["0 KiB/s", "256 KiB/s", "512 KiB/s", "768 KiB/s"]);
+    }
+
+    #[test]
+    fn a_fahrenheit_axis_has_round_fahrenheit_numbers() {
+        let ticks = value_ticks(Unit::Celsius, 20.0, 60.0, 80.0, UnitPrefs { fahrenheit: true });
+        assert_eq!(
+            ticks.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(),
+            ["80 \u{b0}F", "100 \u{b0}F", "120 \u{b0}F", "140 \u{b0}F"]
+        );
+        assert!((ticks[1].0 - 37.777).abs() < 0.01, "drawn where 100 degrees are");
+    }
+
+    #[test]
+    fn value_labels_are_distinct_and_apart_on_every_axis() {
+        let units = [
+            Unit::Percent,
+            Unit::Hertz,
+            Unit::Celsius,
+            Unit::Watts,
+            Unit::Volts,
+            Unit::Bytes,
+            Unit::BytesPerSec,
+            Unit::BitsPerSec,
+            Unit::Count,
+            Unit::CountPerSec,
+            Unit::Seconds,
+        ];
+        for unit in units {
+            // the lowest plot with an axis is about 36 points high (Hypsi Bench); under that, one label will do
+            for (height, least) in [(24.0, 1), (36.0, 2), (60.0, 2), (90.0, 2), (140.0, 2), (300.0, 2)] {
+                for k in 0..60 {
+                    let hi = 0.013 * 1.9f64.powi(k);
+                    for lo in [0.0, hi * 0.31, hi * 0.93] {
+                        let ticks = value_ticks(unit, lo, hi, height, UnitPrefs::default());
+                        let what = format!("{unit:?} {lo}..{hi} on {height}: {ticks:?}");
+                        assert!(ticks.len() >= least && ticks.len() <= 15, "{what}");
+                        assert!(ticks.windows(2).all(|w| w[0].1 != w[1].1 && w[0].0 < w[1].0), "{what}");
+                        assert!(ticks.iter().all(|t| t.0 >= lo - hi * 1e-6 && t.0 <= hi * (1.0 + 1e-6)), "{what}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1036,10 +1183,39 @@ mod tests {
         let now = 1_700_000_037_413.0;
         let ticks = time_ticks(now - 300_000.0, now, 60_000.0, XLabels::RelativeToNow(now));
         let text: Vec<String> = ticks.iter().map(|t| relative_label(t - now)).collect();
-        assert_eq!(text, ["-5 min", "-4 min", "-3 min", "-2 min", "-60 s", "now"]);
+        assert_eq!(text, ["-5 min", "-4 min", "-3 min", "-2 min", "-1 min", "now"]);
         // clock labels stay on round clock times
         let utc = time_ticks(now - 300_000.0, now, 60_000.0, XLabels::Utc);
         assert!(utc.iter().all(|t| t % 60_000.0 == 0.0), "{utc:?}");
+    }
+
+    #[test]
+    fn time_labels_are_exact_and_distinct_for_every_step() {
+        for target in 1..=20 {
+            for span in [5e3, 6e4, 3e5, 3.6e6, 7.2e6, 8.64e7, 1e9] {
+                let step = time_tick_step_ms(span, target);
+                for labels in [XLabels::RelativeToNow(1e12), XLabels::SinceStart] {
+                    let hi = if labels == XLabels::SinceStart { span } else { 1e12 };
+                    let text: Vec<String> = time_ticks(hi - span, hi, step, labels)
+                        .iter()
+                        .map(|t| {
+                            if labels == XLabels::SinceStart { since_start_label(*t) } else { relative_label(t - 1e12) }
+                        })
+                        .collect();
+                    let unique: std::collections::BTreeSet<&String> = text.iter().collect();
+                    assert_eq!(unique.len(), text.len(), "{step}: {text:?}");
+                }
+            }
+        }
+        assert_eq!(relative_label(-150_000.0), "-2 min 30 s");
+        assert_eq!(relative_label(-5_400_000.0), "-1 h 30 min");
+    }
+
+    #[test]
+    fn a_finished_run_counts_from_its_start() {
+        let ticks = time_ticks(0.0, 130_000.0, 60_000.0, XLabels::SinceStart);
+        let text: Vec<String> = ticks.iter().map(|t| since_start_label(*t)).collect();
+        assert_eq!(text, ["0 s", "1 min", "2 min"]);
     }
 
     #[test]

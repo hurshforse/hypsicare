@@ -161,7 +161,7 @@ fn a_bad_interval_gets_an_inline_error_and_disables_saving() {
     let mut h = harness(fixture(recording(), Section::Recorder));
     until(&mut h, "form loaded", |h| h.query_by_label("Sampling interval").is_some());
     replace_text(&mut h, "Sampling interval", "5");
-    assert!(has_text(&h, "need attention"), "{:?}", texts(&h));
+    assert!(has_text(&h, "needs attention"), "{:?}", texts(&h));
     assert!(disabled(&h, "Save"));
     assert!(h.state().demo.calls().is_empty(), "nothing is saved while the form is invalid");
 }
@@ -198,6 +198,32 @@ fn a_problem_in_the_recorder_table_is_shown_not_swallowed() {
     fx.demo.set_recorder_problem(Some("interval_ms: not a number".into()));
     let mut h = harness(fx);
     until(&mut h, "problem shown", |h| has_text(h, "interval_ms: not a number"));
+}
+
+/// The recorder does not start with such a file, so the defaults that are shown must be savable as they are.
+#[test]
+fn an_invalid_recorder_table_can_be_repaired_by_saving_what_is_shown() {
+    let not_running = || FakeRecorder::new(RecorderStatus::NotRecording);
+    for (rec, button) in [(not_running(), "Save"), (recording(), "Save"), (recording(), "Save and apply now")] {
+        let fx = fixture(rec, Section::Recorder);
+        fx.demo.set_recorder_problem(Some("interval_ms: not a number".into()));
+        fx.demo.set_fail_saves(true);
+        let mut h = harness(fx);
+        until(&mut h, "problem shown", |h| has_text(h, "interval_ms: not a number"));
+        assert!(!has_text(&h, "unsaved changes") && disabled(&h, "Revert"), "the user has edited nothing");
+        assert!(!disabled(&h, button), "{button}");
+        h.get_by_role_and_label(Role::Button, button).click();
+        until(&mut h, "failure shown", |h| has_text(h, "demo provider was told to fail"));
+        assert!(has_text(&h, "interval_ms: not a number") && !disabled(&h, button), "{button}: still not repaired");
+
+        h.state().demo.set_fail_saves(false);
+        h.get_by_role_and_label(Role::Button, button).click();
+        until(&mut h, "saved", |h| has_text(h, "Saved in config.toml."));
+        let written = h.state().demo.calls().iter().filter(|c| *c == "save_recorder").count();
+        assert_eq!(written, 2, "{button}: the save that failed and this one");
+        assert!(!has_text(&h, "interval_ms: not a number"), "{button}: the file is valid now");
+        assert!(disabled(&h, "Save"), "{button}: nothing is left to save");
+    }
 }
 
 #[test]
@@ -294,6 +320,19 @@ fn a_privacy_policy_edit_is_saved_through_the_provider() {
 }
 
 #[test]
+fn an_invalid_privacy_table_can_be_repaired_by_saving_what_is_shown() {
+    let fx = fixture(recording(), Section::Privacy);
+    fx.demo.set_privacy_problem(Some("[privacy] must be a table; defaults are shown".into()));
+    let mut h = harness(fx);
+    until(&mut h, "problem shown", |h| has_text(h, "[privacy] must be a table"));
+    assert!(!has_text(&h, "unsaved changes") && disabled(&h, "Revert"), "the user has edited nothing");
+    h.get_by_role_and_label(Role::Button, "Save policy").click();
+    until(&mut h, "saved", |h| has_text(h, "Privacy policy saved in config.toml."));
+    assert!(!has_text(&h, "[privacy] must be a table"), "the file is valid now");
+    assert!(disabled(&h, "Save policy"), "nothing is left to save");
+}
+
+#[test]
 fn an_unsaved_policy_is_not_in_force() {
     let mut h = harness(fixture(recording(), Section::Privacy));
     until(&mut h, "preview", |h| has_text(h, "<host-1>"));
@@ -305,7 +344,7 @@ fn an_unsaved_policy_is_not_in_force() {
 #[test]
 fn paths_show_the_disk_use_and_never_open_a_folder_in_demo() {
     let mut h = harness(fixture(recording(), Section::Paths));
-    until(&mut h, "disk usage", |h| has_text(h, "recording(s)"));
+    until(&mut h, "disk usage", |h| has_text(h, "in 3 recordings"));
     let buttons: Vec<_> = h.query_all_by_role_and_label(Role::Button, "Open folder").collect();
     assert!(!buttons.is_empty());
     assert!(buttons.iter().all(|b| b.accesskit_node().is_disabled()), "open-folder is disabled in demo");
@@ -317,7 +356,7 @@ fn an_unreadable_free_space_figure_is_named_not_zeroed() {
     let fx = fixture(recording(), Section::Paths);
     fx.demo.set_free(Reading::Unavailable(Missing::service_absent("df was not found")));
     let mut h = harness(fx);
-    until(&mut h, "disk usage", |h| has_text(h, "recording(s)"));
+    until(&mut h, "disk usage", |h| has_text(h, "in 3 recordings"));
     assert!(has_text(&h, "df"), "{:?}", texts(&h));
 }
 
@@ -347,4 +386,13 @@ fn the_section_list_covers_every_section() {
         );
     }
     let _ = h.state().demo.as_ref() as &dyn SettingsProvider;
+}
+
+#[test]
+fn an_untouched_form_has_nothing_to_save() {
+    let mut h = harness(fixture(FakeRecorder::new(RecorderStatus::NotRecording), Section::Recorder));
+    until(&mut h, "form loaded", |h| h.query_by_label("Sampling interval").is_some());
+    assert!(disabled(&h, "Save"));
+    replace_text(&mut h, "Sampling interval", "2000");
+    assert!(!disabled(&h, "Save"));
 }

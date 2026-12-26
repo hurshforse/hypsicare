@@ -11,8 +11,8 @@ use super::{detail_prose, small_prose};
 use crate::theme::{self, SeriesKind, Theme};
 use crate::units::{format_bytes, format_value};
 use crate::widgets::{
-    ConfirmRequest, GraphPoint, GraphSeries, PasswordPrompt, StateHints, TimeGraph, XLabels, caption, card_grid, chip,
-    describe_missing, sanitize_inline, section_heading, state_label, verdict_chip,
+    ConfirmRequest, GraphPoint, GraphSeries, PasswordPrompt, StateHints, TimeGraph, XLabels, YAxis, caption, card_grid,
+    chip, describe_missing, sanitize_inline, section_heading, state_label, verdict_chip,
 };
 use egui::{RichText, Ui};
 use hypsicare_core::{Reading, TestKind, TestSpec, Unit};
@@ -55,7 +55,14 @@ fn phase_words(p: ThroughputPhase) -> &'static str {
     }
 }
 
-fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &Reading<DirectionResult>) {
+/// The fastest moment of either direction, so that both graphs have one scale.
+fn fastest(results: [&Reading<DirectionResult>; 2]) -> f64 {
+    let points = results.into_iter().filter_map(Reading::value).flat_map(|d| &d.points);
+    points.map(|p| p.bits_per_sec).filter(|v| v.is_finite()).fold(0.0, f64::max)
+}
+
+/// One direction. `top` is the upper end of the graph's scale, in bits per second.
+fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &Reading<DirectionResult>, top: f64) {
     let t = th.tokens;
     let prefs = ctx.prefs();
     card(ui, &t, |ui| {
@@ -68,6 +75,10 @@ fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &R
             Reading::Value(d) => {
                 caption(ui, format!("endpoint {}", sanitize_inline(&d.host, 80)));
                 let bad = d.stopped_by == StopReason::ConnectionClosedEarly;
+                // what the key column leaves; "Transferred" is its widest word
+                let value_width = ui.available_width()
+                    - crate::widgets::text_width(ui, "Transferred", &egui::TextStyle::Small)
+                    - 14.0;
                 egui::Grid::new(("tp-dir", name)).num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
                     key(ui, &t, "Mean");
                     ui.label(
@@ -85,23 +96,26 @@ fn direction_block(ui: &mut Ui, th: &Theme, ctx: &ViewCtx<'_>, name: &str, r: &R
                             .monospace(),
                     );
                     ui.end_row();
-                });
-                ui.horizontal_wrapped(|ui| {
                     key(ui, &t, "Ended");
-                    ui.label(RichText::new(stop_words(d.stopped_by)).color(if bad { t.crit } else { t.text_dim }));
+                    let size = egui::vec2(value_width, ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = RichText::new(stop_words(d.stopped_by)).color(if bad { t.crit } else { t.text_dim });
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                    ui.end_row();
                 });
                 let pts: Vec<GraphPoint> =
                     d.points.iter().map(|p| GraphPoint::value(p.t_ms as f64, p.bits_per_sec)).collect();
-                let end = d.points.last().map_or(1000.0, |p| p.t_ms as f64 + 250.0);
+                let end = d.points.last().map_or(1000.0, |p| p.t_ms.max(1) as f64);
                 let series =
                     [GraphSeries::new(name, th.series_color(SeriesKind::Network), Unit::BitsPerSec, pts).filled()];
                 TimeGraph::new(("tp-graph", name), "throughput over time", &series, (0.0, end))
                     .height(90.0)
                     .gap_threshold_ms(2000.0)
-                    .x_labels(XLabels::RelativeToNow(end))
+                    .y_axis(YAxis::Fixed(0.0, if top > 0.0 { top * 1.05 } else { 1.0 }))
+                    .x_labels(XLabels::SinceStart)
                     .prefs(prefs)
                     .interactive(false)
-                    .axes(false)
                     .show(ui);
             }
         }
@@ -129,27 +143,23 @@ fn responsiveness_block(ui: &mut Ui, th: &Theme, r: &Reading<Responsiveness>) {
                     chip(ui, text, color, false)
                         .on_hover_text("Graded from the latency added while the link is busy, and from loss.");
                 });
-                // one wrapping line each: in a grid the longest pair is wider than a narrow column
-                let line = |ui: &mut Ui, name: &str, add: &dyn Fn(&mut Ui)| {
-                    ui.horizontal_wrapped(|ui| {
+                egui::Grid::new("tp-load").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+                    let rows = [
+                        ("Idle latency", ms(r.idle_p50_ms)),
+                        ("Loaded latency", ms(r.loaded_p50_ms)),
+                        ("Added latency", format!("+{}", ms(r.added_ms))),
+                    ];
+                    for (name, value) in rows {
                         key(ui, &t, name);
-                        add(ui);
-                    });
-                };
-                line(ui, "Added latency", &|ui| {
-                    ui.label(RichText::new(format!("+{}", ms(r.added_ms))).monospace());
-                });
-                line(ui, "Median idle / loaded", &|ui| {
-                    ui.label(RichText::new(format!("{} / {}", ms(r.idle_p50_ms), ms(r.loaded_p50_ms))).monospace());
-                });
-                line(ui, "Loss under load", &|ui| {
-                    value_or_state(
-                        ui,
-                        &Reading::Value(r.loaded_loss_pct),
-                        if r.loaded_loss_pct > 1.0 { t.warn } else { t.text },
-                        &StateHints::default(),
-                        |v| format!("{v:.1} %"),
-                    );
+                        ui.label(RichText::new(value).monospace())
+                            .on_hover_text("The median of the probes, with the link idle or busy.");
+                        ui.end_row();
+                    }
+                    key(ui, &t, "Loss under load");
+                    let color = if r.loaded_loss_pct > 1.0 { t.warn } else { t.text };
+                    let loss = Reading::Value(r.loaded_loss_pct);
+                    value_or_state(ui, &loss, color, &StateHints::default(), |v| format!("{v:.1} %"));
+                    ui.end_row();
                 });
                 // a sentence of its own, below the figures
                 ui.label(
@@ -351,7 +361,9 @@ impl ThroughputPanel {
                     caption(ui, "The guided test is running; wait for it to finish or stop it first.");
                 }
             });
-            ui.add_space(theme::SPACE);
+            if running || self.stopped || self.result.is_some() || self.run.error().is_some() {
+                ui.add_space(theme::SPACE);
+            }
             if running {
                 let p = self.progress.get();
                 ui.horizontal_wrapped(|ui| {
@@ -365,7 +377,7 @@ impl ThroughputPanel {
                             );
                         }
                         None => {
-                            ui.spinner();
+                            crate::widgets::spinner(ui);
                         }
                     }
                     ui.label(if p.phase.is_empty() { "starting".to_string() } else { sanitize_inline(&p.phase, 80) });
@@ -390,9 +402,10 @@ impl ThroughputPanel {
             }
             ui.add_space(theme::SPACE);
             let report = &out.report;
+            let top = fastest([&report.download, &report.upload]);
             card_grid(ui, 3, 280.0, 3, |ui, i| match i {
-                0 => direction_block(ui, &th, ctx, "Download", &report.download),
-                1 => direction_block(ui, &th, ctx, "Upload", &report.upload),
+                0 => direction_block(ui, &th, ctx, "Download", &report.download, top),
+                1 => direction_block(ui, &th, ctx, "Upload", &report.upload, top),
                 _ => responsiveness_block(ui, &th, &report.responsiveness),
             });
             self.forward.show(ui, ctx);

@@ -136,6 +136,9 @@ crash	kernel	traps: myapp[991] general protection fault ip:7f1e2d3c4b5a sp:7ffd8
 crash	kernel	traps: gimp-2.10[3020] trap int3 ip:7f8c1a2b3c4d sp:7ffe0a1b2c3d error:0 in libglib-2.0.so.0.7800.2[7f8c1a000000+8f000]
 crash	systemd-coredump	Process 5678 (foo) of user 1000 dumped core.
 crash	systemd-coredump	Process 91234 (gnome-shell) of user 1000 terminated abnormally with signal 11/SEGV, processing...
+crash	kernel	traps: Async Compute T[992] general protection fault ip:7f1e2d3c4b5a sp:7ffd8c1a2b30 error:0 in libc.so.6[7f1e2d300000+155000]
+crash	systemd-coredump	Process 77 (Isolated Web Co) of user 1000 dumped core.
+crash	systemd-coredump	Process 78 (Async Compute T) of user 1000 terminated abnormally with signal 6/ABRT, processing...
 crash	systemd	foo.service: Main process exited, code=dumped, status=11/SEGV
 crash	bash	./a.out: Segmentation fault (core dumped)
 crash	audit	ANOM_ABEND auid=1000 uid=1000 gid=1000 ses=2 pid=5555 comm="foo" exe="/usr/bin/foo" sig=11 res=1

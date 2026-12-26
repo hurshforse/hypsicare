@@ -114,9 +114,14 @@ pub enum SamplerState {
 }
 
 struct PendingCommand {
+    /// What is being done, for the sentence that says it failed.
     what: &'static str,
+    /// The sentence that says it worked.
+    done: &'static str,
     job: Job<()>,
 }
+
+const BASELINE_MARKED: &str = "Result marked as baseline.";
 
 /// What [`Services::pump`] found.
 #[derive(Debug, Default)]
@@ -185,6 +190,9 @@ impl std::fmt::Debug for Services {
             .finish_non_exhaustive()
     }
 }
+
+/// How long the end of the program waits for files that are still being written.
+pub(crate) const SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Worker threads of [`Services::slow_jobs`]: enough for a password dialog, a service action, a test start
 /// and an export at once.
@@ -378,25 +386,29 @@ impl Services {
     /// Starts recording through the recorder link (a job; the outcome arrives as a toast).
     pub fn start_recording(&mut self) {
         let link = self.recorder.link();
-        self.command("Start recording", move || link.start_recording());
+        self.command("Starting the recording", "Recording started.", move || link.start_recording());
     }
 
     /// Stops recording.
     pub fn stop_recording(&mut self) {
         let link = self.recorder.link();
-        self.command("Stop recording", move || link.stop_recording());
+        self.command("Stopping the recording", "Recording stopped.", move || link.stop_recording());
     }
 
     /// Adds a note to the timeline.
     pub fn annotate(&mut self, text: String) {
         let link = self.recorder.link();
-        self.command("Add note", move || link.annotate(&text));
+        self.command("Adding the note", "Note added to the timeline.", move || link.annotate(&text));
     }
 
     /// Asks the recorder for its status again right away (the pill's "Try again" while it is unreachable).
     /// The answer reaches the pill through the cached status once the job ran.
     pub fn retry_recorder(&mut self) {
-        self.command("Check the recorder", || Ok(()));
+        let link = self.recorder.link();
+        self.command("Reaching the recorder", "The recorder answers.", move || match link.status() {
+            RecorderStatus::Unreachable { reason } => Err(Missing::error(reason)),
+            _ => Ok(()),
+        });
     }
 
     /// Toggles recording according to the cached status; does nothing while the recorder is unreachable
@@ -421,6 +433,7 @@ impl Services {
         let Some(store) = self.results.clone() else {
             self.saves.push(PendingCommand {
                 what: "Marking the baseline",
+                done: BASELINE_MARKED,
                 job: self.jobs.spawn("mark-baseline", |_| Err(Missing::unsupported("this run does not save results"))),
             });
             return;
@@ -431,10 +444,15 @@ impl Services {
                 .ok_or_else(|| Missing::not_present("the saved copy of this result"))?;
             results_store::mark_baseline_in(store.store(), &id, &label, now_ms())
         });
-        self.commands.push(PendingCommand { what: "Baseline mark", job });
+        self.commands.push(PendingCommand { what: "Marking the baseline", done: BASELINE_MARKED, job });
     }
 
-    fn command(&mut self, what: &'static str, f: impl FnOnce() -> Result<(), Missing> + Send + 'static) {
+    fn command(
+        &mut self,
+        what: &'static str,
+        done: &'static str,
+        f: impl FnOnce() -> Result<(), Missing> + Send + 'static,
+    ) {
         // The cache is refreshed inside the same job, after the command, so by the time the result is
         // collected the pill and the next toggle already see the recorder's new state.
         let refresher = self.recorder.refresher();
@@ -443,7 +461,7 @@ impl Services {
             refresher.run();
             r
         });
-        self.commands.push(PendingCommand { what, job });
+        self.commands.push(PendingCommand { what, done, job });
     }
 
     /// Moves finished work into memory. Never blocks. Call once per frame.
@@ -487,17 +505,17 @@ impl Services {
             rep.previous_run = Some(from_recorder);
         }
         // recorder commands
-        let mut done = Vec::new();
+        let mut finished = Vec::new();
         self.commands.retain(|c| match c.job.try_take() {
             None => true,
             Some(r) => {
-                done.push((c.what, r));
+                finished.push((c.what, c.done, r));
                 false
             }
         });
-        for (what, r) in done {
+        for (what, sentence, r) in finished {
             match r {
-                Ok(()) => rep.toasts.push((ToastLevel::Ok, format!("{what}: done"))),
+                Ok(()) => rep.toasts.push((ToastLevel::Ok, sentence.to_string())),
                 Err(e) => rep.toasts.push((ToastLevel::Error, format!("{what} failed: {e}"))),
             }
         }
@@ -513,7 +531,7 @@ impl Services {
             for r in &up.finished {
                 let (store, r) = (Arc::clone(store), r.clone());
                 let job = self.slow_jobs.spawn("save-result", move |_| store.save(&r).map(|_| ()));
-                self.saves.push(PendingCommand { what: "Saving the test result", job });
+                self.saves.push(PendingCommand { what: "Saving the test result", done: "Result saved.", job });
             }
         }
         self.saves.retain(|c| match c.job.try_take() {
@@ -535,6 +553,15 @@ impl Services {
         self.tests.shutdown();
         self.start_job.cancel();
         self.sampler_cancel.cancel();
+        // the process ends without waiting for the workers, so results on their way to the disk are waited for here
+        let until = std::time::Instant::now() + SAVE_WAIT;
+        for c in self.saves.drain(..) {
+            match c.job.wait(until.saturating_duration_since(std::time::Instant::now())) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => tracing::warn!("{} failed: {e}", c.what),
+                None => tracing::warn!("{} did not finish before the program closed", c.what),
+            }
+        }
         if let Some(l) = self.link.take() {
             l.stop();
         }
@@ -838,6 +865,27 @@ mod tests {
         assert_eq!(count(&store), 2);
     }
 
+    /// The process does not wait for the workers, so closing the window has to.
+    #[test]
+    fn a_result_that_waits_for_a_worker_is_saved_before_the_program_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = results_store::ResultsStore::at(dir.path());
+        let mut s = services_saving_to(store.clone());
+        let busy: Vec<_> = (0..2 * SLOW_WORKERS)
+            .map(|_| {
+                s.slow_jobs.spawn("busy", |_| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    Ok(())
+                })
+            })
+            .collect();
+        s.tests.adopt(finished_result("run-z"));
+        s.pump();
+        s.shutdown();
+        assert_eq!(store.store().list_sessions().expect("list").len(), 1);
+        drop(busy);
+    }
+
     #[test]
     fn a_result_that_cannot_be_saved_is_an_error_toast() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -871,7 +919,7 @@ mod tests {
             toasts.extend(s.pump().toasts);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(toasts, vec![(ToastLevel::Ok, "Baseline mark: done".to_string())]);
+        assert_eq!(toasts, vec![(ToastLevel::Ok, "Result marked as baseline.".to_string())]);
         let q = hypsicare_analyze::Query::new(store.store(), hypsicare_analyze::Scope::All);
         let id = results_store::session_for(&res.run, res.started.wall_ms);
         let marks = hypsicare_analyze::compare::baseline_marks(&q, &id).expect("marks");

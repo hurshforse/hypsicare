@@ -141,9 +141,8 @@ impl EventLimiter {
         let from = sup.first.map_or(ts.wall_ms, |t| t.wall_ms);
         let to = sup.last.map_or(ts.wall_ms, |t| t.wall_ms);
         let mut msg = format!(
-            "event storm: {} {} event(s) were not recorded individually between {} and {} (limit {}/s sustained, burst {}); by severity: {}",
-            sup.count,
-            self.source,
+            "event storm: {} not recorded individually between {} and {} (limit {}/s sustained, burst {}); by severity: {}",
+            crate::counted(sup.count, &format!("{} event was", self.source), &format!("{} events were", self.source)),
             format_rfc3339_ms(from),
             format_rfc3339_ms(to),
             self.cfg.per_sec,
@@ -154,7 +153,8 @@ impl EventLimiter {
             msg.push_str("; most frequent units: ");
             msg.push_str(&top.join(", "));
             if sup.other_units > 0 {
-                msg.push_str(&format!(" (and {} more event(s) from other units)", sup.other_units));
+                let others = crate::counted(sup.other_units, "more event", "more events");
+                msg.push_str(&format!(" (and {others} from other units)"));
             }
         }
         msg.push_str(". The source itself still holds them.");
@@ -186,7 +186,10 @@ pub fn missed_event(source: &str, count: u64, why: &str, ts: Timestamp) -> Event
     let mut e = recorder_event(
         ts,
         Severity::Warning,
-        format!("{count} {source} event(s) were not recorded: {why}"),
+        format!(
+            "{} not recorded: {why}",
+            crate::counted(count, &format!("{source} event was"), &format!("{source} events were"))
+        ),
         &format!("{MISSED_PREFIX}{source}:{count}:{}", ts.boot_ns),
     );
     e.component = Some("event-gap".into());
@@ -464,7 +467,7 @@ mod tests {
         assert!(l.summary(t0, Timestamp::new(1_700_000_001_000, 0), false).is_none(), "interval not over");
         let s = l.summary(t0 + Duration::from_secs(2), Timestamp::new(1_700_000_002_000, 0), false).expect("summary");
         assert_eq!(s.source, EventSource::Recorder);
-        assert!(s.message.contains("95 journal event(s)"), "{}", s.message);
+        assert!(s.message.contains("95 journal events were not recorded"), "{}", s.message);
         assert!(s.message.contains("info 95"), "{}", s.message);
         assert!(s.message.contains("noisy.service (95)"), "{}", s.message);
         assert!(l.summary(t0 + Duration::from_secs(9), s.ts, true).is_none(), "counters were reset");
@@ -584,7 +587,7 @@ mod tests {
         );
         assert_eq!(got.len(), 4, "{got:?}");
         assert_eq!(missed_count(&got[0]), Some(89), "{}", got[0].message);
-        assert!(got[0].message.contains("89 kernel event(s) were not recorded"), "{}", got[0].message);
+        assert!(got[0].message.contains("89 kernel events were not recorded"), "{}", got[0].message);
         assert_eq!(got[0].source, hypsicare_core::EventSource::Recorder);
         assert_eq!(got[1].message, "kernel line 100");
         assert_eq!(got[3].message, "kernel line 102");

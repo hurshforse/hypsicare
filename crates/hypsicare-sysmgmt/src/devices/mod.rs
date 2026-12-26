@@ -10,6 +10,7 @@
 //! code here runs anything but read-only queries.
 
 mod analysis;
+mod answers;
 mod modalias;
 mod modinfo;
 mod scan;
@@ -19,6 +20,7 @@ mod updates;
 pub use analysis::{
     DeviceAnalysis, DeviceFinding, DeviceIssueKind, FirmwareObservation, FirmwareOutcome, analyze_devices,
 };
+pub use answers::{KEEP_ANSWER, KEEP_FAILURE, PackageAnswers};
 pub use modalias::{
     AliasIndex, AliasMatch, BlacklistEntry, BlacklistKind, BlacklistSet, glob_match, normalize_module,
     parse_cmdline_blacklist, parse_modprobe_conf,

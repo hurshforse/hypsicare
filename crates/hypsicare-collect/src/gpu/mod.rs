@@ -42,11 +42,12 @@ use crate::hwmon::{ChipIdentity, HwmonChip, HwmonKind, IdentityGuard, scan_hwmon
 use crate::util::{Out, desc, scale_int, to_f64};
 use fdinfo::FdinfoScanner;
 use hypsicare_core::{Confidence, MetricDesc, MetricId, Missing, Reading, Sample, SysRoot, Unavailable, Unit};
-use nvml::{Nvml, NvmlClock, NvmlLib, NvmlPolicy, throttle};
+use nvml::{Nvml, NvmlClock, NvmlLib, NvmlMemory, NvmlPolicy, NvmlUtilization, throttle};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const DRM_DIR: &str = "/sys/class/drm";
 
@@ -263,6 +264,8 @@ pub struct GpuCollector {
     nvml_source: NvmlSource,
     devices: Vec<Dev>,
     share: GpuUsageShare,
+    /// Somebody asked for `share`; without a reader the per-process usage is not collected.
+    share_wanted: AtomicBool,
     fdinfo: FdinfoScanner,
     fdinfo_enabled: bool,
     guard: IdentityGuard,
@@ -348,6 +351,7 @@ impl GpuCollector {
             nvml_source,
             devices: Vec::new(),
             share: Arc::new(Mutex::new(Vec::new())),
+            share_wanted: AtomicBool::new(false),
             fdinfo: FdinfoScanner::default(),
             fdinfo_enabled: true,
             guard: IdentityGuard::default(),
@@ -366,9 +370,11 @@ impl GpuCollector {
         self.nvml.as_ref().err()
     }
 
-    /// The slot to hand to [`crate::ProcessCollector::set_gpu_source`].
+    /// The slot to hand to [`crate::ProcessCollector::set_gpu_source`]. Asking which processes use a GPU is most of
+    /// what a sample costs, so it is done only once this has been called; the slot is empty until the next sample.
     #[must_use]
     pub fn usage_share(&self) -> GpuUsageShare {
+        self.share_wanted.store(true, Ordering::Relaxed);
         Arc::clone(&self.share)
     }
 
@@ -494,6 +500,7 @@ impl GpuCollector {
                     let index = self.devices.len();
                     let dev = self.build_dev(index, r, &chips);
                     self.devices.push(dev);
+                    self.fdinfo.devices_changed();
                 }
                 Some(i) => {
                     let old = &self.devices[i].info;
@@ -506,6 +513,7 @@ impl GpuCollector {
                     {
                         let index = old.index;
                         self.devices[i] = self.build_dev(index, r, &chips);
+                        self.fdinfo.devices_changed();
                     } else {
                         for p in &mut self.devices[i].probes {
                             let Some(hw) = &p.hw else { continue };
@@ -918,24 +926,42 @@ pub(crate) fn parse_dpm_current_hz(text: &str) -> Option<f64> {
     (v.is_finite() && v >= 0.0).then_some(v * 1e6)
 }
 
-fn nvml_read(n: &dyn Nvml, idx: usize, q: NvmlQ) -> Reading<f64> {
+/// Answers of one device that several metrics are made from, asked for once per sample.
+#[derive(Default)]
+struct NvmlOnce {
+    utilization: Option<Reading<NvmlUtilization>>,
+    memory: Option<Reading<NvmlMemory>>,
+    throttle: Option<Reading<u64>>,
+}
+
+fn nvml_read(n: &dyn Nvml, idx: usize, q: NvmlQ, once: &mut NvmlOnce) -> Reading<f64> {
+    let NvmlOnce { utilization, memory, throttle } = once;
+    let mut utilization = || utilization.get_or_insert_with(|| n.utilization(idx)).clone();
+    let mut memory = || memory.get_or_insert_with(|| n.memory(idx)).clone();
+    let mut throttle = || throttle.get_or_insert_with(|| n.throttle_reasons(idx)).clone();
     match q {
-        NvmlQ::Util => n.utilization(idx).and_then(|u| Reading::finite(f64::from(u.gpu))),
-        NvmlQ::MemUtil => n.utilization(idx).and_then(|u| Reading::finite(f64::from(u.memory))),
-        NvmlQ::VramUsed => n.memory(idx).and_then(|m| Reading::finite(m.used as f64)),
-        NvmlQ::VramTotal => n.memory(idx).and_then(|m| Reading::finite(m.total as f64)),
+        NvmlQ::Util => utilization().and_then(|u| Reading::finite(f64::from(u.gpu))),
+        NvmlQ::MemUtil => utilization().and_then(|u| Reading::finite(f64::from(u.memory))),
+        NvmlQ::VramUsed => memory().and_then(|m| Reading::finite(m.used as f64)),
+        NvmlQ::VramTotal => memory().and_then(|m| Reading::finite(m.total as f64)),
         NvmlQ::Temp => num(n.temperature_c(idx)),
         NvmlQ::Power => n.power_mw(idx).and_then(|v| Reading::finite(f64::from(v) / 1000.0)),
         NvmlQ::PowerLimit => n.power_limit_mw(idx).and_then(|v| Reading::finite(f64::from(v) / 1000.0)),
         NvmlQ::Fan => num(n.fan_percent(idx)),
         NvmlQ::Clock(c) => n.clock_mhz(idx, c).and_then(|v| Reading::finite(f64::from(v) * 1e6)),
-        NvmlQ::ThrottleReasons => to_f64(n.throttle_reasons(idx)),
-        NvmlQ::ThrottleMask(m) => n.throttle_reasons(idx).map(|r| if r & m != 0 { 1.0 } else { 0.0 }),
+        NvmlQ::ThrottleReasons => to_f64(throttle()),
+        NvmlQ::ThrottleMask(m) => throttle().map(|r| if r & m != 0 { 1.0 } else { 0.0 }),
         NvmlQ::Violation(p) => n.violation_ns(idx, p).and_then(|ns| Reading::finite(ns as f64 / 1e6)),
     }
 }
 
-fn read_probe(root: &SysRoot, nvml: &NvmlHandle, nvml_index: Option<usize>, p: &mut Probe) -> Reading<f64> {
+fn read_probe(
+    root: &SysRoot,
+    nvml: &NvmlHandle,
+    nvml_index: Option<usize>,
+    once: &mut NvmlOnce,
+    p: &mut Probe,
+) -> Reading<f64> {
     let absent = |m: Missing, seen: bool| {
         // before the first value a missing file means the driver has no such interface; afterwards it is sensor loss
         if m.kind == Unavailable::NotPresent && !seen {
@@ -950,7 +976,7 @@ fn read_probe(root: &SysRoot, nvml: &NvmlHandle, nvml_index: Option<usize>, p: &
         Src::Nvml(q) => match (nvml, nvml_index) {
             (Err(m), _) => Reading::Unavailable(m.clone()),
             (Ok(_), None) => Reading::Unavailable(Missing::not_present("GPU not enumerated by NVML")),
-            (Ok(n), Some(i)) => nvml_read(n.as_ref(), i, *q),
+            (Ok(n), Some(i)) => nvml_read(n.as_ref(), i, *q, once),
         },
         Src::Sys { path, scale } => match root.read_i64(&*path) {
             Reading::Value(v) => scale_int(v, *scale),
@@ -1035,6 +1061,7 @@ impl Collector for GpuCollector {
                     .read_trimmed(format!("{}/power/runtime_status", d.card_dir))
                     .value()
                     .is_some_and(|s| s == "suspended" || s == "suspending");
+            let mut once = NvmlOnce::default();
             for p in &mut d.probes {
                 let bound = match &p.hw {
                     Some(hw) if present && !asleep => guard.check(root, &hw.dir, &hw.identity),
@@ -1054,7 +1081,7 @@ impl Collector for GpuCollector {
                     p.src.clear_history();
                     Reading::Unavailable(m)
                 } else {
-                    read_probe(root, nvml, d.info.nvml_index, p)
+                    read_probe(root, nvml, d.info.nvml_index, &mut once, p)
                 };
                 if let Reading::Unavailable(m) = &r
                     && m.detail.contains(nvml::GPU_LOST)
@@ -1067,7 +1094,9 @@ impl Collector for GpuCollector {
         let mismatch = guard.saw_mismatch();
         self.maintenance_soon = (mismatch && !self.was_mismatch) || (self.nvml_lost && !lost_before);
         self.was_mismatch = mismatch;
-        self.publish_usage();
+        if self.share_wanted.load(Ordering::Relaxed) {
+            self.publish_usage();
+        }
         out.samples
     }
 }
@@ -1105,12 +1134,14 @@ impl GpuCollector {
                 }
             }
         }
-        if self.fdinfo_enabled {
-            let by_pci: HashMap<String, usize> = self
-                .devices
-                .iter()
-                .filter_map(|d| d.info.pci_address.as_ref().map(|a| (a.to_lowercase(), d.info.index)))
-                .collect();
+        let by_pci: HashMap<String, usize> = self
+            .devices
+            .iter()
+            .filter_map(|d| d.info.pci_address.as_ref().map(|a| (a.to_lowercase(), d.info.index)))
+            .collect();
+        // a client's `fdinfo` names its GPU by PCI address, so without one nothing could be attributed
+        if self.fdinfo_enabled && !by_pci.is_empty() {
+            self.fdinfo.expect_silence(self.devices.iter().all(|d| d.uses_nvml));
             for u in self.fdinfo.scan(&self.root, false) {
                 let Some(&gpu_index) = u.pdev.as_ref().and_then(|p| by_pci.get(p)) else { continue };
                 put(ProcessGpuUsage {

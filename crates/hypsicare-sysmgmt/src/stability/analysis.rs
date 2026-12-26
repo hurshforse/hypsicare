@@ -3,7 +3,8 @@
 //! The analysis looks at one *focus boot* (by default the boot of the newest event) and compares it with
 //! every other boot present in the data, to decide whether what it sees is background noise
 //! ([`Novelty::Routine`]), first seen ([`Novelty::New`]), recurring more than before
-//! ([`Novelty::Repeated`]) or close to a stated incident time ([`Novelty::NearIncident`]).
+//! ([`Novelty::Repeated`]) or close to a stated incident time ([`Novelty::NearIncident`]). Without another boot
+//! it says neither ([`Novelty::Unknown`]).
 //!
 //! Rules (`docs/ARCHITECTURE.md` section 7): clock variation alone is never evidence, and an
 //! unterminated recording alone is never evidence of a crash. This module therefore only counts logged
@@ -15,12 +16,18 @@ use super::pressure::{PressureSnapshot, PsiLine};
 use crate::devices::DeviceFinding;
 use crate::events::{Classifier, EventClass, class_severity, subject_of};
 use crate::services::{ActiveState, ServiceUnit};
+use hypsicare_core::time::format_rfc3339_ms;
 use hypsicare_core::{
     BootId, Confidence, Event, EventOrigin, Evidence, Finding, Novelty, Reading, Severity, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
+
+/// [`Finding::missing`] line of every event finding when the data holds no boot before the analysed one.
+pub const NO_EARLIER_BOOTS: &str = "no earlier boots available: novelty cannot be judged against history";
+/// [`Finding::missing`] line of every event finding when [`StabilityInput::incident_ms`] is not set.
+pub const NO_INCIDENT_TIME: &str = "no incident time given: proximity to an incident was not evaluated";
 
 /// Thresholds of the stability analysis. [`Default`] values are deliberately conservative.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,14 +222,16 @@ pub struct NoveltyInputs {
     pub rate_factor: f64,
 }
 
-/// The novelty decision: near an incident wins; no history or never seen before is `New`; seen in at least
-/// half of the earlier boots at a rate no more than `rate_factor` times the earlier average is `Routine`;
-/// everything else (seen before, but rarer-then or faster-now) is `Repeated`.
+/// The novelty decision: near an incident wins; without an earlier boot to compare with it is `Unknown`; never
+/// seen before is `New`; seen in at least half of the earlier boots at a rate no more than `rate_factor` times
+/// the earlier average is `Routine`; everything else (seen before, but rarer-then or faster-now) is `Repeated`.
 #[must_use]
 pub fn decide_novelty(i: &NoveltyInputs) -> Novelty {
     if i.near_incident {
         Novelty::NearIncident
-    } else if i.earlier_boots == 0 || i.earlier_boots_with_event == 0 {
+    } else if i.earlier_boots == 0 {
+        Novelty::Unknown
+    } else if i.earlier_boots_with_event == 0 {
         Novelty::New
     } else if i.earlier_boots_with_event * 2 >= i.earlier_boots
         && i.current_rate_per_hour <= i.rate_factor * i.earlier_mean_rate_per_hour
@@ -308,15 +317,19 @@ impl Ctx<'_> {
         })
     }
 
-    /// (novelty, human description of the history) of the group `key` of `boot`.
-    fn novelty_of(&self, boot: &Option<String>, key: &GroupKey, idxs: &[usize]) -> (Novelty, String) {
+    /// (novelty, human description of the history) of the group `key` of `boot`. Without an earlier boot there is no
+    /// history to describe: [`NO_EARLIER_BOOTS`] says so.
+    fn novelty_of(&self, boot: &Option<String>, key: &GroupKey, idxs: &[usize]) -> (Novelty, Option<String>) {
         if self.any_boot_id && boot.is_none() {
             // Pstore records and plain log files carry no boot id: there is no per-boot history to compare.
             let novelty = if self.near_incident(idxs) { Novelty::NearIncident } else { Novelty::Unknown };
             return (
                 novelty,
-                "these events carry no boot id (pstore or plain log files), so they cannot be compared with other boots"
-                    .to_string(),
+                Some(
+                    "these events carry no boot id (pstore or plain log files), so they cannot be compared with other \
+                     boots"
+                        .to_string(),
+                ),
             );
         }
         let earlier = self.earlier_boots();
@@ -341,14 +354,12 @@ impl Ctx<'_> {
             earlier_mean_rate_per_hour: mean,
             rate_factor: self.cfg.routine_rate_factor,
         });
-        let hist = if earlier.is_empty() {
-            "no earlier boots in the data to compare with".to_string()
-        } else {
+        let hist = (!earlier.is_empty()).then(|| {
             format!(
-                "seen in {with} of {} earlier boots (average {mean:.2} per hour there, {cur_rate:.2} per hour now)",
-                earlier.len()
+                "seen in {with} of {} (average {mean:.2} per hour there, {cur_rate:.2} per hour now)",
+                counted(earlier.len(), "earlier boot", "earlier boots")
             )
-        };
+        });
         (novelty, hist)
     }
 
@@ -366,7 +377,7 @@ impl Ctx<'_> {
         };
         let first = self.events[*sorted_first(&chosen)].ts;
         let last = self.events[*chosen.last().unwrap_or(&chosen[0])].ts;
-        let mut description = format!("{n} {what} from {} to {}", first.to_rfc3339(), last.to_rfc3339());
+        let mut description = format!("{n} {what} {}", time_range(first.wall_ms, last.wall_ms));
         if n > chosen.len() {
             description.push_str(&format!(" (origins of the first and last {} listed)", chosen.len()));
         }
@@ -379,6 +390,30 @@ impl Ctx<'_> {
     }
 }
 
+/// `n` with the noun that fits it: `1 incident`, `2 incidents`.
+pub(crate) fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Nothing for something that happened once, ` 3 times` otherwise.
+fn times(n: usize) -> String {
+    if n == 1 { String::new() } else { format!(" {n} times") }
+}
+
+/// `at 2026-01-02 03:04:05 UTC`, or `from 2026-01-02 03:04:05 to 03:09:00 UTC` (the date again when it changes).
+fn time_range(first_ms: i64, last_ms: i64) -> String {
+    let text = |ms: i64| -> String { format_rfc3339_ms(ms).replace('T', " ").chars().take(19).collect() };
+    let (first, last) = (text(first_ms), text(last_ms));
+    if first == last {
+        return format!("at {first} UTC");
+    }
+    let end = match (first.split_once(' '), last.split_once(' ')) {
+        (Some((a, _)), Some((b, clock))) if a == b => clock,
+        _ => last.as_str(),
+    };
+    format!("from {first} to {end} UTC")
+}
+
 fn sorted_first(v: &[usize]) -> &usize {
     v.first().unwrap_or(&0)
 }
@@ -386,66 +421,53 @@ fn sorted_first(v: &[usize]) -> &usize {
 fn group_title(key: &GroupKey, count: usize, repeated_crash: bool) -> String {
     let subject = key.subject.as_deref().map(clean);
     match key.group {
-        "oom-kill" => format!("{count} out-of-memory kill(s)"),
-        "gpu-reset" => format!("{count} GPU reset/hang event(s)"),
-        "storage" => format!("{count} storage timeout/I-O error event(s)"),
-        "thermal" => format!("{count} thermal event(s)"),
-        "mce" => format!("{count} machine check event(s)"),
-        "pcie-aer" => format!("{count} PCIe error report(s)"),
-        "edac" => format!("{count} memory (EDAC) error report(s)"),
-        "lockup" => format!("{count} lockup/stall event(s)"),
-        "kernel-warn" => format!("{count} kernel warning(s)"),
-        "kernel-oops" => format!("{count} kernel oops/panic event(s)"),
+        "oom-kill" => counted(count, "out-of-memory kill", "out-of-memory kills"),
+        "gpu-reset" => counted(count, "GPU reset or hang", "GPU resets or hangs"),
+        "storage" => counted(count, "storage timeout or I/O error", "storage timeouts or I/O errors"),
+        "thermal" => counted(count, "thermal event", "thermal events"),
+        "mce" => counted(count, "machine check event", "machine check events"),
+        "pcie-aer" => counted(count, "PCIe error report", "PCIe error reports"),
+        "edac" => counted(count, "memory (EDAC) error report", "memory (EDAC) error reports"),
+        "lockup" => counted(count, "lockup or stall", "lockups or stalls"),
+        "kernel-warn" => counted(count, "kernel warning", "kernel warnings"),
+        "kernel-oops" => counted(count, "kernel oops or panic", "kernel oopses or panics"),
         "crash" if repeated_crash => {
-            format!("Repeated crashes of {} ({count}x)", subject.unwrap_or_else(|| "unknown process".into()))
+            format!("Repeated crashes of {} ({count} times)", subject.unwrap_or_else(|| "unknown process".into()))
         }
-        "crash" => format!("{} crashed ({count}x)", subject.unwrap_or_else(|| "unknown process".into())),
-        "unit-failed" => {
-            format!("Unit {} failed ({count}x)", subject.unwrap_or_else(|| "unknown".into()))
-        }
-        "driver-reset" => format!("{count} driver reset(s)"),
-        "filesystem-error" => format!("{count} filesystem error(s)"),
-        "watchdog" => format!("{count} watchdog event(s)"),
-        other => format!("{count} {other} event(s)"),
+        "crash" => format!("{} crashed{}", subject.unwrap_or_else(|| "unknown process".into()), times(count)),
+        "unit-failed" => format!("Unit {} failed{}", subject.unwrap_or_else(|| "unknown".into()), times(count)),
+        "driver-reset" => counted(count, "driver reset", "driver resets"),
+        "filesystem-error" => counted(count, "filesystem error", "filesystem errors"),
+        "watchdog" => counted(count, "watchdog event", "watchdog events"),
+        other => counted(count, &format!("{other} event"), &format!("{other} events")),
     }
 }
 
 fn next_tests(group: &str) -> Vec<String> {
     let t: &[&str] = match group {
         "oom-kill" => &[
-            "RAM test (TestKind::Ram) to rule out faulty memory",
+            "RAM test to rule out faulty memory",
             "Check memory and swap pressure and the largest processes in the live view",
         ],
-        "gpu-reset" => &[
-            "GPU compute test (TestKind::GpuCompute)",
-            "VRAM test (TestKind::Vram)",
-            "GPU stress test with temperature limit (TestKind::GpuStress)",
-        ],
-        "storage" => {
-            &["SMART/NVMe health read for the device named in the events", "Storage read test (TestKind::StorageRead)"]
+        "gpu-reset" => &["GPU compute test", "VRAM test", "GPU stress test with a temperature limit"],
+        "storage" => &["SMART/NVMe health read for the device named in the events", "Storage read test"],
+        "thermal" => {
+            &["CPU stress test with a temperature limit", "Compare fan and temperature sensors in the live view"]
         }
-        "thermal" => &[
-            "CPU stress test with a temperature limit (TestKind::CpuStress)",
-            "Compare fan and temperature sensors in the live view",
-        ],
-        "mce" | "edac" => &["RAM test (TestKind::Ram)", "Check EDAC counters and the DIMM named in the events"],
+        "mce" | "edac" => &["RAM test", "Check EDAC counters and the DIMM named in the events"],
         "pcie-aer" => &["Compare PCIe link speed and width with the device maximum in the inventory"],
-        "lockup" => &["CPU stress test (TestKind::CpuStress)", "RAM test (TestKind::Ram)"],
-        "kernel-oops" => {
-            &["RAM test (TestKind::Ram)", "Check whether the warning follows a specific driver or a recent update"]
-        }
+        "lockup" => &["CPU stress test", "RAM test"],
+        "kernel-oops" => &["RAM test", "Check whether the warning follows a specific driver or a recent update"],
         "kernel-warn" | "driver-reset" => {
             &["Check whether the event follows a specific driver, firmware or recent update"]
         }
-        "filesystem-error" => {
-            &["SMART/NVMe health read of the underlying device", "Storage read test (TestKind::StorageRead)"]
-        }
+        "filesystem-error" => &["SMART/NVMe health read of the underlying device", "Storage read test"],
         _ => &[],
     };
     t.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn summarise(group: &str, subject: Option<&str>, n: usize, lines: usize, hist: &str) -> String {
+fn summarise(group: &str, subject: Option<&str>, n: usize, lines: usize, hist: Option<&str>) -> String {
     let what = match group {
         "oom-kill" => "the kernel or a user-space OOM killer terminated processes",
         "gpu-reset" => "the log shows the GPU hanging or being reset",
@@ -464,10 +486,18 @@ fn summarise(group: &str, subject: Option<&str>, n: usize, lines: usize, hist: &
         "watchdog" => "a watchdog fired",
         _ => "matching log events",
     };
-    let subj = subject.map(|s| format!(" ({})", clean(s))).unwrap_or_default();
+    let what = match (group, subject.map(clean)) {
+        ("crash", Some(s)) => format!("the log shows crashes of {s} (segfault or core dump)"),
+        ("unit-failed", Some(s)) => format!("systemd reported {s} as failed"),
+        (_, Some(s)) => format!("{what} ({s})"),
+        (_, None) => what.to_string(),
+    };
+    let hist = hist.map(|h| format!("; {h}")).unwrap_or_default();
     format!(
-        "In the analysed boot, {what}{subj}: {n} incident(s) in {lines} log line(s); {hist}. This states what was \
-         logged, not the cause; a log line alone cannot distinguish hardware, driver and software faults."
+        "In the analysed boot, {what}: {} in {}{hist}. This states what was logged, not the cause; a log \
+         line alone cannot distinguish hardware, driver and software faults.",
+        counted(n, "incident", "incidents"),
+        counted(lines, "log line", "log lines")
     )
 }
 
@@ -498,8 +528,9 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
     }
     if unattributed > 0 {
         notes.push(format!(
-            "{unattributed} event(s) carry no boot id (pstore records, plain log files): they are analysed on their \
-             own as 'unattributed' and are not compared with other boots"
+            "{} no boot id (pstore records, plain log files): analysed separately as 'unattributed' and not compared \
+             with other boots",
+            counted(unattributed, "event carries", "events carry")
         ));
     }
     if !any_boot_id && !input.events.is_empty() {
@@ -567,22 +598,28 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
             if key.group == "crash" && !repeated_crash {
                 severity = Severity::Warning;
             }
-            // Verified only when every line has unforgeable provenance (kernel transport, PID 1, hardware
-            // reporting). Lines from ordinary user-space processes can be written by any local user.
-            let trusted = idxs.iter().all(|&i| {
-                matches!(
-                    input.events[i].source,
-                    hypsicare_core::EventSource::Kernel
-                        | hypsicare_core::EventSource::Service
-                        | hypsicare_core::EventSource::Hardware
-                )
-            });
+            // Verified only when the lines of unforgeable provenance (kernel transport, PID 1, hardware reporting)
+            // show every incident by themselves. Lines from ordinary user-space processes can be written by any
+            // local user: beside the others they are detail, an incident only they speak of is not verified.
+            let of_system: Vec<usize> = idxs
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    matches!(
+                        input.events[i].source,
+                        hypsicare_core::EventSource::Kernel
+                            | hypsicare_core::EventSource::Service
+                            | hypsicare_core::EventSource::Hardware
+                    )
+                })
+                .collect();
+            let trusted = ctx.incident_count(&of_system) == n;
             let mut missing = ctx.gaps.clone();
             if ctx.earlier_boots().is_empty() && !(any_boot_id && target.is_none()) {
-                missing.push("no earlier boots available: novelty cannot be judged against history".into());
+                missing.push(NO_EARLIER_BOOTS.into());
             }
             if input.incident_ms.is_none() {
-                missing.push("no incident time given: proximity to an incident was not evaluated".into());
+                missing.push(NO_INCIDENT_TIME.into());
             }
             if !trusted {
                 missing.push(
@@ -591,13 +628,14 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
                         .into(),
                 );
             }
-            let mut evidence = vec![ctx.evidence_for(idxs, "matching log line(s)")];
-            evidence.push(Evidence {
-                description: format!("History: {hist}"),
+            let mut evidence =
+                vec![ctx.evidence_for(idxs, if lines == 1 { "matching log line" } else { "matching log lines" })];
+            evidence.extend(hist.as_ref().map(|h| Evidence {
+                description: format!("History: {h}"),
                 events: Vec::new(),
                 metrics: Vec::new(),
                 test: None,
-            });
+            }));
             findings.push(Finding {
                 id: format!(
                     "stability.{}{}.{tag}",
@@ -607,7 +645,7 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
                 title: group_title(key, n, repeated_crash),
                 confidence: if trusted { Confidence::Verified } else { Confidence::Suspected },
                 severity,
-                summary: summarise(key.group, key.subject.as_deref(), n, lines, &hist),
+                summary: summarise(key.group, key.subject.as_deref(), n, lines, hist.as_deref()),
                 evidence,
                 missing,
                 next_tests: next_tests(key.group),
@@ -630,11 +668,11 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
                     let (n, h) = if idxs.is_empty() {
                         // Failed now but no failure event in the analysed data: there is no history, so
                         // claiming "new" would be a guess.
-                        (Novelty::Unknown, "no failure event in the analysed data".to_string())
+                        (Novelty::Unknown, None)
                     } else {
                         ctx.novelty_of(&ctx.focus, &key, &idxs)
                     };
-                    hist_bits.push(format!("{}: {h}", clean(&u.name)));
+                    hist_bits.extend(h.map(|h| format!("{}: {h}", clean(&u.name))));
                     if novelty == Novelty::Unknown || novelty_rank(n) < novelty_rank(novelty) {
                         novelty = n;
                     }
@@ -642,7 +680,7 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
                 let names: Vec<String> = failed.iter().take(20).map(|u| clean(&u.name)).collect();
                 findings.push(Finding {
                     id: format!("stability.failed-units.{boot_tag}"),
-                    title: format!("{} unit(s) currently failed", failed.len()),
+                    title: format!("{} currently failed", counted(failed.len(), "unit", "units")),
                     confidence: Confidence::Verified,
                     severity: Severity::Error,
                     summary: format!(
@@ -651,7 +689,11 @@ pub fn analyze_stability(input: &StabilityInput<'_>, cfg: &StabilityConfig) -> S
                         names.join(", ")
                     ),
                     evidence: vec![Evidence {
-                        description: format!("Service manager state; history: {}", hist_bits.join("; ")),
+                        description: if hist_bits.is_empty() {
+                            "Service manager state".to_string()
+                        } else {
+                            format!("Service manager state; history: {}", hist_bits.join("; "))
+                        },
                         events: failed
                             .iter()
                             .take(20)
@@ -753,7 +795,7 @@ fn boot_delay_finding(
     let novelty = match (os_time, median(prev)) {
         _ if prev.is_empty() => {
             missing.push("no earlier boot times to compare with".into());
-            Novelty::New
+            Novelty::Unknown
         }
         (Some(cur), Some(med)) => {
             let prev_slow = prev.iter().filter(|d| **d >= cfg.slow_boot_os_time).count();
@@ -838,7 +880,7 @@ fn pressure_finding(
         for (kind, line, thr) in [("some", &r.some, cfg.psi_some_avg300), ("full", &r.full, cfg.psi_full_avg300)] {
             match line {
                 Reading::Value(PsiLine { avg300, avg10, .. }) if *avg300 >= thr => {
-                    hits.push(format!("{name} {kind}: {avg300:.1}% over 5 min ({avg10:.1}% over 10 s)"));
+                    hits.push(format!("{name} {kind}: {avg300:.1} % over 5 min ({avg10:.1} % over 10 s)"));
                 }
                 Reading::Value(_) => {}
                 Reading::Unavailable(m) if m.kind != hypsicare_core::Unavailable::Unsupported => {
@@ -870,7 +912,7 @@ fn pressure_finding(
         }],
         missing,
         next_tests: vec!["Check per-process CPU, memory and I/O in the live view".into()],
-        novelty: Novelty::New,
+        novelty: Novelty::Unknown,
     });
 }
 
@@ -1006,12 +1048,60 @@ mod tests {
         assert_eq!(decide_novelty(&NoveltyInputs { near_incident: true, ..base }), Novelty::NearIncident);
         assert_eq!(
             decide_novelty(&NoveltyInputs { earlier_boots: 0, earlier_boots_with_event: 0, ..base }),
-            Novelty::New
+            Novelty::Unknown,
+            "without an earlier boot nothing says whether it is new"
+        );
+        assert_eq!(
+            decide_novelty(&NoveltyInputs {
+                near_incident: true,
+                earlier_boots: 0,
+                earlier_boots_with_event: 0,
+                ..base
+            }),
+            Novelty::NearIncident,
+            "an incident nearby needs no history"
         );
         assert_eq!(decide_novelty(&NoveltyInputs { earlier_boots_with_event: 0, ..base }), Novelty::New);
         assert_eq!(decide_novelty(&NoveltyInputs { current_rate_per_hour: 5.0, ..base }), Novelty::Repeated);
         assert_eq!(decide_novelty(&NoveltyInputs { earlier_boots_with_event: 1, ..base }), Novelty::Repeated);
         assert_eq!(decide_novelty(&NoveltyInputs { earlier_boots_with_event: 2, ..base }), Novelty::Routine);
+    }
+
+    #[test]
+    fn texts_have_plurals_and_readable_times() {
+        assert_eq!(counted(1, "log line", "log lines"), "1 log line");
+        assert_eq!(counted(0, "log line", "log lines"), "0 log lines");
+        // T0 is 2025-10-09 08:53:20 UTC
+        assert_eq!(time_range(T0, T0 + 200), "at 2025-10-09 08:53:20 UTC");
+        assert_eq!(time_range(T0, T0 + 60_000), "from 2025-10-09 08:53:20 to 08:54:20 UTC");
+        assert_eq!(time_range(T0, T0 + 20 * H), "from 2025-10-09 08:53:20 to 2025-10-10 04:53:20 UTC");
+        // no text of a finding names a type of the program or leaves the plural open
+        for group in [
+            "oom-kill",
+            "gpu-reset",
+            "storage",
+            "thermal",
+            "mce",
+            "pcie-aer",
+            "edac",
+            "lockup",
+            "kernel-warn",
+            "kernel-oops",
+            "crash",
+            "unit-failed",
+            "driver-reset",
+            "filesystem-error",
+            "watchdog",
+            "other",
+        ] {
+            let key = GroupKey { group, subject: None };
+            let mut all = next_tests(group);
+            all.extend([1, 2].map(|n| group_title(&key, n, false)));
+            all.extend([1, 2].map(|n| summarise(group, Some("x"), n, n, Some("x"))));
+            for t in all {
+                assert!(!t.contains("(s)") && !t.contains("TestKind"), "{t}");
+            }
+        }
     }
 
     #[test]
@@ -1136,7 +1226,7 @@ mod tests {
             r.findings.iter().map(|f| &f.id).collect::<Vec<_>>()
         );
         let rep = find(&r, "stability.crash.gnome-shell");
-        assert_eq!(rep.title, "Repeated crashes of gnome-shell (3x)");
+        assert_eq!(rep.title, "Repeated crashes of gnome-shell (3 times)");
         assert_eq!(rep.severity, Severity::Error);
         assert_eq!(rep.confidence, Confidence::Verified);
         let one = find(&r, "stability.crash.other");
@@ -1145,6 +1235,41 @@ mod tests {
         // A coredump line is attributed to the crashing binary, and is only Suspected: any user can log it.
         let foo = find(&r, "stability.crash.foo");
         assert_eq!(foo.confidence, Confidence::Suspected);
+    }
+
+    #[test]
+    fn user_space_lines_add_detail_to_a_crash_the_kernel_reported_and_never_a_crash() {
+        let kernel = |ms| {
+            let m = "Async Compute T[77]: segfault at 0 ip 00007f sp 00007ffe error 4 in libx.so[7f+1000]";
+            jev(1, T0 + ms, "kernel", "kernel", 0, 0, m)
+        };
+        // audit writes a name with a space in hexadecimal
+        let audit = |ms| {
+            let m = "ANOM_ABEND auid=1000 uid=1000 pid=77 comm=4173796E6320436F6D707574652054 sig=11 res=1";
+            jev(1, T0 + ms, "audit", "audit", 1000, 77, m)
+        };
+        let dump = |ms| {
+            let m = "Process 77 (Async Compute T) of user 1000 dumped core.";
+            jev(1, T0 + ms, "journal", "systemd-coredump", 0, 500, m)
+        };
+        let analyse = |evs: Vec<Event>| {
+            let r = analyze_stability(&StabilityInput::new(&evs), &StabilityConfig::default());
+            assert_eq!(r.findings.len(), 1, "{:?}", r.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+            r.findings.into_iter().next().expect("one finding")
+        };
+        let forgeable = |f: &Finding| f.missing.iter().any(|m| m.contains("any local user can write"));
+
+        // three crashes, each with its kernel, audit and core dump line
+        let f = analyse([0, H, 2 * H].iter().flat_map(|&t| [kernel(t), audit(t + 4), dump(t + 900)]).collect());
+        assert_eq!(f.title, "Repeated crashes of Async Compute T (3 times)");
+        assert_eq!((f.confidence, f.evidence[0].events.len()), (Confidence::Verified, 9));
+        assert!(!forgeable(&f), "the kernel lines alone say the same");
+
+        // one real crash, and two that only a line any user can write speaks of
+        let f = analyse(vec![kernel(0), dump(H), dump(2 * H)]);
+        assert_eq!(f.title, "Repeated crashes of Async Compute T (3 times)");
+        assert_eq!(f.confidence, Confidence::Suspected);
+        assert!(forgeable(&f));
     }
 
     #[test]
@@ -1192,11 +1317,11 @@ mod tests {
             e.unit = Some("foo.service".into());
         }
         let r = analyze_stability(&StabilityInput::new(&evs), &StabilityConfig::default());
-        assert_eq!(find(&r, "stability.oom-kill").title, "2 out-of-memory kill(s)");
+        assert_eq!(find(&r, "stability.oom-kill").title, "2 out-of-memory kills");
         assert_eq!(find(&r, "stability.oom-kill").evidence[0].events.len(), 5, "every line stays evidence");
-        assert_eq!(find(&r, "stability.kernel-warn").title, "1 kernel warning(s)");
+        assert_eq!(find(&r, "stability.kernel-warn").title, "1 kernel warning");
         let u = find(&r, "stability.unit-failed.foo.service");
-        assert_eq!(u.title, "Unit foo.service failed (1x)");
+        assert_eq!(u.title, "Unit foo.service failed");
         assert_eq!(u.confidence, Confidence::Verified, "PID 1 provenance is trusted");
     }
 
@@ -1231,7 +1356,7 @@ mod tests {
         assert!(f.id.ends_with(".unattributed"), "{}", f.id);
         assert_eq!(f.evidence[0].events, vec![EventOrigin::new("pstore", "dmesg-efi-1:20")]);
         assert_eq!(f.novelty, Novelty::Unknown);
-        assert!(r.notes.iter().any(|n| n.contains("1 event(s) carry no boot id")), "{:?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("1 event carries no boot id")), "{:?}", r.notes);
         // Near an incident, the unattributed dump is flagged as such.
         let mut inp = StabilityInput::new(&evs);
         inp.incident_ms = Some(T0 - H + 30_000);
@@ -1373,12 +1498,12 @@ mod tests {
         inp.boot = Some(&fast);
         assert!(analyze_stability(&inp, &StabilityConfig::default()).findings.is_empty());
 
-        // Slow, no history: New.
+        // Slow, no history: nothing says whether that is usual.
         let slow = analysis(80, vec![("NetworkManager-wait-online.service", 40)]);
         inp.boot = Some(&slow);
         let r = analyze_stability(&inp, &StabilityConfig::default());
         let f = find(&r, "stability.boot-delay");
-        assert_eq!(f.novelty, Novelty::New);
+        assert_eq!(f.novelty, Novelty::Unknown);
         assert_eq!(f.severity, Severity::Warning);
         assert!(f.summary.contains("NetworkManager-wait-online.service"));
         assert!(f.missing.iter().any(|m| m.contains("no earlier boot times")));
@@ -1477,6 +1602,7 @@ mod tests {
         let f = find(&r, "stability.resource-pressure");
         assert!(f.summary.contains("memory some") && f.summary.contains("memory full"));
         assert!(f.missing.iter().any(|m| m.contains("baseline")));
+        assert_eq!(f.novelty, Novelty::Unknown, "a snapshot has nothing to compare with");
         let none: Reading<PressureSnapshot> = Reading::missing_with(Unavailable::Unsupported, "no PSI");
         inp.pressure = Some(&none);
         assert!(
@@ -1501,7 +1627,7 @@ mod tests {
         let r = analyze_stability(&StabilityInput::new(&evs), &StabilityConfig::default());
         let f = find(&r, "stability.oom-kill");
         assert_eq!(f.confidence, Confidence::Suspected);
-        assert_eq!(f.novelty, Novelty::New);
+        assert_eq!(f.novelty, Novelty::Unknown);
         assert!(r.notes.iter().any(|n| n.contains("no boot id")));
     }
 

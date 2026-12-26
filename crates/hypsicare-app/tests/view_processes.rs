@@ -103,13 +103,11 @@ fn flat(h: &mut Harness<'static, World>) {
 #[test]
 fn the_demo_table_shows_every_column_of_the_design_and_the_synthetic_marker() {
     let h = harness(ProcessesView::demo());
-    for title in
-        ["Name", "PID", "User", "CPU %", "Memory", "GPU %", "VRAM", "Disk I/O", "Net", "Service / unit", "Cgroup"]
-    {
+    for title in ["Name", "PID", "User", "CPU %", "Memory", "GPU %", "VRAM", "Disk I/O", "Service / unit", "Cgroup"] {
         assert!(has(&h, title), "column {title} is missing");
     }
     h.get_by_label("Processes");
-    h.get_by_label("synthetic data");
+    h.get_by_label("demo data");
     assert!(h.state().view.process_count() > 40);
     assert!(h.state().view.is_tree());
     // the tree starts at the root of the demo machine
@@ -176,23 +174,46 @@ fn a_machine_without_gpu_data_says_why_in_the_gpu_columns() {
     let mut h = harness(ProcessesView::demo_without_gpu(Missing::not_present("GPU")));
     flat(&mut h);
     search(&mut h, "demo-game");
-    assert!(has(&h, "not present"));
+    // no source at all: the two columns are left out, and the reason is said once
+    assert!(!has(&h, "GPU %") && !has(&h, "VRAM"), "{:?}", texts(&h));
+    h.get_by_label_contains("GPU use per process is not available on this system.");
     // the filter that needs GPU data is disabled
     let cb = h.get_by_label("GPU users only");
     assert!(cb.accesskit_node().is_disabled());
 }
 
 #[test]
-fn the_network_column_is_a_state_not_a_zero() {
+fn a_column_without_any_source_is_left_out_and_said_once() {
     let mut h = harness(ProcessesView::demo());
     flat(&mut h);
     search(&mut h, "demo-compiler");
-    assert!(has(&h, "unsupported"), "{:?}", texts(&h));
+    assert!(!has(&h, "Net"), "{:?}", texts(&h));
+    h.get_by_label_contains("Network per process is not available on this system.");
     h.get_by_label("demo-compiler").click();
     h.run_steps(4);
     // the side panel spells it out
     h.get_by_label("Network");
-    assert!(texts(&h).iter().filter(|t| *t == "unsupported").count() >= 2);
+    assert!(has(&h, "unsupported"), "{:?}", texts(&h));
+}
+
+/// Typing, clearing and switching between tree and flat leave the rows where they were.
+#[test]
+fn the_table_does_not_move_when_one_types_or_changes_the_mode() {
+    for width in [1280.0, 900.0] {
+        let mut h = harness_sized(ProcessesView::demo(), (width, 720.0), ThemeKind::Dark);
+        let header = |h: &Harness<'static, World>| y_of(h, "Name");
+        let top = header(&h);
+        flat(&mut h);
+        assert_eq!(header(&h), top, "Flat at {width}");
+        search(&mut h, "demo");
+        assert_eq!(header(&h), top, "typing at {width}");
+        h.get_by_label("Clear search").click();
+        h.run_steps(3);
+        assert_eq!(header(&h), top, "clearing at {width}");
+        h.get_by_label("Tree").click();
+        h.run_steps(3);
+        assert_eq!(header(&h), top, "Tree at {width}");
+    }
 }
 
 #[test]
@@ -235,7 +256,7 @@ fn search_filters_by_name_user_unit_and_command_line() {
     let n = h.state().view.row_count();
     assert!(n > 0 && n < total, "{n} of {total}");
     h.get_by_label("demo-database");
-    h.get_by_label("Clear").click();
+    h.get_by_label("Clear search").click();
     h.run_steps(3);
     assert!(h.state().view.row_count() > n);
     search(&mut h, "--scene=forest");
@@ -295,7 +316,8 @@ fn selecting_a_row_opens_the_side_panel_with_command_line_unit_and_events() {
     pump(&mut h, |w| w.view.selected_pid() == Some(2211));
     h.get_by_label("Command line");
     h.get_by_label_contains("/usr/bin/demo-indexer --watch /home/demo/projects");
-    h.get_by_label("demo-indexer.service");
+    // the panel names the unit, and so may the table's column
+    assert!(has(&h, "demo-indexer.service"), "{:?}", texts(&h));
     h.get_by_label("Open unit in Services");
     h.get_by_label("Related events");
     pump(&mut h, |_| false);
@@ -490,8 +512,9 @@ fn the_view_reads_the_real_proc_without_a_gpu_source() {
     flat(&mut h);
     search(&mut h, &me);
     assert!(h.state().view.row_count() >= 1);
-    // no GPU source: the column says so instead of showing zeros
-    assert!(has(&h, "unsupported") || has(&h, "waiting"), "{:?}", texts(&h));
+    // no GPU source: the columns are left out, and the reason is said instead of showing zeros
+    assert!(!has(&h, "GPU %"), "{:?}", texts(&h));
+    h.get_by_label_contains("GPU use per process is not available on this system.");
 }
 
 #[test]
@@ -601,7 +624,7 @@ fn screenshots_of_view_states_when_asked() {
             false,
         ),
     ];
-    for kind in [ThemeKind::Dark, ThemeKind::Light] {
+    for (kind, kind_name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light"), (ThemeKind::Black, "black")] {
         for (name, build, flat_mode) in &cases {
             let mut h = Harness::builder()
                 .with_size(egui::vec2(1090.0, 560.0))
@@ -624,7 +647,6 @@ fn screenshots_of_view_states_when_asked() {
             }
             h.run_steps(4);
             let img = h.render().expect("render");
-            let kind_name = if kind == ThemeKind::Dark { "dark" } else { "light" };
             img.save(dir.join(format!("{name}-{kind_name}.png"))).expect("save png");
         }
         let mut h = Harness::builder()
@@ -646,7 +668,6 @@ fn screenshots_of_view_states_when_asked() {
         h.get_by_label("demo-database").click();
         h.run_steps(6);
         let img = h.render().expect("render");
-        let kind_name = if kind == ThemeKind::Dark { "dark" } else { "light" };
         img.save(dir.join(format!("processes-narrow-details-{kind_name}.png"))).expect("save png");
     }
 }

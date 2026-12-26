@@ -17,10 +17,11 @@ use crate::units::{UnitPrefs, format_age_ms, format_bytes, format_utc_datetime, 
 use crate::widgets::confirm::{ConfirmRequest, PasswordPrompt};
 use crate::widgets::table::{Column, TableState, VirtualTable};
 use crate::widgets::{
-    StateHints, WidthClass, caption, chip, confidence_chip, describe_missing, page_header, prose, reading_label,
-    reading_value, sanitize_inline, section_heading, severity_dot, state_label, text_measure, text_width, verdict_chip,
+    StateHints, WidthClass, caption, chip, confidence_chip, count, describe_missing, loading, page_header, prose,
+    reading_label, reading_value, row_keys, sanitize_inline, section_heading, severity_dot, state_label, text_measure,
+    text_width, verdict_chip,
 };
-use egui::{RichText, Ui, vec2};
+use egui::{Align, Layout, Rangef, RichText, Sense, Ui, UiBuilder, vec2};
 use hypsicare_core::{Missing, Reading, Unit, Verdict};
 use hypsicare_health::HEALTH_DISCLAIMER;
 use hypsicare_health::events::MatchReason;
@@ -29,7 +30,7 @@ use hypsicare_health::smart::{
     DriveHealth, DriveProtocol, HelperInvocation, SelfTestInfo, SelfTestKind, SelfTestRequest, SelfTestResult,
     SelfTestState, SmartAssessment,
 };
-use hypsicare_health::storage::{DeviceClass, FsUsage, StorageMap};
+use hypsicare_health::storage::{DeviceClass, FsUsage, OtherMount, StorageMap};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -53,11 +54,36 @@ pub(crate) const UNLOCK_LABEL: &str = "Unlock SMART read\u{2026}";
 /// Seconds between two automatic rescans while the view is visible (mounts and usage change slowly).
 const RESCAN_SECS: f64 = 30.0;
 
-/// Smallest and largest height of the device tree before it scrolls (a share of the page height in between).
-const TREE_HEIGHT: (f32, f32) = (180.0, 560.0);
+/// The least height of the device tree beside the panels before it scrolls.
+const TREE_HEIGHT_MIN: f32 = 180.0;
 
-/// Height of the attribute table.
-const ATTR_HEIGHT: f32 = 250.0;
+/// Kernel interfaces: they hold no files of the user and take no room, so the device list only counts them.
+/// Network and FUSE mounts are not among them, whatever they say about their size.
+const KERNEL_FS: [&str; 20] = [
+    "autofs",
+    "binfmt_misc",
+    "bpf",
+    "cgroup",
+    "cgroup2",
+    "configfs",
+    "debugfs",
+    "devpts",
+    "efivarfs",
+    "fusectl",
+    "hugetlbfs",
+    "mqueue",
+    "nsfs",
+    "proc",
+    "pstore",
+    "rpc_pipefs",
+    "securityfs",
+    "selinuxfs",
+    "sysfs",
+    "tracefs",
+];
+
+/// Height of a row of the attribute table, without the margin of its cells.
+const ATTR_ROW: f32 = 20.0;
 
 /// Most related kernel events listed.
 const EVENT_ROWS: usize = 40;
@@ -66,7 +92,7 @@ const EVENT_ROWS: usize = 40;
 const SHORT_PAGE: f32 = 520.0;
 
 /// The device tree with its description column at full width, card included.
-const TREE_COLUMN: f32 = TREE_FIXED_WIDTH + DESCRIPTION_MAX + 2.0 * theme::CARD_PADDING + 2.0;
+const TREE_COLUMN: f32 = TREE_FIXED_WIDTH + DESCRIPTION_MAX + ROW_PAD + 2.0 * theme::CARD_PADDING + 2.0;
 
 /// The narrowest the selected drive's panels may be beside the tree.
 const PANELS_MIN: f32 = 690.0;
@@ -77,11 +103,23 @@ const HEALTH_GRID_MIN: f32 = 660.0;
 /// Gap between the tree and the panels when they sit side by side.
 const COLUMN_GAP: f32 = 2.0 * theme::SPACE;
 
-/// From this width (inside its card) a block of the narrow tree has its usage on the name's line.
-const BLOCK_ONE_LINE: f32 = 560.0;
+/// How far the tint of a list row reaches past its texts, inside the padding of the card.
+const ROW_PAD: f32 = 8.0;
 
-/// The width kept for the usage bar and its figures on such a line.
-const BLOCK_USAGE: f32 = 290.0;
+/// Height of a line of the device table and of the first line of a block of the narrow list.
+const ROW_HEIGHT: f32 = 26.0;
+
+/// Height of the usage line of a block.
+const USAGE_HEIGHT: f32 = 20.0;
+
+/// Widths of the name, class, size and usage columns of the device table.
+const TREE_COLUMNS: [f32; 4] = [204.0, 86.0, 76.0, 284.0];
+
+/// Gap between two columns of the device table.
+const TREE_GAP: f32 = 12.0;
+
+/// Width of the fixed columns of the device table and the gaps between them.
+const TREE_FIXED_WIDTH: f32 = TREE_COLUMNS[0] + TREE_COLUMNS[1] + TREE_COLUMNS[2] + TREE_COLUMNS[3] + 4.0 * TREE_GAP;
 
 /// The widest the description column of the tree table gets.
 const DESCRIPTION_MAX: f32 = 250.0;
@@ -97,7 +135,7 @@ const FOOTER_HEIGHT: f32 = 48.0;
 pub struct StorageView {
     provider: Option<Arc<dyn StorageProvider>>,
     scan: Async<Scan>,
-    tree: Vec<TreeRow>,
+    tree: Tree,
     tree_for_ms: Option<i64>,
     selected: Option<String>,
     detail: Async<DeviceDetail>,
@@ -478,19 +516,13 @@ impl StorageView {
                 card(ui, &t, |ui| {
                     state_label(ui, &describe_missing(e, &StateHints::thing("storage devices")));
                     detail_prose(ui, sanitize_inline(&e.detail, 240));
-                    if ui.button("Retry").clicked() {
+                    ui.add_space(theme::SPACE);
+                    if ui.button("Try again").clicked() {
                         acts.push(Act::Refresh);
                     }
                 });
             } else {
-                state_label(
-                    ui,
-                    &crate::widgets::reading::describe_state(
-                        crate::widgets::DataState::Waiting,
-                        None,
-                        &StateHints::default(),
-                    ),
-                );
+                loading(ui, "Reading the device list\u{2026}");
             }
             return;
         }
@@ -498,12 +530,11 @@ impl StorageView {
         if width >= TREE_COLUMN + COLUMN_GAP + PANELS_MIN {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = COLUMN_GAP;
-                let top_down = egui::Layout::top_down(egui::Align::Min);
+                let top_down = Layout::top_down(Align::Min);
                 ui.allocate_ui_with_layout(vec2(TREE_COLUMN, page_h), top_down, |ui| {
                     ui.set_width(TREE_COLUMN);
                     let Some(scan) = self.scan.value() else { return };
-                    let tree_h = (page_h - 90.0).max(TREE_HEIGHT.0);
-                    tree_card(ui, &t, scan, &self.tree, self.selected.as_deref(), Some(tree_h), acts);
+                    tree_card(ui, &t, scan, &self.tree, self.selected.as_deref(), TreeLook::Pinned(page_h), acts);
                 });
                 let rest = width - TREE_COLUMN - COLUMN_GAP;
                 ui.allocate_ui_with_layout(vec2(rest, page_h), top_down, |ui| {
@@ -512,29 +543,36 @@ impl StorageView {
                 });
             });
         } else {
-            // inside a card the tree has less than the page's width
-            let table = width - 2.0 * theme::CARD_PADDING - 2.0 >= TREE_TABLE_MIN;
-            if !table {
-                // the list has no height limit and the panels follow all of it: say first what is selected
-                self.selection_bar(ui, &t, acts);
-            }
+            // the list scrolls with the page and the panels follow all of it: say first what is selected
+            self.selection_bar(ui, &t, acts);
             if let Some(scan) = self.scan.value() {
-                let tree_h = (page_h * 0.45).clamp(TREE_HEIGHT.0, TREE_HEIGHT.1);
-                tree_card(ui, &t, scan, &self.tree, self.selected.as_deref(), table.then_some(tree_h), acts);
+                // inside a card the tree has less than the page's width
+                let table = width - 2.0 * theme::CARD_PADDING - 2.0 >= TREE_TABLE_MIN;
+                let look = if table { TreeLook::Table } else { TreeLook::Blocks };
+                tree_card(ui, &t, scan, &self.tree, self.selected.as_deref(), look, acts);
             }
             self.drive_panels(ui, ctx, acts);
         }
         ui.add_space(theme::SPACE * 2.0);
     }
 
-    /// What is selected and what it reports, above a tree that pushes its panels far down.
+    /// What is selected and what it reports, above a list that pushes its panels far down.
     fn selection_bar(&self, ui: &mut Ui, t: &Tokens, acts: &mut Vec<Act>) {
         let Some(scan) = self.scan.value() else { return };
         let Some(sel) = self.selected.as_deref() else { return };
         let Some(d) = scan.map.device(sel) else { return };
         card(ui, t, |ui| {
             let physical = d.class.is_physical();
-            caption(ui, if physical { "Selected drive" } else { "Selected device" });
+            ui.horizontal(|ui| {
+                caption(ui, if physical { "Selected drive" } else { "Selected device" });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button =
+                        ui.button("Show details").on_hover_text("Scrolls to this device's panels below the list");
+                    if button.clicked() {
+                        acts.push(Act::ShowDetails);
+                    }
+                });
+            });
             ui.horizontal_wrapped(|ui| {
                 let what = if physical { device_description(d) } else { "virtual device".to_string() };
                 ui.label(RichText::new(format!("{} \u{b7} {what}", sanitize_inline(sel, 40))).strong());
@@ -542,26 +580,17 @@ impl StorageView {
             });
             if physical {
                 match effective(&self.unlocked, &self.detail, self.selected.as_deref()) {
-                    Some(detail) => verdict_lines(ui, t, detail, acts),
+                    Some(detail) => {
+                        health_line(ui, t, detail);
+                        findings_line(ui, detail, acts);
+                    }
                     None => match self.detail.error() {
                         Some(e) => {
                             state_label(ui, &describe_missing(e, &StateHints::thing("drive health")));
                         }
-                        None => {
-                            state_label(
-                                ui,
-                                &crate::widgets::reading::describe_state(
-                                    crate::widgets::DataState::Waiting,
-                                    None,
-                                    &StateHints::default(),
-                                ),
-                            );
-                        }
+                        None => loading(ui, "Reading the drive's health\u{2026}"),
                     },
                 }
-            }
-            if ui.button("Show details").on_hover_text("Scrolls to this device's panels below the list").clicked() {
-                acts.push(Act::ShowDetails);
             }
         });
     }
@@ -590,13 +619,18 @@ impl StorageView {
         identity_card(ui, &t, &scan.map, &sel, detail, acts);
         match detail {
             None => loading_or_failed(ui, &t, &self.detail, acts),
+            // the other cards all need the reading that is missing: the Health card says so once
+            Some(d) if d.health().is_none() => {
+                health_card(ui, ctx, &t, d, self.note.as_ref(), acts);
+                events_card(ui, ctx, &t, d);
+            }
             Some(d) => {
                 health_card(ui, ctx, &t, d, self.note.as_ref(), acts);
                 if std::mem::take(&mut self.show_findings) {
                     ui.scroll_to_cursor(Some(egui::Align::TOP));
                 }
                 findings_card(ui, ctx, &t, d);
-                attributes_card(ui, ctx, &t, d, &mut self.attr_table, &mut self.attr_state, &mut self.attr_for);
+                attributes_card(ui, &t, d, &mut self.attr_table, &mut self.attr_state, &mut self.attr_for);
                 let info =
                     if self.progress_for.as_deref() == self.selected.as_deref() && self.progress.value().is_some() {
                         self.progress.value().cloned()
@@ -605,7 +639,6 @@ impl StorageView {
                     };
                 selftest_card(
                     ui,
-                    ctx,
                     &t,
                     d,
                     info.as_ref(),
@@ -650,7 +683,7 @@ impl View for StorageView {
             self.scanned_at = Some(now);
             let stamp = self.scan.value().map(|s| s.taken_ms);
             if stamp != self.tree_for_ms {
-                self.tree = self.scan.value().map(|s| build_tree(&s.map)).unwrap_or_default();
+                self.tree = self.scan.value().map(|s| Tree::new(&s.map)).unwrap_or_default();
                 self.tree_for_ms = stamp;
             }
             self.auto_select(ctx);
@@ -761,6 +794,51 @@ struct TreeRow {
     read_only: bool,
 }
 
+/// The lines of the device list, made once when the scan arrives.
+#[derive(Debug, Clone, Default)]
+struct Tree {
+    rows: Vec<TreeRow>,
+    /// Mounts of kernel interfaces that are not listed.
+    hidden_mounts: usize,
+}
+
+impl Tree {
+    fn new(map: &StorageMap) -> Self {
+        let hidden_mounts = map.other_mounts.iter().filter(|o| is_kernel_interface(&o.fs_type)).count();
+        Self { rows: build_tree(map), hidden_mounts }
+    }
+
+    /// What the list leaves out, or nothing.
+    fn hidden_text(&self, idle_devices: usize) -> Option<String> {
+        let devices = count(idle_devices, "idle virtual device", "idle virtual devices");
+        let mounts =
+            count(self.hidden_mounts, "mount of the kernel's own interfaces", "mounts of the kernel's own interfaces");
+        let (what, n) = match (idle_devices, self.hidden_mounts) {
+            (0, 0) => return None,
+            (n, 0) => (devices, n),
+            (0, n) => (mounts, n),
+            (a, b) => (format!("{devices} and {mounts}"), a + b),
+        };
+        Some(format!("{what} {} hidden.", if n == 1 { "is" } else { "are" }))
+    }
+}
+
+/// `nfs4 · nas.lan:/export`, `tmpfs · memory`: a source that only repeats the type says nothing.
+fn other_mount_text(o: &OtherMount) -> String {
+    let mut parts = vec![o.fs_type.as_str()];
+    if o.source != o.fs_type && o.source != "none" {
+        parts.push(&o.source);
+    }
+    if o.is_memory_backed {
+        parts.push("memory");
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn is_kernel_interface(fs_type: &str) -> bool {
+    KERNEL_FS.contains(&fs_type)
+}
+
 /// Names of the physical whole disks that back `name` (itself when it is one).
 fn physical_disks(map: &StorageMap, name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -822,7 +900,7 @@ fn device_description(d: &hypsicare_health::storage::BlockDevice) -> String {
 }
 
 /// Builds the rows of the tree: every root device with its partitions, filesystems, mounts and the stacked
-/// layers (LUKS, LVM, md) on top, then the mounts that no device of the map explains.
+/// layers (LUKS, LVM, md) on top, then the mounts that no device of the map explains, without the kernel's own.
 fn build_tree(map: &StorageMap) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
@@ -836,17 +914,14 @@ fn build_tree(map: &StorageMap) -> Vec<TreeRow> {
             push_device(map, d, 0, &mut visited, &mut rows);
         }
     }
-    for o in &map.other_mounts {
+    for o in map.other_mounts.iter().filter(|o| !is_kernel_interface(&o.fs_type)) {
         rows.push(TreeRow {
             depth: 0,
             kind: RowKind::Other,
             target: None,
             name: sanitize_inline(&o.mount_point, 60),
             class: None,
-            description: sanitize_inline(
-                &format!("{} \u{b7} {}{}", o.fs_type, o.source, if o.is_memory_backed { " \u{b7} memory" } else { "" }),
-                90,
-            ),
+            description: sanitize_inline(&other_mount_text(o), 90),
             size: None,
             usage: Some(o.usage.clone()),
             read_only: false,
@@ -943,6 +1018,10 @@ fn push_device(
     }
 }
 
+/// Width of the figures beside a usage bar, gaps included.
+const USAGE_FIGURES: f32 = 194.0;
+
+/// The bar and figures of a filesystem in what is left of a line.
 fn usage_bar(ui: &mut Ui, t: &Tokens, u: &FsUsage) {
     let Some(pct) = u.used_percent() else {
         // No size means no fraction: a bar at zero would claim an empty filesystem.
@@ -957,7 +1036,8 @@ fn usage_bar(ui: &mut Ui, t: &Tokens, u: &FsUsage) {
     } else {
         t.accent
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(90.0, 10.0), egui::Sense::hover());
+    let width = (ui.available_width() - USAGE_FIGURES).clamp(60.0, 220.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, format!("{pct:.0} % of the filesystem used"))
     });
@@ -968,7 +1048,8 @@ fn usage_bar(ui: &mut Ui, t: &Tokens, u: &FsUsage) {
         fill.set_width(rect.width() * (pct / 100.0).clamp(0.0, 1.0) as f32);
         ui.painter().rect_filled(fill, radius, color);
     }
-    ui.label(RichText::new(format!("{pct:.0} %")).monospace());
+    // as wide as "100 %", so that the sizes behind it stand in one line
+    ui.label(RichText::new(format!("{pct:>3.0} %")).monospace());
     ui.label(
         RichText::new(format!("{} of {}", format_bytes(u.used_bytes() as f64), format_bytes(u.total_bytes as f64)))
             .size(theme::SIZE_CAPTION)
@@ -976,41 +1057,60 @@ fn usage_bar(ui: &mut Ui, t: &Tokens, u: &FsUsage) {
     );
 }
 
-/// Width of the fixed columns of the device table (name, class, size, usage and the gaps between them).
-const TREE_FIXED_WIDTH: f32 = 700.0;
-
 /// The width the description column gets in a table that has `available` points: what the fixed columns
 /// leave, between a readable minimum and its comfortable maximum.
 fn description_width(available: f32) -> f32 {
     if available.is_finite() { (available - TREE_FIXED_WIDTH).clamp(90.0, DESCRIPTION_MAX) } else { DESCRIPTION_MAX }
 }
 
-fn class_chip(ui: &mut Ui, t: &Tokens, class: DeviceClass) {
-    let color = if class.is_physical() { t.info } else { t.text_faint };
-    chip(ui, class.label(), color, false);
+/// The columns of a table line that runs over `x`: name, class, description, size and usage, which takes the rest.
+fn tree_columns(x: Rangef) -> [Rangef; 5] {
+    let [name, class, size, _] = TREE_COLUMNS;
+    let mut at = x.min;
+    let mut next = |w: f32| {
+        let column = Rangef::new(at, at + w);
+        at = column.max + TREE_GAP;
+        column
+    };
+    let head = [next(name), next(class), next(description_width(x.span())), next(size)];
+    [head[0], head[1], head[2], head[3], Rangef::new(at, x.max.max(at))]
 }
 
-/// The device tree: a table scrolling within `table_h`, or without one a list of short blocks.
+fn class_chip(ui: &mut Ui, t: &Tokens, class: DeviceClass) -> egui::Response {
+    let color = if class.is_physical() { t.info } else { t.text_faint };
+    chip(ui, class.label(), color, false)
+}
+
+/// How the device list is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TreeLook {
+    /// A table beside the panels, in a card at most this tall that scrolls by itself.
+    Pinned(f32),
+    /// A table that scrolls with the page.
+    Table,
+    /// Short blocks that scroll with the page.
+    Blocks,
+}
+
+/// The list of devices with their partitions and mounts.
 fn tree_card(
     ui: &mut Ui,
     t: &Tokens,
     scan: &Scan,
-    rows: &[TreeRow],
+    tree: &Tree,
     selected: Option<&str>,
-    table_h: Option<f32>,
+    look: TreeLook,
     acts: &mut Vec<Act>,
 ) {
+    let top = ui.cursor().top();
     card(ui, t, |ui| {
         ui.horizontal(|ui| {
             section_heading(ui, "Devices");
             let n = scan.map.devices.iter().filter(|d| d.class.is_physical() && d.slaves.is_empty()).count();
             caption(ui, format!("{n} physical {}", if n == 1 { "device" } else { "devices" }));
         });
-        if !rows.is_empty() {
-            dim(ui, t, "Select a name to see that drive's health, findings and self-tests.");
-        }
-        ui.add_space(theme::SPACE);
-        if rows.is_empty() {
+        if tree.rows.is_empty() {
+            ui.add_space(theme::SPACE);
             state_label(
                 ui,
                 &describe_missing(
@@ -1019,182 +1119,219 @@ fn tree_card(
                 ),
             );
             caption(ui, "The scan found no disks. On a machine with storage this means /sys/block could not be read.");
-        } else if let Some(tree_h) = table_h {
-            // The columns that cannot shrink (name, class, size, usage) take what they need; the description
-            // gets the rest, so the table fits the card at the minimum window size.
-            let desc_w = description_width(ui.available_width());
-            egui::ScrollArea::both().id_salt("storage-tree").max_height(tree_h).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
-                    // A grid remembers its column widths: a new one for a new width, or it never shrinks back. Its
-                    // stripes reach half a column gap past it, which must stay within the card.
-                    egui::Grid::new(("storage-tree-grid", desc_w as i32))
-                        .num_columns(5)
-                        .spacing([8.0, 2.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for h in ["Name", "Class", "Description", "Size", "Usage"] {
-                                ui.label(RichText::new(h).size(theme::SIZE_CAPTION).strong().color(t.text_dim));
-                            }
-                            ui.end_row();
-                            for r in rows {
-                                tree_row(ui, t, r, selected, desc_w, acts);
-                                ui.end_row();
-                            }
-                        });
-                },
-            );
-        } else {
-            for r in rows {
-                tree_block(ui, t, r, selected, acts);
+            tree_notes(ui, t, scan, tree);
+            return;
+        }
+        dim(ui, t, "Select a row to see that drive's health, findings and self-tests.");
+        ui.add_space(theme::SPACE);
+        let area = ui.available_rect_before_wrap();
+        // the rows reach into the padding of the card, so that their texts stay in line with the heading; where
+        // the list scrolls by itself the bar needs that room at the right
+        let pinned = matches!(look, TreeLook::Pinned(_));
+        let wide = egui::Rect::from_min_max(
+            area.min - vec2(ROW_PAD, 0.0),
+            area.max + vec2(if pinned { 0.0 } else { ROW_PAD }, 0.0),
+        );
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(wide).layout(Layout::top_down(Align::Min)));
+        let mut list = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if look != TreeLook::Blocks {
+                tree_head(ui, t);
             }
+            for (i, r) in tree.rows.iter().enumerate() {
+                if look == TreeLook::Blocks {
+                    tree_block(ui, t, r, selected, acts);
+                } else {
+                    tree_row(ui, t, r, selected, i % 2 == 1, acts);
+                }
+            }
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(ROW_PAD as i8, 0)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::SPACE;
+                tree_notes(ui, t, scan, tree);
+            });
+        };
+        match look {
+            TreeLook::Pinned(height) => {
+                let room = top + height - area.top() - theme::CARD_PADDING - 2.0 * theme::SPACE;
+                egui::ScrollArea::vertical()
+                    .id_salt("storage-tree")
+                    .max_height(room.max(TREE_HEIGHT_MIN))
+                    .auto_shrink([false, true])
+                    .show(&mut inner, list);
+            }
+            _ => list(&mut inner),
         }
-        if scan.map.hidden_idle_virtual_devices > 0 {
-            dim(ui, t, format!("{} idle virtual devices are hidden.", scan.map.hidden_idle_virtual_devices));
-        }
-        for w in &scan.map.warnings {
-            let words = describe_missing(w, &StateHints::default()).words;
-            small_prose(ui, t.text_dim, format!("Scan note: {words} \u{2014} {}", sanitize_inline(&w.detail, 200)));
-        }
+        let end = inner.min_rect().bottom();
+        ui.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(area.x_range(), area.top()..=end));
     });
 }
 
-fn tree_name(ui: &mut Ui, r: &TreeRow, selected: Option<&str>, t: &Tokens, acts: &mut Vec<Act>) {
-    let is_sel = r.target.as_deref().is_some_and(|x| Some(x) == selected) && r.kind == RowKind::Device
-        || (r.kind == RowKind::Layer && r.target.as_deref() == selected);
-    let mut text = RichText::new(&r.name);
-    match r.kind {
-        RowKind::Device | RowKind::Layer => text = text.strong(),
-        RowKind::Partition => {}
-        RowKind::Mount | RowKind::Other => text = text.monospace().color(t.text_dim),
+/// What the list leaves out and what the scan could not read.
+fn tree_notes(ui: &mut Ui, t: &Tokens, scan: &Scan, tree: &Tree) {
+    let hidden = tree.hidden_text(scan.map.hidden_idle_virtual_devices);
+    if hidden.is_some() || !scan.map.warnings.is_empty() {
+        ui.add_space(theme::SPACE);
     }
-    match &r.target {
-        Some(target) if r.kind != RowKind::Mount || r.name != "not mounted" => {
-            if crate::widgets::selectable_label(ui, is_sel, text).clicked() {
-                acts.push(Act::Select(target.clone()));
-            }
-        }
-        _ => {
-            ui.label(text);
-        }
+    if let Some(text) = hidden {
+        small_prose(ui, t.text_dim, text);
+    }
+    for w in &scan.map.warnings {
+        let words = describe_missing(w, &StateHints::default()).words;
+        small_prose(ui, t.text_dim, format!("Scan note: {words} \u{2014} {}", sanitize_inline(&w.detail, 200)));
     }
 }
 
-fn tree_usage(ui: &mut Ui, t: &Tokens, r: &TreeRow, read_only_after: bool) {
-    match &r.usage {
-        Some(Reading::Value(u)) => {
-            usage_bar(ui, t, u);
-            if r.read_only && read_only_after {
-                chip(ui, "read-only", t.text_faint, false);
-            }
+/// Draws `add` in the column `x` of the line `line`.
+fn tree_cell(ui: &mut Ui, line: egui::Rect, x: Rangef, right: bool, add: impl FnOnce(&mut Ui)) {
+    let layout = if right { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+    let rect = egui::Rect::from_x_y_ranges(x, line.y_range());
+    add(&mut ui.new_child(UiBuilder::new().max_rect(rect).layout(layout)));
+}
+
+/// The headings of the device table.
+fn tree_head(ui: &mut Ui, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let line = rect.shrink2(vec2(ROW_PAD, 0.0));
+    let titles = ["Name", "Class", "Description", "Size", "Usage"];
+    for (title, x) in titles.into_iter().zip(tree_columns(line.x_range())) {
+        tree_cell(ui, line, x, title == "Size", |ui| {
+            ui.label(RichText::new(title).size(theme::SIZE_CAPTION).strong().color(t.text_dim));
+        });
+    }
+}
+
+/// A row as wide as the list: the whole of it is the click target and the Tab stop, with the tints of a table
+/// row. `add` draws the texts into the room inside its padding.
+#[allow(clippy::too_many_arguments)]
+fn tree_line(
+    ui: &mut Ui,
+    t: &Tokens,
+    r: &TreeRow,
+    selected: Option<&str>,
+    height: f32,
+    stripe: bool,
+    acts: &mut Vec<Act>,
+    add: impl FnOnce(&mut Ui, egui::Rect),
+) {
+    let sense = if r.target.is_some() { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let is_selected =
+        matches!(r.kind, RowKind::Device | RowKind::Layer) && r.target.is_some() && r.target.as_deref() == selected;
+    if let Some(target) = &r.target {
+        resp.widget_info(|| {
+            // the name alone is the label of the text in the row
+            let size = r.size.map(|s| format!(", {}", format_bytes(s as f64))).unwrap_or_default();
+            let class = r.class.map(|c| format!(", {}", c.label())).unwrap_or_default();
+            let text = format!("{}{class}, {}{size}", r.name, r.description);
+            egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, text)
+        });
+        if resp.clicked() {
+            acts.push(Act::Select(target.clone()));
         }
+    }
+    let visuals = ui.visuals();
+    let fill = if is_selected {
+        Some(visuals.table_selected_row_fill())
+    } else if r.target.is_some() && resp.hovered() {
+        Some(visuals.table_hovered_row_fill())
+    } else {
+        stripe.then_some(visuals.faint_bg_color)
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(3), fill);
+    }
+    if is_selected {
+        let bar = egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+        ui.painter().rect_filled(bar, egui::CornerRadius::same(1), t.accent);
+    }
+    ui.scope(|ui| {
+        // selectable text would swallow the click on the row
+        ui.style_mut().interaction.selectable_labels = false;
+        add(ui, rect.shrink2(vec2(ROW_PAD, 0.0)));
+    });
+    if resp.has_focus() {
+        row_keys::outline(ui, rect, ui.clip_rect());
+    }
+}
+
+/// The name of a row in at most `width` points: devices strong, mounts dim.
+fn tree_name(ui: &mut Ui, r: &TreeRow, t: &Tokens, width: f32) {
+    let text = match r.kind {
+        RowKind::Device | RowKind::Layer => RichText::new(&r.name).strong(),
+        RowKind::Partition => RichText::new(&r.name),
+        RowKind::Mount | RowKind::Other => RichText::new(&r.name).color(t.text_dim),
+    };
+    ui.scope(|ui| {
+        ui.set_max_width(width.max(40.0));
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
+fn tree_usage(ui: &mut Ui, t: &Tokens, r: &TreeRow) {
+    match &r.usage {
+        Some(Reading::Value(u)) => usage_bar(ui, t, u),
         Some(Reading::Unavailable(m)) => {
             state_label(ui, &describe_missing(m, &StateHints::thing("filesystem usage")));
         }
-        None => {
-            ui.label("");
-        }
+        None => {}
     }
 }
 
-/// About the width of a block's name, chips and size on one line.
-fn block_head_width(ui: &Ui, r: &TreeRow) -> f32 {
-    let body = egui::TextStyle::Monospace;
-    let small = egui::TextStyle::Small;
-    let gap = ui.spacing().item_spacing.x;
-    let chip = |label: &str| text_width(ui, label, &small) + 20.0 + gap;
-    let mut w = text_width(ui, &r.name, &body) + 2.0 * ui.spacing().button_padding.x + gap;
+/// The class of a device, or that a mount is read-only (a mount has no class, so both have one place).
+fn tree_chip(ui: &mut Ui, t: &Tokens, r: &TreeRow) {
     if let Some(c) = r.class {
-        w += chip(c.label());
+        class_chip(ui, t, c);
+    } else if r.read_only {
+        chip(ui, "read-only", t.text_faint, false);
     }
-    if let Some(s) = r.size {
-        w += text_width(ui, &format_bytes(s as f64), &body) + gap;
-    }
-    if r.read_only {
-        w += chip("read-only");
-    }
-    w
 }
 
-/// One entry of the narrow tree: name, class, size and description, with the usage beside them where it
-/// fits and under them otherwise.
+/// One entry of the narrow list: name, class and description with the size at the right, the usage under them.
 fn tree_block(ui: &mut Ui, t: &Tokens, r: &TreeRow, selected: Option<&str>, acts: &mut Vec<Act>) {
-    let indent = r.depth as f32 * 12.0;
-    // one line only where the name, chips and size leave the usage its place: a long mount path wraps
-    let one_line = ui.available_width() >= BLOCK_ONE_LINE
-        && (r.usage.is_none() || indent + block_head_width(ui, r) <= ui.available_width() - BLOCK_USAGE);
-    let what = |ui: &mut Ui, acts: &mut Vec<Act>| {
-        tree_name(ui, r, selected, t, acts);
-        if let Some(c) = r.class {
-            class_chip(ui, t, c);
-        }
-        if let Some(s) = r.size {
-            ui.label(RichText::new(format_bytes(s as f64)).monospace());
-        }
-    };
-    let description = || RichText::new(&r.description).size(theme::SIZE_CAPTION).color(t.text_dim);
-    if one_line {
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            let left =
-                if r.usage.is_some() { (ui.available_width() - BLOCK_USAGE).max(160.0) } else { ui.available_width() };
-            let size = vec2(left, ui.spacing().interact_size.y);
-            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(left);
-                what(ui, acts);
-                // here and not after the figures, so that the bars of all rows stay in one line
-                if r.read_only {
-                    chip(ui, "read-only", t.text_faint, false);
-                }
-                if !r.description.is_empty() {
-                    ui.add(egui::Label::new(description()).truncate()).on_hover_text(&r.description);
+    let height = ROW_HEIGHT + if r.usage.is_some() { USAGE_HEIGHT } else { 0.0 };
+    tree_line(ui, t, r, selected, height, false, acts, |ui, line| {
+        let line = line.with_min_x(line.left() + r.depth as f32 * 12.0);
+        let (head, foot) = line.split_top_bottom_at_y(line.top() + ROW_HEIGHT);
+        tree_cell(ui, head, head.x_range(), true, |ui| {
+            if let Some(s) = r.size {
+                ui.label(RichText::new(format_bytes(s as f64)).monospace());
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let label = r.class.map(DeviceClass::label).or(r.read_only.then_some("read-only"));
+                let chip = label.map_or(0.0, |l| text_width(ui, l, &egui::TextStyle::Small) + 26.0);
+                tree_name(ui, r, t, ui.available_width() - chip);
+                tree_chip(ui, t, r);
+                if !r.description.is_empty() && ui.available_width() > 40.0 {
+                    let text = RichText::new(&r.description).size(theme::SIZE_CAPTION).color(t.text_dim);
+                    ui.add(egui::Label::new(text).truncate());
                 }
             });
-            if r.usage.is_some() {
-                tree_usage(ui, t, r, false);
+        });
+        if r.usage.is_some() {
+            tree_cell(ui, foot.with_max_y(foot.bottom() - 4.0), foot.x_range(), false, |ui| tree_usage(ui, t, r));
+        }
+    });
+}
+
+/// One line of the device table.
+fn tree_row(ui: &mut Ui, t: &Tokens, r: &TreeRow, selected: Option<&str>, stripe: bool, acts: &mut Vec<Act>) {
+    tree_line(ui, t, r, selected, ROW_HEIGHT, stripe, acts, |ui, line| {
+        let [name, class, description, size, usage] = tree_columns(line.x_range());
+        let indent = r.depth as f32 * 16.0;
+        tree_cell(ui, line, Rangef::new(name.min + indent, name.max), false, |ui| {
+            tree_name(ui, r, t, name.span() - indent);
+        });
+        tree_cell(ui, line, class, false, |ui| tree_chip(ui, t, r));
+        tree_cell(ui, line, description, false, |ui| {
+            ui.add(egui::Label::new(RichText::new(&r.description).color(t.text_dim)).truncate());
+        });
+        tree_cell(ui, line, size, true, |ui| {
+            if let Some(s) = r.size {
+                ui.label(RichText::new(format_bytes(s as f64)).monospace());
             }
         });
-    } else {
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    what(ui, acts);
-                    if !r.description.is_empty() {
-                        ui.label(description());
-                    }
-                });
-                if r.usage.is_some() {
-                    ui.horizontal_wrapped(|ui| tree_usage(ui, t, r, true));
-                }
-            });
-        });
-    }
-    ui.add_space(theme::SPACE);
-}
-
-fn tree_row(ui: &mut Ui, t: &Tokens, r: &TreeRow, selected: Option<&str>, desc_w: f32, acts: &mut Vec<Act>) {
-    ui.horizontal(|ui| {
-        ui.set_min_width(210.0);
-        ui.add_space(r.depth as f32 * 16.0);
-        tree_name(ui, r, selected, t, acts);
+        tree_cell(ui, line, usage, false, |ui| tree_usage(ui, t, r));
     });
-    match r.class {
-        Some(c) => class_chip(ui, t, c),
-        None => {
-            ui.label("");
-        }
-    }
-    ui.horizontal(|ui| {
-        ui.set_min_width(desc_w);
-        ui.set_max_width(desc_w);
-        ui.add(egui::Label::new(RichText::new(&r.description).color(t.text_dim)).truncate());
-    });
-    match r.size {
-        Some(s) => ui.label(RichText::new(format_bytes(s as f64)).monospace()),
-        None => ui.label(""),
-    };
-    ui.horizontal(|ui| tree_usage(ui, t, r, true));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1259,8 +1396,8 @@ fn small_prose(ui: &mut Ui, color: egui::Color32, text: impl Into<String>) {
     });
 }
 
-/// The drive's own claim, and right under it what Hypsicare found, so that neither is read alone.
-fn verdict_lines(ui: &mut Ui, t: &Tokens, detail: &DeviceDetail, acts: &mut Vec<Act>) {
+/// The drive's own claim or why there is none, in one line.
+fn health_line(ui: &mut Ui, t: &Tokens, detail: &DeviceDetail) {
     ui.horizontal_wrapped(|ui| match detail.health() {
         Some(h) => overall(ui, t, h, &StateHints::thing("drive health")),
         None => {
@@ -1270,13 +1407,21 @@ fn verdict_lines(ui: &mut Ui, t: &Tokens, detail: &DeviceDetail, acts: &mut Vec<
             }
         }
     });
+}
+
+/// What Hypsicare found on the drive, as a link to the findings.
+fn findings_line(ui: &mut Ui, detail: &DeviceDetail, acts: &mut Vec<Act>) {
     // syslog order: the lowest number is the most severe
     let Some(worst) = detail.findings.iter().min_by_key(|f| f.severity.as_syslog()) else { return };
-    let n = detail.findings.len();
-    let text =
-        format!("{n} finding{}, most serious: {}", if n == 1 { "" } else { "s" }, sanitize_inline(&worst.title, 140));
+    let text = format!(
+        "{}, most serious: {}",
+        count(detail.findings.len(), "finding", "findings"),
+        sanitize_inline(&worst.title, 140)
+    );
     ui.horizontal_top(|ui| {
         severity_dot(ui, worst.severity);
+        // a row keeps its texts on one line by itself, and a title can be longer than a narrow page
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         let link = ui.add(egui::Link::new(RichText::new(text).strong()));
         if link.on_hover_text("Scrolls to the findings").clicked() {
             acts.push(Act::ShowFindings);
@@ -1304,7 +1449,16 @@ fn identity_card(
                 )
                 .wrap(),
             );
-            class_chip(ui, t, d.class);
+            let class = class_chip(ui, t, d.class);
+            if !d.class_reasons.is_empty() {
+                class.on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "Class from: {} ({})",
+                        sanitize_inline(&d.class_reasons.join("; "), 160),
+                        crate::widgets::chips::confidence_text(d.class_confidence).to_lowercase()
+                    ));
+                });
+            }
             if d.read_only.value() == Some(&true) {
                 chip(ui, "read-only", t.text_faint, false);
             }
@@ -1312,9 +1466,9 @@ fn identity_card(
                 chip(ui, "removable", t.text_faint, false);
             }
         });
-        // the verdict before anything else about the drive; the cards below have what is behind it
+        // the drive's own claim is in the Health card right below
         if let Some(detail) = detail {
-            verdict_lines(ui, t, detail, acts);
+            findings_line(ui, detail, acts);
         }
         ui.add_space(theme::SPACE);
         let compact = WidthClass::of_ui(ui).is_compact();
@@ -1322,6 +1476,9 @@ fn identity_card(
             let next = |ui: &mut Ui| {
                 if compact {
                     ui.end_row();
+                } else {
+                    // a value stands nearer to its label than to the next one
+                    ui.add_space(12.0);
                 }
             };
             ui.label(RichText::new("Size").color(t.text_dim));
@@ -1337,7 +1494,7 @@ fn identity_card(
             let firmware = pick(&d.firmware, health.map(|h| &h.identity.firmware));
             for (k, r) in [("Serial", &serial), ("Firmware", &firmware)] {
                 ui.label(RichText::new(k).color(t.text_dim));
-                reading_label(ui, r, &StateHints::thing(&k.to_lowercase()), |v| sanitize_inline(v, 60));
+                words_label(ui, r, &StateHints::thing(&k.to_lowercase()), |v| sanitize_inline(v, 60));
                 next(ui);
             }
             if let Some(m) = d.media.value() {
@@ -1352,23 +1509,17 @@ fn identity_card(
         if compact {
             egui::Grid::new("storage-identity").num_columns(2).spacing([14.0, 4.0]).show(ui, pairs);
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                pairs(ui);
-            });
-        }
-        if !d.class_reasons.is_empty() {
-            dim(
-                ui,
-                t,
-                format!(
-                    "Class from: {} ({})",
-                    sanitize_inline(&d.class_reasons.join("; "), 160),
-                    crate::widgets::chips::confidence_text(d.class_confidence).to_lowercase()
-                ),
-            );
+            ui.horizontal_wrapped(pairs);
         }
     });
+}
+
+/// A reading whose value is words or a name, which the monospace face of [`reading_label`] is not for.
+fn words_label<T>(ui: &mut Ui, r: &Reading<T>, hints: &StateHints<'_>, text: impl FnOnce(&T) -> String) {
+    match r {
+        Reading::Value(v) => ui.label(text(v)),
+        Reading::Unavailable(m) => state_label(ui, &describe_missing(m, hints)),
+    };
 }
 
 fn loading_or_failed(ui: &mut Ui, t: &Tokens, detail: &Async<DeviceDetail>, acts: &mut Vec<Act>) {
@@ -1376,28 +1527,22 @@ fn loading_or_failed(ui: &mut Ui, t: &Tokens, detail: &Async<DeviceDetail>, acts
         if let Some(e) = detail.error() {
             state_label(ui, &describe_missing(e, &StateHints::thing("drive health")));
             detail_prose(ui, sanitize_inline(&e.detail, 240));
-            if ui.button("Retry").clicked() {
+            ui.add_space(theme::SPACE);
+            if ui.button("Try again").clicked() {
                 acts.push(Act::Refresh);
             }
         } else {
-            state_label(
-                ui,
-                &crate::widgets::reading::describe_state(
-                    crate::widgets::DataState::Waiting,
-                    None,
-                    &StateHints::default(),
-                ),
-            );
+            loading(ui, "Reading the drive's health\u{2026}");
         }
     });
 }
 
 fn count_text(v: u64) -> String {
-    if v == 1 { "1 error".to_string() } else { format!("{v} errors") }
+    count(v, "error", "errors")
 }
 
 fn sectors_text(v: u64) -> String {
-    if v == 1 { "1 sector".to_string() } else { format!("{v} sectors") }
+    count(v, "sector", "sectors")
 }
 
 fn hours_text(h: u64) -> String {
@@ -1419,16 +1564,24 @@ fn health_help(label: &str) -> &'static str {
 }
 
 fn row(ui: &mut Ui, t: &Tokens, grid: bool, label: &str, add: impl FnOnce(&mut Ui)) {
-    let name = ui.label(RichText::new(label).color(t.text_dim));
-    let help = health_help(label);
-    if !help.is_empty() {
-        name.on_hover_text(help);
-    }
+    let name = |ui: &mut Ui| {
+        let name = ui.label(RichText::new(label).color(t.text_dim));
+        let help = health_help(label);
+        if !help.is_empty() {
+            name.on_hover_text(help);
+        }
+    };
     if grid {
+        name(ui);
         ui.horizontal(add);
         ui.end_row();
     } else {
-        ui.horizontal_wrapped(add);
+        // the value stands close under the label it belongs to
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            name(ui);
+            ui.horizontal_wrapped(add);
+        });
         ui.add_space(theme::SPACE);
     }
 }
@@ -1483,6 +1636,8 @@ fn health_card(
                     ui.add(egui::Label::new(RichText::new(&n.text).size(theme::SIZE_CAPTION).color(t.crit)).wrap());
                 }
             }
+            ui.add_space(theme::SPACE);
+            prose(ui, "Findings, SMART attributes and self-tests need this reading.");
             if d.report.temperature_c.is_value() {
                 ui.add_space(theme::SPACE);
                 ui.horizontal_wrapped(|ui| {
@@ -1553,7 +1708,8 @@ fn health_rows(
         let w = &h.wear;
         let mut any = false;
         if let Some(p) = w.percentage_used.value() {
-            ui.label(RichText::new(format!("{p:.0} % of rated endurance used")).monospace());
+            ui.label(RichText::new(format!("{p:.0} %")).monospace());
+            ui.label("of rated endurance used");
             any = true;
         }
         if let Some(p) = w.available_spare_pct.value() {
@@ -1563,7 +1719,8 @@ fn health_rows(
         }
         if let Some(p) = w.ata_life_remaining_pct.value() {
             let attr = w.ata_wear_attribute.value().map_or(String::new(), |a| format!(" ({})", sanitize_inline(a, 40)));
-            ui.label(RichText::new(format!("{p:.0} % life remaining{attr}")).monospace());
+            ui.label(RichText::new(format!("{p:.0} %")).monospace());
+            ui.label(format!("life remaining{attr}"));
             any = true;
         }
         if !any {
@@ -1592,7 +1749,7 @@ fn health_rows(
         reading_label(ui, &h.crc_errors, hints, |v| count_text(*v));
     });
     row(ui, t, grid, "Critical warning", |ui| {
-        reading_label(ui, &h.critical_warning_bits(), hints, |bits| {
+        words_label(ui, &h.critical_warning_bits(), hints, |bits| {
             if bits.is_empty() {
                 "none set".to_string()
             } else {
@@ -1625,13 +1782,11 @@ fn findings_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, d: &DeviceDetai
         section_heading(ui, "Findings");
         ui.add_space(theme::SPACE);
         if d.findings.is_empty() {
-            let text = if d.health().is_some() {
+            prose(
+                ui,
                 "Nothing the drive reported is worth flagging. That is not a certification: a drive can report no \
-                 problems and still fail."
-            } else {
-                "No findings: the drive's health could not be read, so nothing can be said about it."
-            };
-            prose(ui, text);
+                 problems and still fail.",
+            );
         }
         for (i, f) in d.findings.iter().enumerate() {
             if i > 0 {
@@ -1766,14 +1921,18 @@ fn attr_tooltip(r: &AttrRow) -> String {
     format!("{}\n{}", r.name, list.join("\n"))
 }
 
-fn attribute_columns() -> Vec<Column<AttrRow>> {
+/// The columns of the attribute table with their priorities and greatest widths. Only ATA drives report an id, a
+/// worst value, a threshold and a raw value.
+fn attribute_columns(ata: bool) -> (Vec<Column<AttrRow>>, Vec<u8>, Vec<f32>) {
     fn txt(ui: &mut Ui, s: &str, failing: bool) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         let t = theme::current(ui.ctx()).tokens;
-        let rt = RichText::new(s).monospace();
+        // a value that is missing is said in words
+        let rt =
+            if s.starts_with(|c: char| c.is_ascii_digit()) { RichText::new(s).monospace() } else { RichText::new(s) };
         ui.label(if failing { rt.color(t.crit) } else { rt });
     }
-    vec![
+    let columns = vec![
         Column {
             title: "ID",
             width: 44.0,
@@ -1837,19 +1996,25 @@ fn attribute_columns() -> Vec<Column<AttrRow>> {
             },
             right: false,
         },
-    ]
+    ];
+    let layout: [(u8, f32); 7] =
+        [(2, 60.0), (u8::MAX, 420.0), (u8::MAX, 260.0), (3, 90.0), (4, 120.0), (5, 280.0), (1, 160.0)];
+    let kept =
+        columns.into_iter().zip(layout).filter(|(c, _)| ata || ["Attribute", "Value", "Type"].contains(&c.title));
+    let (columns, layout): (Vec<_>, Vec<_>) = kept.unzip();
+    let (priorities, widths) = layout.into_iter().unzip();
+    (columns, priorities, widths)
 }
 
 fn attributes_card(
     ui: &mut Ui,
-    ctx: &ViewCtx<'_>,
     t: &Tokens,
     d: &DeviceDetail,
     table: &mut Option<VirtualTable<AttrRow>>,
     state: &mut TableState,
     built_for: &mut Option<(String, i64)>,
 ) {
-    let _ = ctx;
+    let Some(h) = d.health() else { return };
     card(ui, t, |ui| {
         ui.horizontal_wrapped(|ui| {
             section_heading(ui, "SMART attributes");
@@ -1860,24 +2025,14 @@ fn attributes_card(
             }
         });
         ui.add_space(theme::SPACE);
-        let Some(h) = d.health() else {
-            state_label(
-                ui,
-                &describe_missing(
-                    d.report.health.missing_reason().unwrap_or(&Missing::not_present("no health data")),
-                    &StateHints::thing("attribute table"),
-                ),
-            );
-            return;
-        };
         let key = (d.device.clone(), d.taken_ms);
         if built_for.as_ref() != Some(&key) || table.is_none() {
-            let mut tb = VirtualTable::new(attribute_columns(), |r: &AttrRow| {
-                format!("{} {} {} {}", r.id, r.name, r.kind, r.raw)
-            })
-            .with_row_name(|r: &AttrRow| r.name.clone())
-            .with_priorities(&[2, u8::MAX, u8::MAX, 3, 4, 5, 1])
-            .with_max_widths(&[60.0, 420.0, 260.0, 90.0, 120.0, 280.0, 160.0]);
+            let (columns, priorities, widths) = attribute_columns(h.ata_attributes.is_value());
+            let mut tb = VirtualTable::new(columns, |r: &AttrRow| format!("{} {} {} {}", r.id, r.name, r.kind, r.raw))
+                .with_row_name(|r: &AttrRow| r.name.clone())
+                .with_priorities(&priorities)
+                .with_max_widths(&widths)
+                .with_row_height(ATTR_ROW);
             match attr_rows(h) {
                 Ok(rows) => tb.set_rows(rows),
                 Err(_) => tb.set_rows(Vec::new()),
@@ -1886,8 +2041,8 @@ fn attributes_card(
             *built_for = Some(key);
             *state = TableState::default();
         }
-        if let Err(m) = attr_rows(h)
-            && table.as_ref().is_some_and(VirtualTable::is_empty)
+        if table.as_ref().is_some_and(VirtualTable::is_empty)
+            && let Err(m) = attr_rows(h)
         {
             state_label(ui, &describe_missing(&m, &StateHints::thing("attribute table")));
             return;
@@ -1900,7 +2055,7 @@ fn attributes_card(
                  failed; Raw is the vendor's own count.",
             );
         }
-        if WidthClass::of_ui(ui).is_compact() {
+        if h.ata_attributes.is_value() && WidthClass::of_ui(ui).is_compact() {
             dim(ui, t, "Point at an attribute name to see the columns that do not fit.");
         }
         ui.horizontal_wrapped(|ui| {
@@ -1912,12 +2067,22 @@ fn attributes_card(
         });
         ui.add_space(theme::SPACE);
         if let Some(tb) = table.as_mut() {
-            ui.allocate_ui(vec2(ui.available_width(), ATTR_HEIGHT), |ui| {
-                ui.set_min_height(ATTR_HEIGHT);
+            // as tall as all its rows, whatever the filter leaves: the page scrolls, and the card must not jump
+            let height = attribute_table_height(ui, tb.len());
+            // the line that names the hidden columns comes on top of that
+            ui.allocate_ui(vec2(ui.available_width(), height + theme::BUTTON_HEIGHT), |ui| {
+                ui.set_min_height(height);
                 tb.show(ui, ("storage-attrs", &d.device), state);
             });
         }
     });
+}
+
+/// Height of the attribute table with `rows` rows and its header, which is 4 points taller than a row.
+fn attribute_table_height(ui: &Ui, rows: usize) -> f32 {
+    let style = &ui.visuals().table;
+    let lines = style.header_stroke.width + 2.0 * style.outer_stroke.width;
+    (ATTR_ROW + style.cell_margin.sum().y) * (rows as f32 + 1.0) + 4.0 + lines
 }
 
 fn plural_min(m: u64) -> String {
@@ -1948,7 +2113,6 @@ fn result_chip(ui: &mut Ui, t: &Tokens, e: &hypsicare_health::smart::SelfTestEnt
 #[allow(clippy::too_many_arguments)]
 fn selftest_card(
     ui: &mut Ui,
-    ctx: &mut ViewCtx<'_>,
     t: &Tokens,
     d: &DeviceDetail,
     info: Option<&Reading<SelfTestInfo>>,
@@ -1957,29 +2121,11 @@ fn selftest_card(
     note: Option<&Note>,
     acts: &mut Vec<Act>,
 ) {
-    let _ = ctx;
+    let Some(h) = d.health() else { return };
     card(ui, t, |ui| {
         section_heading(ui, "Self-test");
         dim(ui, t, "Asks the drive to check itself in the background. It does not write your data.");
         ui.add_space(theme::SPACE);
-        let Some(h) = d.health() else {
-            state_label(
-                ui,
-                &describe_missing(
-                    d.report.health.missing_reason().unwrap_or(&Missing::not_present("no health data")),
-                    &StateHints::thing("self-test status"),
-                ),
-            );
-            caption(
-                ui,
-                if d.report.unlock.is_some() {
-                    "Self-tests need the drive's SMART data first. Unlock the SMART read above."
-                } else {
-                    "Self-tests are only offered for drives whose SMART data can be read."
-                },
-            );
-            return;
-        };
         let supported = supports_self_test(h.identity.protocol);
         let running = matches!(
             info.and_then(Reading::value).and_then(|i| i.state.value()),
@@ -2004,7 +2150,7 @@ fn selftest_card(
                 }
             });
             if busy {
-                ui.spinner();
+                crate::widgets::spinner(ui);
                 caption(ui, "waiting for the helper\u{2026}");
             }
         });
@@ -2024,14 +2170,7 @@ fn selftest_card(
         }
         ui.add_space(theme::SPACE);
         if awaiting_first_poll {
-            state_label(
-                ui,
-                &crate::widgets::reading::describe_state(
-                    crate::widgets::DataState::Waiting,
-                    None,
-                    &StateHints::default(),
-                ),
-            );
+            loading(ui, "Asking the drive how far the test is\u{2026}");
         }
         match info {
             None => {}
@@ -2149,15 +2288,19 @@ fn events_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, d: &DeviceDetail)
                         event_block(ui, ctx, t, e);
                     }
                 } else {
-                    egui::Grid::new("storage-events").num_columns(5).spacing([12.0, 4.0]).striped(true).show(
-                        ui,
-                        |ui| {
-                            for e in list.iter().take(EVENT_ROWS) {
-                                event_row(ui, ctx, t, e);
+                    let shown = &list[..list.len().min(EVENT_ROWS)];
+                    let message = event_message_width(ui, shown);
+                    egui::Grid::new(("storage-events", message as i32))
+                        .num_columns(5)
+                        .min_col_width(0.0)
+                        .spacing([EVENT_GAP, theme::SPACE])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for e in shown {
+                                event_row(ui, ctx, t, e, message);
                                 ui.end_row();
                             }
-                        },
-                    );
+                        });
                 }
                 if list.len() > EVENT_ROWS {
                     caption(ui, format!("{} older events not listed", list.len() - EVENT_ROWS));
@@ -2167,12 +2310,30 @@ fn events_card(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, d: &DeviceDetail)
     });
 }
 
-fn event_row(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, e: &RelatedEvent) {
+/// Gap between two columns of the event list.
+const EVENT_GAP: f32 = 12.0;
+
+/// The room for a message beside the other columns of the event list: dot, time, how it was matched and link.
+fn event_message_width(ui: &Ui, list: &[RelatedEvent]) -> f32 {
+    let small = egui::TextStyle::Small;
+    let matched = |e: &RelatedEvent| {
+        let chip = text_width(ui, crate::widgets::chips::confidence_text(e.reason.confidence()), &small);
+        chip + 18.0 + ui.spacing().item_spacing.x + text_width(ui, reason_text(e.reason), &small)
+    };
+    let matched = list.iter().map(matched).fold(0.0, f32::max);
+    let time = text_width(ui, "2026-01-02 03:04:05 UTC", &egui::TextStyle::Monospace);
+    let link = text_width(ui, "Open event", &small) + 14.0;
+    (ui.available_width() - 14.0 - time - matched - link - 4.0 * EVENT_GAP - 4.0).floor().max(160.0)
+}
+
+fn event_row(ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, e: &RelatedEvent, message: f32) {
     severity_dot(ui, e.event.severity);
     ui.label(RichText::new(format!("{} UTC", format_utc_datetime(e.event.ts.wall_ms))).monospace().color(t.text_dim));
     ui.horizontal(|ui| {
-        ui.set_min_width(240.0);
-        ui.add(egui::Label::new(sanitize_inline(&e.event.message, 200)).truncate());
+        ui.set_min_width(message);
+        ui.set_max_width(message);
+        let text = sanitize_inline(&e.event.message, 200);
+        ui.add(egui::Label::new(&text).truncate());
     });
     ui.horizontal(|ui| {
         confidence_chip(ui, e.reason.confidence());

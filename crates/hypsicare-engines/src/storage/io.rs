@@ -356,7 +356,10 @@ impl DiagnosticTest for StorageIo {
             target.path().display()
         ));
         if short_read_ops > 0 {
-            ctx.result_note(format!("{short_read_ops} short read(s) observed"));
+            ctx.result_note(format!(
+                "{} observed",
+                crate::common::counted(short_read_ops, "short read", "short reads")
+            ));
         }
         // Coverage is about what this run sampled, not about the device: `requested` is the planned
         // sample, `inaccessible` only counts reads that failed. Bytes never attempted are explained

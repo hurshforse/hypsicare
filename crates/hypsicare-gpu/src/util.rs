@@ -7,6 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// `1 frame`, `3 frames`: a number with the words that fit it.
+pub(crate) fn counted<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == N::from(1) { one } else { many })
+}
+
 /// Runs `f` inside validation and out-of-memory error scopes on the calling thread and returns its
 /// value together with the first error either scope caught.
 ///

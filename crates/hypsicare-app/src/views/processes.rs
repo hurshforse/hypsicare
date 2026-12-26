@@ -27,7 +27,7 @@ use crate::widgets::{
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use egui_extras::{Column as XColumn, TableBuilder};
 use hypsicare_collect::process::ProcessInfo;
-use hypsicare_core::{Event, Missing, Reading, SysRoot, Unit};
+use hypsicare_core::{Event, Missing, Reading, SysRoot, Unavailable, Unit};
 use model::{Col, ProcModel, Query, Row, Sort, disk_bps, gpu_percent};
 use provider::{DemoProcessProvider, LiveProcessProvider, ProcessFeed, ProcessProvider};
 use std::collections::HashSet;
@@ -35,8 +35,12 @@ use std::sync::Arc;
 
 /// Seconds between two reads of the process table while the view is visible.
 const REFRESH_SECS: f64 = 2.0;
+/// How long a refresh runs before the header says so.
+const SPINNER_AFTER_SECS: f64 = 0.8;
 /// Height of a table row.
 const ROW_HEIGHT: f32 = 22.0;
+/// The room at the right end of the search field for the sign that empties it.
+const CLEAR_ROOM: f32 = 22.0;
 /// The process the demo selects on first load (`demo-indexer`, which has a failed-unit event).
 const DEMO_SHOWCASE_PID: u32 = 2211;
 /// How many recent events are searched for ones that mention the selected process.
@@ -283,6 +287,11 @@ impl ProcessesView {
             skipped: feed.snapshot.skipped,
         });
         self.model_version += 1;
+        // a column that is left out cannot stay the order
+        let gone = self.absent_columns();
+        if self.sort.is_some_and(|(c, _)| gone.contains(&c)) {
+            self.sort = Some((Col::Cpu, false));
+        }
         if let Some((pid, start)) = self.selected {
             match m.find(pid, start) {
                 Some(i) => {
@@ -303,6 +312,22 @@ impl ProcessesView {
         }
         self.model = Some(m);
         self.load_events(ctx);
+    }
+
+    /// The columns that are left out because this machine has no source for any of their values. A source that
+    /// only needs permission, or failed, keeps its columns: their signs say why.
+    fn absent_columns(&self) -> Vec<Col> {
+        let gone = |m: &Missing| matches!(m.kind, Unavailable::Unsupported | Unavailable::NotPresent);
+        let mut cols = Vec::new();
+        if let Some(n) = &self.notes {
+            if n.gpu.missing_reason().is_some_and(gone) {
+                cols.extend([Col::Gpu, Col::Vram]);
+            }
+            if gone(&n.network) {
+                cols.push(Col::Network);
+            }
+        }
+        cols
     }
 
     fn select(&mut self, idx: usize, ctx: &mut ViewCtx<'_>) {
@@ -362,20 +387,23 @@ impl ProcessesView {
             _ => "What is running now, and what it uses".to_string(),
         };
         let notes = self.notes.as_ref().map(|n| (n.origin, n.skipped));
-        let loading = self.feed.is_loading() && self.model.is_some();
+        // only a read that takes long shows its spinner: it would flash at every refresh, and redraw to turn
+        let started = self.next_refresh - REFRESH_SECS;
+        let loading =
+            self.feed.is_loading() && self.model.is_some() && ui.input(|i| i.time) - started > SPINNER_AFTER_SECS;
         page_header(ui, &t, "Processes", &summary, |ui| {
             // the spinner's room is kept, so that the header does not move each time the table is read
             if loading {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::widgets::spinner_sized(12.0));
             } else {
                 ui.allocate_space(vec2(12.0, 12.0));
             }
             if let Some((origin, skipped)) = notes {
                 if origin == "demo" {
-                    chip(ui, "synthetic data", t.info, false);
+                    chip(ui, "demo data", t.info, false);
                 }
                 if skipped > 0 {
-                    caption(ui, format!("{skipped} vanished while reading"))
+                    caption(ui, format!("{skipped} ended during the scan"))
                         .on_hover_text("Processes that exited between listing /proc and reading them.");
                 }
             }
@@ -387,11 +415,14 @@ impl ProcessesView {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let width = ui.available_width().min(300.0);
+            // room for the clear sign is kept at the right end, so that typing moves nothing
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .id_salt("processes-search")
                     .hint_text("Search name, PID, user, unit, command line")
-                    .desired_width(width),
+                    .margin(Margin { left: 6, right: CLEAR_ROOM as i8, top: 2, bottom: 2 })
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width(width - CLEAR_ROOM),
             );
             if std::mem::take(&mut self.focus_pending) || ctx.state.focus_search {
                 r.request_focus();
@@ -399,7 +430,7 @@ impl ProcessesView {
             if self.text.chars().count() > 200 {
                 self.text = self.text.chars().take(200).collect();
             }
-            if !self.text.is_empty() && ui.button("Clear").clicked() {
+            if !self.text.is_empty() && clear_sign(ui, &t, r.rect) {
                 self.text.clear();
                 r.request_focus();
             }
@@ -423,55 +454,76 @@ impl ProcessesView {
             ui.add_enabled(gpu_known, egui::Checkbox::new(&mut self.gpu_only, "GPU users only"))
                 .on_hover_text("Show only processes the GPU driver reports as using the GPU.")
                 .on_disabled_hover_text("This machine reports no per-process GPU use.");
-            if self.tree {
-                // one group of known width: the pair wraps as a whole and never runs past the edge
-                let style = egui::TextStyle::Button;
-                let pair = crate::widgets::text_width(ui, "Expand allCollapse all", &style)
-                    + 4.0 * ui.spacing().button_padding.x
-                    + ui.spacing().item_spacing.x;
-                ui.allocate_ui(vec2(pair, ui.spacing().interact_size.y), |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("Expand all").clicked() {
-                            self.collapsed.clear();
-                            self.collapse_version += 1;
+            // one group of known width: the pair wraps as a whole and never runs past the edge
+            let style = egui::TextStyle::Button;
+            let pair = crate::widgets::text_width(ui, "Expand allCollapse all", &style)
+                + 4.0 * ui.spacing().button_padding.x
+                + ui.spacing().item_spacing.x;
+            ui.allocate_ui(vec2(pair, ui.spacing().interact_size.y), |ui| {
+                ui.horizontal(|ui| {
+                    // kept in the flat list too, so that the toolbar does not change with the mode
+                    let flat = "The flat list has no branches. Choose Tree to open or close them.";
+                    if ui.add_enabled(self.tree, egui::Button::new("Expand all")).on_disabled_hover_text(flat).clicked()
+                    {
+                        self.collapsed.clear();
+                        self.collapse_version += 1;
+                    }
+                    if ui
+                        .add_enabled(self.tree, egui::Button::new("Collapse all"))
+                        .on_disabled_hover_text(flat)
+                        .clicked()
+                    {
+                        if let Some(m) = &self.model {
+                            self.collapsed =
+                                m.parents().filter(|&i| m.parent_of(i).is_some()).map(|i| m.procs()[i].pid).collect();
                         }
-                        if ui.button("Collapse all").clicked() {
-                            if let Some(m) = &self.model {
-                                self.collapsed = m
-                                    .parents()
-                                    .filter(|&i| m.parent_of(i).is_some())
-                                    .map(|i| m.procs()[i].pid)
-                                    .collect();
-                            }
-                            self.collapse_version += 1;
-                        }
-                    });
+                        self.collapse_version += 1;
+                    }
                 });
-            }
+            });
         });
         let width = ui.available_width();
         if let Some(m) = self.model.as_ref().filter(|m| !m.procs().is_empty()) {
             let total = m.procs().len();
-            let shown = visible_columns(table_width(width)).0;
-            let hidden: Vec<&str> = Col::ALL.iter().filter(|c| !shown.contains(c)).map(|c| c.title()).collect();
-            let order_note = "Sorting orders siblings, children stay under their parent.";
-            ui.horizontal_wrapped(|ui| {
-                let r = ui
-                    .label(RichText::new(format!("Showing {} of {} processes", self.rows.len(), total)).color(t.text));
-                if self.tree {
-                    if width < 600.0 {
-                        r.on_hover_text(order_note);
-                    } else {
-                        caption(ui, "\u{b7} sorting orders siblings, children stay under their parent");
-                    }
-                }
-            });
+            let gone = self.absent_columns();
+            let shown = visible_columns(table_width(width), &gone).0;
+            let hidden: Vec<&str> =
+                Col::ALL.iter().filter(|c| !shown.contains(c) && !gone.contains(c)).map(|c| c.title()).collect();
+            let order_note = "Sorting keeps children under their parent.";
+            let mut note = String::new();
             if !hidden.is_empty() {
-                let mut note = format!("Hidden at this width: {}. Select a process to see them.", hidden.join(", "));
+                let them = if hidden.len() == 1 { "it" } else { "them" };
+                note = format!("Hidden at this width: {}. Select a process to see {them}.", hidden.join(", "));
                 if let Some((c, _)) = self.sort.filter(|(c, _)| !shown.contains(c)) {
                     note = format!("{note} Still sorted by {}.", c.title());
                 }
-                ui.add(egui::Label::new(RichText::new(note).size(theme::SIZE_CAPTION).color(t.text_faint)).wrap());
+            }
+            for (col, what) in [(Col::Gpu, "GPU use"), (Col::Network, "Network")] {
+                if gone.contains(&col) {
+                    let line = format!("{what} per process is not available on this system.");
+                    note = if note.is_empty() { line } else { format!("{note} {line}") };
+                }
+            }
+            let count = format!("Showing {} of {} processes.", self.rows.len(), total);
+            let small = |text: &str| RichText::new(text).size(theme::SIZE_CAPTION).color(t.text_faint);
+            // beside the table's columns one line holds it all, so that the table does not move when the details
+            // open and more columns are hidden
+            if width >= 600.0 {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(count).color(t.text));
+                    if self.tree {
+                        note = format!("{order_note} {note}");
+                    }
+                    ui.add(egui::Label::new(small(&note)).truncate());
+                });
+            } else {
+                let r = ui.label(RichText::new(count).color(t.text));
+                if self.tree {
+                    r.on_hover_text(order_note);
+                }
+                if !note.is_empty() {
+                    ui.add(egui::Label::new(small(&note)).wrap());
+                }
             }
         }
     }
@@ -529,7 +581,7 @@ impl ProcessesView {
             }
             return false;
         }
-        let (cols, name_width) = visible_columns(table_width(ui.available_width()));
+        let (cols, name_width) = visible_columns(table_width(ui.available_width()), &self.absent_columns());
         let env = CellEnv { t, gpu: &notes.gpu, network: &notes.network, tree: self.tree, name_width };
         let selected_idx = self.selected.and_then(|(p, s)| model.find(p, s));
         // Up, Down and Enter move through the rows when no control has the keyboard.
@@ -771,7 +823,8 @@ impl ProcessesView {
                         for e in list.iter().take(6) {
                             ui.horizontal_wrapped(|ui| {
                                 severity_dot(ui, e.severity);
-                                ui.label(RichText::new(format_utc_clock(e.ts.wall_ms)).monospace().color(t.text_dim));
+                                let at = format!("{} UTC", format_utc_clock(e.ts.wall_ms));
+                                ui.label(RichText::new(at).monospace().color(t.text_dim));
                                 ui.label(sanitize_inline(&e.message, 110));
                                 ctx.evidence_link(ui, "Open", &EvidenceTarget::Event(e.origin.clone()));
                             });
@@ -822,18 +875,6 @@ impl View for ProcessesView {
         self.next_refresh = 0.0;
     }
 
-    fn accepts_global_search(&self) -> bool {
-        true
-    }
-
-    fn set_global_search(&mut self, query: &str, _ctx: &mut ViewCtx<'_>) {
-        self.text = query.chars().take(200).collect();
-    }
-
-    fn global_search_text(&self) -> Option<String> {
-        Some(self.text.clone())
-    }
-
     fn on_hide(&mut self, _ctx: &mut ViewCtx<'_>) {
         self.feed.cancel();
         self.events.cancel();
@@ -855,11 +896,8 @@ impl View for ProcessesView {
             self.start_refresh(ctx);
             self.next_refresh = now + REFRESH_SECS;
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if self.feed.is_loading() {
-            120
-        } else {
-            1000
-        }));
+        // a finished read wakes the window by itself
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         let q = self.query();
         self.rebuild_rows(&q);
 
@@ -946,10 +984,12 @@ const NAME_MIN_WIDTH: f32 = 100.0;
 const HIDE_ORDER: [Col; 8] =
     [Col::Cgroup, Col::Unit, Col::Network, Col::Vram, Col::Gpu, Col::Disk, Col::User, Col::Pid];
 
-/// Which columns fit `width` (in display order), and the width of the name column.
-fn visible_columns(width: f32) -> (Vec<Col>, f32) {
+/// Which columns fit `width` (in display order), and the width of the name column. Those in `gone` have no
+/// source on this machine and are never shown.
+fn visible_columns(width: f32, gone: &[Col]) -> (Vec<Col>, f32) {
     let others = |cols: &[Col]| cols.iter().filter(|&&c| c != Col::Name).map(|&c| col_width(c) + COL_GAP).sum::<f32>();
     let mut cols = Col::ALL.to_vec();
+    cols.retain(|c| !gone.contains(c));
     for drop in HIDE_ORDER {
         let name = if cols.contains(&Col::Cgroup) { col_width(Col::Name) } else { NAME_KEEP_WIDTH };
         if name + others(&cols) <= width {
@@ -1284,9 +1324,25 @@ fn compact_state(ui: &mut Ui, t: &Tokens, m: &Missing, thing: &str) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words.clone()));
 }
 
-/// A faint middle dot for "measured, and the process is not in this list".
+/// A dash for "measured, and the process is not in this list".
 fn none_dot(ui: &mut Ui, t: &Tokens, why: &str) {
-    ui.label(RichText::new("\u{b7}").color(t.text_faint)).on_hover_text(why);
+    ui.label(RichText::new("\u{2013}").color(t.text_dim)).on_hover_text(why);
+}
+
+/// The sign that empties the search field, inside its right end. Returns whether it was chosen.
+fn clear_sign(ui: &mut Ui, t: &Tokens, field: egui::Rect) -> bool {
+    let rect = egui::Rect::from_min_max(pos2(field.right() - CLEAR_ROOM, field.top()), field.max);
+    let r = ui.interact(rect, ui.make_persistent_id("processes-clear"), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear search"));
+    let color = if r.hovered() || r.has_focus() { t.text } else { t.text_dim };
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    ui.painter().line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
+    ui.painter().line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
+    if r.has_focus() {
+        row_keys::outline(ui, rect.shrink(2.0), ui.clip_rect());
+    }
+    r.on_hover_text("Clear the search").clicked()
 }
 
 fn subheading(ui: &mut Ui, t: &Tokens, text: &str) {
@@ -1318,17 +1374,18 @@ mod tests {
 
     #[test]
     fn narrow_tables_hide_columns_by_priority_and_keep_name_cpu_and_memory() {
-        assert_eq!(visible_columns(5000.0).0.len(), 11);
+        assert_eq!(visible_columns(5000.0, &[]).0.len(), 11);
         for width in [320.0, 460.0, 720.0, 1000.0, 1100.0] {
-            let (cols, name) = visible_columns(width);
+            let (cols, name) = visible_columns(width, &[]);
             let used: f32 =
                 cols.iter().map(|&c| if c == Col::Name { name } else { col_width(c) } + COL_GAP).sum::<f32>();
             assert!(used - COL_GAP <= width, "{width}: {used}");
         }
-        assert_eq!(visible_columns(100.0).0, [Col::Name, Col::Cpu, Col::Memory]);
-        assert_eq!(visible_columns(400.0).0, [Col::Name, Col::Pid, Col::Cpu, Col::Memory]);
-        assert!(visible_columns(700.0).0.contains(&Col::User));
-        assert!(!visible_columns(700.0).0.contains(&Col::Cgroup));
+        assert_eq!(visible_columns(100.0, &[]).0, [Col::Name, Col::Cpu, Col::Memory]);
+        assert_eq!(visible_columns(400.0, &[]).0, [Col::Name, Col::Pid, Col::Cpu, Col::Memory]);
+        assert!(visible_columns(700.0, &[]).0.contains(&Col::User));
+        assert!(!visible_columns(700.0, &[]).0.contains(&Col::Cgroup));
+        assert!(!visible_columns(5000.0, &[Col::Network]).0.contains(&Col::Network), "no source, no column");
     }
 
     #[test]

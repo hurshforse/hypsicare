@@ -18,6 +18,9 @@ use std::path::{Component, Path, PathBuf};
 /// Largest file `read_*` helpers will load (procfs/sysfs files are tiny; this is a guard).
 pub const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 
+/// What one read of a procfs/sysfs file is given room for (those files are at most a page, with few exceptions).
+const TYPICAL_READ_BYTES: usize = 4096;
+
 /// A filesystem root under which absolute system paths are resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SysRoot {
@@ -133,19 +136,20 @@ impl SysRoot {
     #[must_use]
     pub fn read_bytes(&self, logical: impl AsRef<Path>) -> Reading<Vec<u8>> {
         let logical = logical.as_ref();
-        let what = logical.display().to_string();
         let attempt = || -> std::io::Result<Vec<u8>> {
             let file = std::fs::File::from(self.open_fd(logical, OFlags::RDONLY)?);
-            let mut buf = Vec::new();
+            // Room for a whole procfs/sysfs file: an empty buffer would start with a tiny probe read.
+            let mut buf = Vec::with_capacity(TYPICAL_READ_BYTES);
             file.take(MAX_READ_BYTES + 1).read_to_end(&mut buf)?;
+            buf.shrink_to_fit(); // some callers keep the text
             Ok(buf)
         };
         match retry_transient(attempt) {
             Ok(buf) if buf.len() as u64 > MAX_READ_BYTES => {
-                Reading::Unavailable(Missing::error(format!("{what}: file too large")))
+                Reading::Unavailable(Missing::error(format!("{}: file too large", logical.display())))
             }
             Ok(buf) => Reading::Value(buf),
-            Err(e) => Reading::Unavailable(Missing::from_io(&e, &what)),
+            Err(e) => Reading::Unavailable(Missing::from_io(&e, &logical.display().to_string())),
         }
     }
 
@@ -186,7 +190,6 @@ impl SysRoot {
     #[must_use]
     pub fn list_dir(&self, logical: impl AsRef<Path>) -> Reading<Vec<String>> {
         let logical = logical.as_ref();
-        let what = logical.display().to_string();
         let attempt = || -> std::io::Result<Vec<String>> {
             let fd = self.open_fd(logical, OFlags::RDONLY | OFlags::DIRECTORY)?;
             let dir = rustix::fs::Dir::new(fd)?;
@@ -202,7 +205,7 @@ impl SysRoot {
         };
         let mut names = match retry_transient(attempt) {
             Ok(n) => n,
-            Err(e) => return Reading::Unavailable(Missing::from_io(&e, &what)),
+            Err(e) => return Reading::Unavailable(Missing::from_io(&e, &logical.display().to_string())),
         };
         names.sort();
         Reading::Value(names)

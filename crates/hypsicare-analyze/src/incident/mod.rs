@@ -618,15 +618,16 @@ pub fn build_incident(q: &Query, req: &IncidentRequest) -> Result<IncidentReport
         let label = g.meaning.unwrap_or("the system logged this kind of report");
         let detail_text = g.detail.as_deref().map(|d| format!(" ({d})")).unwrap_or_default();
         let mut summary = format!(
-            "{label}{detail_text}: {} report(s) between {} and {}. This is what the log says happened; it does not by itself show which part is at fault.",
-            g.count,
+            "{label}{detail_text}: {} between {} and {}. This is what the log says happened; it does not by itself show which part is at fault.",
+            crate::counted(g.count, "report", "reports"),
             hypsicare_core::time::format_rfc3339_ms(g.first_ms),
             hypsicare_core::time::format_rfc3339_ms(g.last_ms),
         );
         if g.also_in_baseline > 0 {
             summary.push_str(&format!(
-                " The same kind of report also appears {} time(s) in the {} minutes before.",
-                g.also_in_baseline, req.baseline_minutes
+                " The same kind of report also appears {} in the {} before.",
+                crate::counted(g.also_in_baseline, "time", "times"),
+                crate::counted(req.baseline_minutes, "minute", "minutes")
             ));
         }
         // A routine report earns no test. Kinds that are weak signals by nature (a link drop, a crashed
@@ -649,7 +650,7 @@ pub fn build_incident(q: &Query, req: &IncidentRequest) -> Result<IncidentReport
             severity: g.severity,
             summary,
             evidence: vec![Evidence {
-                description: format!("{} matching log event(s)", g.count),
+                description: crate::counted(g.count, "matching log event", "matching log events"),
                 events: g.origins.clone(),
                 metrics: Vec::new(),
                 test: None,
@@ -678,8 +679,8 @@ pub fn build_incident(q: &Query, req: &IncidentRequest) -> Result<IncidentReport
     }
     if gaps.skipped_frames > 0 {
         missing.push(format!(
-            "{} damaged gap record(s) could not be read; some gaps may be missing from this report",
-            gaps.skipped_frames
+            "{} could not be read; some gaps may be missing from this report",
+            crate::counted(gaps.skipped_frames, "damaged gap record", "damaged gap records")
         ));
     }
     match &summary.recovery {
@@ -709,8 +710,8 @@ pub fn build_incident(q: &Query, req: &IncidentRequest) -> Result<IncidentReport
     });
     if findings.len() > req.max_findings {
         missing.push(format!(
-            "{} lower-ranked finding(s) were left out (limit {})",
-            findings.len() - req.max_findings,
+            "{} left out (limit {})",
+            crate::counted(findings.len() - req.max_findings, "lower-ranked finding was", "lower-ranked findings were"),
             req.max_findings
         ));
         findings.truncate(req.max_findings);
@@ -832,7 +833,8 @@ fn metric_findings(
     let range = TimeRange::new(w.baseline.start_ms, w.incident.end_ms);
     let mw = sq.metric_window(range, 600, &|_| true)?;
     if mw.skipped_frames > 0 {
-        missing.push(format!("{} damaged metric frame(s) were skipped", mw.skipped_frames));
+        let damaged = crate::counted(mw.skipped_frames, "damaged metric frame was", "damaged metric frames were");
+        missing.push(format!("{damaged} skipped"));
     }
     let mut shifts = Vec::new();
     for (id, acc) in &mw.metrics {
@@ -1179,8 +1181,8 @@ fn service_findings(services: &[ServiceChangeItem], findings: &mut Vec<Finding>,
             confidence: Confidence::Uncertain,
             severity: Severity::Notice,
             summary: format!(
-                "{unit} entered the failed state {} time(s) in the window. A failed service is usually a software problem; it matters here only because of when it happened.",
-                items.len()
+                "{unit} entered the failed state {} in the window. A failed service is usually a software problem; it matters here only because of when it happened.",
+                crate::counted(items.len(), "time", "times")
             ),
             evidence: vec![Evidence {
                 description: "service state changes".into(),
@@ -1206,8 +1208,8 @@ fn service_findings(services: &[ServiceChangeItem], findings: &mut Vec<Finding>,
             confidence: Confidence::Uncertain,
             severity: Severity::Info,
             summary: format!(
-                "{} service state change(s) in the window (first: {}). Services start and stop during normal use; they are listed because they fall in the window.",
-                others.len(),
+                "{} in the window (first: {}). Services start and stop during normal use; they are listed because they fall in the window.",
+                crate::counted(others.len(), "service state change", "service state changes"),
                 list.join("; ")
             ),
             evidence: vec![Evidence {
@@ -1290,7 +1292,9 @@ fn earlier_boot_shifts(
     }
     if too_few > 0 {
         missing.push(format!(
-            "{too_few} metric(s) have data in fewer than three earlier boots and were not compared with earlier sessions"
+            "{} data in fewer than three earlier boots and {} not compared with earlier sessions",
+            crate::counted(too_few, "metric has", "metrics have"),
+            if too_few == 1 { "was" } else { "were" }
         ));
     }
     Ok(out)
@@ -1306,7 +1310,8 @@ fn test_findings(
 ) -> Result<()> {
     let tests = sq.tests()?;
     if tests.skipped_frames > 0 {
-        missing.push(format!("{} damaged test record(s) were skipped", tests.skipped_frames));
+        let damaged = crate::counted(tests.skipped_frames, "damaged test record was", "damaged test records were");
+        missing.push(format!("{damaged} skipped"));
     }
     for t in tests.tests {
         let Some(span) = t.span() else { continue };
@@ -1330,13 +1335,14 @@ fn test_findings(
                 if t.kind == Some(hypsicare_core::TestKind::Ram) {
                     suggest::offline_memtest(&fid, offline);
                 }
+                let mismatches = crate::counted(*count, "mismatch", "mismatches");
                 findings.push(Finding {
                     id: fid.clone(),
                     title: format!("Test \"{name}\" found verified errors"),
                     confidence: Confidence::Verified,
                     severity: Severity::Error,
-                    summary: format!("The test compared results with known answers and recorded {count} mismatch(es){first}. A mismatch is a deterministic fact; which component caused it is not shown by the test alone."),
-                    evidence: vec![ev(format!("{count} verified mismatch(es)"))],
+                    summary: format!("The test compared results with known answers and recorded {mismatches}{first}. A mismatch is a deterministic fact; which component caused it is not shown by the test alone."),
+                    evidence: vec![ev(crate::counted(*count, "verified mismatch", "verified mismatches"))],
                     missing: Vec::new(),
                     next_tests: vec![format!("rerun.{}", t.run.0)],
                     novelty: Novelty::NearIncident,
@@ -1349,9 +1355,14 @@ fn test_findings(
                     confidence: Confidence::Suspected,
                     severity: Severity::Warning,
                     summary: format!(
-                        "The test finished and reported {count} problem(s) that are not known-answer mismatches."
+                        "The test finished and reported {}.",
+                        crate::counted(
+                            *count,
+                            "problem that is not a known-answer mismatch",
+                            "problems that are not known-answer mismatches"
+                        )
                     ),
-                    evidence: vec![ev(format!("{count} problem(s)"))],
+                    evidence: vec![ev(crate::counted(*count, "problem", "problems"))],
                     missing: Vec::new(),
                     next_tests: Vec::new(),
                     novelty: Novelty::NearIncident,
@@ -1382,18 +1393,23 @@ fn test_findings(
                         confidence: Confidence::Verified,
                         severity: Severity::Error,
                         summary: format!(
-                            "{} verified mismatch(es) were counted before the recording ended; the test never produced a result.{}",
-                            t.error_count,
+                            "{} counted before the recording ended; the test never produced a result.{}",
+                            crate::counted(t.error_count, "verified mismatch was", "verified mismatches were"),
                             if t.error_count > t.mismatches.len() as u64 {
                                 format!(
-                                    " Only {} of them are itemised in the recording (the list is capped or some records were not saved).",
-                                    t.mismatches.len()
+                                    " Only {} of them {} itemised in the recording (the list is capped or some records were not saved).",
+                                    t.mismatches.len(),
+                                    if t.mismatches.len() == 1 { "is" } else { "are" }
                                 )
                             } else {
                                 String::new()
                             }
                         ),
-                        evidence: vec![ev(format!("{} mismatch record(s) saved, {} counted", t.mismatches.len(), t.error_count))],
+                        evidence: vec![ev(format!(
+                            "{} saved, {} counted",
+                            crate::counted(t.mismatches.len(), "mismatch record", "mismatch records"),
+                            t.error_count
+                        ))],
                         missing: vec!["the test has no final result".into()],
                         next_tests: vec![format!("rerun.{}", t.run.0)],
                         novelty: Novelty::NearIncident,

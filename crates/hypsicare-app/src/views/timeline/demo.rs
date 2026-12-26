@@ -31,6 +31,7 @@ use hypsicare_core::{
     Unit, Verdict,
 };
 use hypsicare_store::{Bucket, BucketStats, RecoveryReport, Series, SessionState};
+use std::cell::Cell;
 
 const MIN: i64 = 60_000;
 
@@ -113,9 +114,22 @@ struct DemoEvent {
     locator: String,
 }
 
+/// For how long after the first demo world of a process the later ones are the same.
+const ANCHOR_MS: i64 = 60 * MIN;
+
+thread_local! {
+    /// The time the first demo world was made at.
+    static ANCHOR: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
 impl World {
-    /// The world at `now`.
+    /// The world at `now`. Every view makes its own when it is first opened, and the ids of the recordings hold their
+    /// start time: so all worlds of the UI thread within an hour are anchored to the first one, and what one view
+    /// hands over the next one finds.
     pub(crate) fn new(now: i64) -> Self {
+        let first = ANCHOR.get().filter(|first| (*first..*first + ANCHOR_MS).contains(&now));
+        let now = first.unwrap_or(now);
+        ANCHOR.set(Some(now));
         Self { now }
     }
 
@@ -1063,10 +1077,10 @@ impl World {
                 },
                 Finding {
                     id: "thermal.gpu".into(),
-                    title: "GPU temperature rose to 91 C during the stress test".into(),
+                    title: "GPU temperature rose to 91 °C during the stress test".into(),
                     confidence: Confidence::Suspected,
                     severity: Severity::Warning,
-                    summary: "The GPU temperature climbed about 3 C per minute for the last 8 minutes and the driver reported throttling. A thermal ramp can contribute; clock changes alone are not treated as evidence.".into(),
+                    summary: "The GPU temperature climbed about 3 °C per minute for the last 8 minutes and the driver reported throttling. A thermal ramp can contribute; clock changes alone are not treated as evidence.".into(),
                     evidence: vec![Evidence {
                         description: "temperature ramp and the throttling report".into(),
                         events: vec![ev("demo-thermal-1")],
@@ -1421,6 +1435,18 @@ mod tests {
         let live = w.incident(&defs[0], None).unwrap();
         assert!(live.findings.is_empty() && live.suggested_tests.is_empty());
         assert_eq!(live.assessment.state, AssessmentState::Inconclusive);
+    }
+
+    #[test]
+    fn worlds_made_within_an_hour_hold_the_same_recordings() {
+        // a time of its own: the anchor belongs to the thread, and one thread may run several tests
+        let now = NOW + 1000 * 24 * 60 * MIN;
+        let ids = |now| World::new(now).defs().into_iter().map(|d| d.id).collect::<Vec<_>>();
+        let first = ids(now);
+        assert_eq!(ids(now + 5 * MIN), first, "a view opened later shows the same recordings");
+        assert_eq!(ids(now + 59 * MIN), first);
+        assert_ne!(ids(now + 61 * MIN), first, "an old world is not kept for ever");
+        assert_ne!(ids(now), ids(now + 61 * MIN), "a clock that goes back starts a new one");
     }
 
     #[test]

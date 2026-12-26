@@ -4,7 +4,8 @@ use super::glyph::{Glyph, glyph};
 use crate::nav::EvidenceTarget;
 use crate::theme::{self, Theme};
 use crate::units::{UnitPrefs, format_value};
-use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, Vec2};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Color32, CornerRadius, FontId, Response, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2};
 use hypsicare_core::{Confidence, Severity, Stats, Unit, Verdict};
 
 /// `true` for characters that must never reach a label: controls and the invisible formatting characters
@@ -14,29 +15,108 @@ fn is_unsafe_char(c: char) -> bool {
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
 }
 
-/// Removes control and text-reordering characters and shortens to `max` characters (log and test text is
-/// untrusted). A shortened text ends in `\u{2026}`.
+/// One line of untrusted text (log and test text): control and text-reordering characters are removed, each run
+/// of line breaks and tabs becomes one space, and the rest is shortened to `max` characters. A shortened text
+/// ends in `\u{2026}`.
 #[must_use]
 pub fn sanitize_inline(s: &str, max: usize) -> String {
-    let mut chars = s.chars().filter(|c| !is_unsafe_char(*c));
-    let mut out: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() {
-        out.push('\u{2026}');
+    let mut out = String::new();
+    let mut len = 0;
+    let mut broken = false;
+    for c in s.chars() {
+        if matches!(c, '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            broken = true;
+            continue;
+        }
+        if is_unsafe_char(c) {
+            continue;
+        }
+        let space = std::mem::take(&mut broken) && c != ' ' && !out.is_empty() && !out.ends_with(' ');
+        if len + usize::from(space) >= max {
+            out.push('\u{2026}');
+            return out;
+        }
+        if space {
+            out.push(' ');
+        }
+        out.push(c);
+        len += 1 + usize::from(space);
     }
     out
 }
 
-/// A rounded chip with `text`. `outline` draws a coloured outline instead of a tinted fill.
+/// `1 service`, `3 services`: a number with the word that fits it.
+#[must_use]
+pub fn count<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    let word = if n == N::from(1) { one } else { many };
+    format!("{n} {word}")
+}
+
+/// Text size of chips and link chips.
+const CHIP_TEXT: f32 = theme::SIZE_CAPTION + 0.5;
+/// The height of a chip in every layout: lower than a button, because it cannot be clicked.
+pub const CHIP_HEIGHT: f32 = 20.0;
+/// What a chip is wider than its text.
+pub const CHIP_EXTRA: f32 = 18.0;
+/// What a link chip is wider than its text.
+pub const LINK_EXTRA: f32 = 14.0;
+
+/// `text` on one line for a box `extra` points wider than it. Where the layout wraps, a text wider than the
+/// whole line ends in an ellipsis; `true` then.
+fn one_line(ui: &Ui, text: &str, color: Color32, extra: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(CHIP_TEXT), color);
+    if ui.wrap_mode() != egui::TextWrapMode::Extend {
+        job.wrap = TextWrapping::truncate_at_width((ui.available_width() - extra).max(CHIP_HEIGHT));
+    }
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let cut = galley.elided;
+    (galley, cut)
+}
+
+/// Takes exactly `size`, also in a justified layout, which would stretch the box over its whole width.
+fn exact(ui: &mut Ui, size: Vec2, sense: Sense) -> Response {
+    let (id, space) = ui.allocate_space(size);
+    let rect = ui.layout().align_size_within_rect(size, space);
+    ui.interact(rect, id, sense)
+}
+
+/// The baseline of the first line of `text`, below its top.
+pub(super) fn baseline(text: &egui::Galley) -> f32 {
+    text.rows.first().and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y)).unwrap_or(text.size().y)
+}
+
+/// The height of a capital letter, as a share of the font size.
+const CAP_HEIGHT: f32 = 0.69;
+
+/// Paints the box of a chip and its text, the capitals in the middle of the height (a line of text has more room
+/// above them than below).
+fn paint_chip(
+    ui: &Ui,
+    rect: egui::Rect,
+    radius: u8,
+    fill: Color32,
+    stroke: Stroke,
+    text: std::sync::Arc<egui::Galley>,
+) {
+    let top = rect.center().y + CHIP_TEXT * CAP_HEIGHT / 2.0 - baseline(&text);
+    let at = egui::pos2(rect.center().x - text.size().x / 2.0, top);
+    ui.painter().rect(rect, CornerRadius::same(radius), fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().galley(at, text, Color32::PLACEHOLDER);
+}
+
+/// A rounded chip with `text` on one line. `outline` draws a quiet outline instead of a tinted fill. A text that is
+/// too long for the line is cut, and the tooltip has the whole.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32, outline: bool) -> Response {
-    let fill = if outline { Color32::TRANSPARENT } else { Theme::alpha(color, theme::CHIP_ALPHA) };
-    let stroke = if outline { Stroke::new(1.5, color) } else { Stroke::new(1.0, Theme::alpha(color, 110)) };
-    Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| ui.label(RichText::new(text).color(color).size(theme::SIZE_CAPTION + 0.5)))
-        .response
+    let (galley, cut) = one_line(ui, text, color, CHIP_EXTRA);
+    let resp = exact(ui, vec2(galley.size().x + CHIP_EXTRA, CHIP_HEIGHT), Sense::hover());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, text));
+    if ui.is_rect_visible(resp.rect) {
+        let (fill, line) =
+            if outline { (Color32::TRANSPARENT, 150) } else { (Theme::alpha(color, theme::CHIP_ALPHA), 110) };
+        paint_chip(ui, resp.rect, (CHIP_HEIGHT / 2.0) as u8, fill, Stroke::new(1.0, Theme::alpha(color, line)), galley);
+    }
+    if cut { resp.on_hover_text(text) } else { resp }
 }
 
 /// The text of the verdict chip: the exact vocabulary of UI_DESIGN section 3.
@@ -103,6 +183,20 @@ pub fn verdict_chip(ui: &mut Ui, v: &Verdict) -> Response {
     chip(ui, &verdict_text(v), color, outline).on_hover_text(verdict_explanation(v))
 }
 
+/// The verdict chip without its reason, for a place of one line; the tooltip has the whole.
+pub fn verdict_chip_short(ui: &mut Ui, v: &Verdict) -> Response {
+    let t = theme::current(ui.ctx());
+    let (color, outline) = verdict_style(v, &t);
+    let text = verdict_text(v);
+    let head = match v {
+        Verdict::Interrupted { .. } | Verdict::Failed { .. } | Verdict::Unsupported { .. } => {
+            text.split(" \u{2014} ").next().unwrap_or(&text)
+        }
+        _ => &text,
+    };
+    chip(ui, head, color, outline).on_hover_text(format!("{text}\n{}", verdict_explanation(v)))
+}
+
 /// The text of a confidence chip.
 #[must_use]
 pub fn confidence_text(c: Confidence) -> &'static str {
@@ -118,7 +212,8 @@ pub fn confidence_text(c: Confidence) -> &'static str {
 pub fn confidence_chip(ui: &mut Ui, c: Confidence) -> Response {
     let t = theme::current(ui.ctx()).tokens;
     let color = match c {
-        Confidence::Verified => t.accent_2,
+        // how sure a finding is says nothing about good or bad, so not a green
+        Confidence::Verified => t.info,
         Confidence::Suspected => t.warn,
         Confidence::Uncertain | Confidence::Unknown => t.text_faint,
     };
@@ -183,39 +278,45 @@ pub fn stat_line(ui: &mut Ui, stats: Option<&Stats>, unit: Unit, prefs: UnitPref
 /// it to [`crate::views::ViewCtx::open`].
 pub fn evidence_link(ui: &mut Ui, label: &str, target: &EvidenceTarget) -> Option<EvidenceTarget> {
     let t = theme::current(ui.ctx()).tokens;
-    let galley_color = t.accent_2;
-    let resp = Frame::new()
-        .fill(Theme::alpha(galley_color, 28))
-        .stroke(Stroke::new(1.0, Theme::alpha(galley_color, 100)))
-        .corner_radius(CornerRadius::same(4))
-        // it is an action, so the margin makes it as tall as the buttons beside it
-        .inner_margin(Margin::symmetric(6, 4))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(sanitize_inline(label, 60)).color(galley_color).size(theme::SIZE_CAPTION + 0.5),
-                )
-                .selectable(false),
-            )
-        })
-        .response;
-    let resp = ui.interact(resp.rect, resp.id.with("link"), Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Link, true, format!("{} (evidence link)", sanitize_inline(label, 60)))
-    });
-    let resp =
-        resp.on_hover_text(format!("Open {}", target.view().title())).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = sanitize_inline(label, 60);
+    let (galley, cut) = one_line(ui, &label, t.accent_2, LINK_EXTRA);
+    // it is an action, so it is as tall as the buttons beside it
+    let resp = exact(ui, vec2(galley.size().x + LINK_EXTRA, theme::BUTTON_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::Link, enabled, format!("{label} (evidence link)")));
+    if ui.is_rect_visible(resp.rect) {
+        let (fill, line) = link_look(resp.hovered(), resp.is_pointer_button_down_on(), resp.has_focus(), &t);
+        paint_chip(ui, resp.rect, 4, fill, line, galley);
+    }
+    let open = format!("Open {}", target.view().title());
+    let tip = if cut { format!("{label}\n{open}") } else { open };
+    let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.clicked().then(|| target.clone())
+}
+
+/// The fill and the outline of a link chip. The fills are as strong as its text allows (4.5:1 on every ground).
+fn link_look(hovered: bool, pressed: bool, focused: bool, t: &theme::Tokens) -> (Color32, Stroke) {
+    let fill = if hovered || pressed { t.bg_hover } else { Theme::alpha(t.accent_2, 28) };
+    let line = if focused {
+        Stroke::new(1.5, t.accent)
+    } else if pressed {
+        Stroke::new(2.0, t.accent_2)
+    } else if hovered {
+        Stroke::new(1.0, t.accent_2)
+    } else {
+        Stroke::new(1.0, Theme::alpha(t.accent_2, 100))
+    };
+    (fill, line)
 }
 
 /// A page title in the 20 px face.
 pub fn page_title(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Label::new(RichText::new(text).heading()))
+    ui.add(egui::Label::new(RichText::new(text).heading().strong()))
 }
 
 /// A section heading in the 15 px face.
 pub fn section_heading(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Label::new(RichText::new(text).text_style(theme::section_style())))
+    ui.add(egui::Label::new(RichText::new(text).text_style(theme::section_style()).strong()))
 }
 
 /// A caption in the 11 px face and `text.faint`.
@@ -266,6 +367,68 @@ mod tests {
         assert!(!t.chars().any(char::is_control));
         let long = verdict_text(&Verdict::Failed { reason: "x".repeat(500) });
         assert!(long.chars().count() < 120);
+    }
+
+    #[test]
+    fn line_breaks_become_one_space_and_other_controls_go() {
+        assert_eq!(sanitize_inline("dumped core.\n\n\tModule libvulkan.so", 80), "dumped core. Module libvulkan.so");
+        assert_eq!(sanitize_inline("a\r\nb \n c\x0bd", 80), "a b  c d");
+        assert_eq!(sanitize_inline("\n one\u{1b}[31m\u{202e}line \n", 80), " one[31mline ");
+        assert_eq!(sanitize_inline("four\n", 4), "four", "a line break at the end is not a longer text");
+        assert_eq!(sanitize_inline("four\nfive", 4), "four\u{2026}");
+        assert_eq!(sanitize_inline("four\nfive", 5), "four\u{2026}", "no space before the ellipsis");
+        assert_eq!(sanitize_inline("four\nfive", 6), "four f\u{2026}");
+    }
+
+    #[test]
+    fn numbers_agree_with_their_word() {
+        assert_eq!(count(1_usize, "service", "services"), "1 service");
+        assert_eq!(count(0_u32, "service", "services"), "0 services");
+        assert_eq!(count(3_u64, "entry", "entries"), "3 entries");
+    }
+
+    #[test]
+    fn a_chip_has_one_height_and_one_line_in_every_layout() {
+        let long = "Interrupted \u{2014} the machine was switched off while the test was still running";
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 300.0)).build_ui(move |ui| {
+            Theme::dark().apply(ui.ctx());
+            let c = Color32::WHITE;
+            chip(ui, "plain", c, false);
+            ui.horizontal(|ui| chip(ui, "row", c, true));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("words before it");
+                chip(ui, long, c, false);
+            });
+            ui.columns(2, |cols| {
+                chip(&mut cols[0], "justified", c, true);
+                evidence_link(&mut cols[1], "a link", &EvidenceTarget::View(crate::nav::ViewId::Events));
+            });
+        });
+        h.run_steps(3);
+        for name in ["plain", "row", long, "justified"] {
+            let r = egui_kittest::kittest::Queryable::get_by_label(&h, name).rect();
+            assert!((r.height() - CHIP_HEIGHT).abs() < 0.01 && r.max.x <= 420.5, "{name}: {r:?}");
+        }
+        let justified = egui_kittest::kittest::Queryable::get_by_label(&h, "justified").rect();
+        let link = egui_kittest::kittest::Queryable::get_by_label(&h, "a link (evidence link)").rect();
+        assert!(justified.width() < 100.0 && link.width() < 100.0, "as wide as the text: {justified:?} {link:?}");
+        assert!((link.height() - theme::BUTTON_HEIGHT).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_link_stays_readable_in_every_state() {
+        for kind in theme::ThemeKind::ALL {
+            let t = Theme::of(kind).tokens;
+            for ground in [t.bg_window, t.bg_panel, t.bg_raised] {
+                assert!(theme::contrast(t.accent_2, theme::composite(t.accent_2, 28, ground)) >= 4.5, "{kind:?} idle");
+            }
+            assert!(theme::contrast(t.accent_2, t.bg_hover) >= 4.5, "{kind:?} under the pointer");
+            let looks = [(false, false, false), (true, false, false), (true, true, false), (false, false, true)]
+                .map(|(hovered, pressed, focused)| link_look(hovered, pressed, focused, &t));
+            for (i, a) in looks.iter().enumerate() {
+                assert!(looks[i + 1..].iter().all(|b| a != b), "{kind:?}: two states look the same");
+            }
+        }
     }
 
     #[test]

@@ -213,9 +213,9 @@ fn a_recording_that_cannot_be_read_is_a_failure_with_its_reason_not_an_empty_gra
 #[test]
 fn a_cards_detail_links_to_the_screen_that_has_more() {
     let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
-    h.get_by_role_and_label(Role::Button, "Disk card").scroll_to_me();
+    h.get_by_role_and_label(Role::Button, "Disk card, busy time").scroll_to_me();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Disk card").click();
+    h.get_by_role_and_label(Role::Button, "Disk card, busy time").click();
     h.run_steps(20);
     // the graph opened under the card and was scrolled into view
     h.get_by_label_contains("Disk detail");
@@ -258,7 +258,13 @@ fn every_cards_detail_fits_a_480_window_and_shows_its_heading_and_close() {
         let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
         hypsicare_app::headless::set_window_size(&mut h, (480.0, 480.0));
         h.run_steps(6);
-        let name = format!("{card} card");
+        // the accessible name says what the big number is, where the title does not
+        let name = match card {
+            "Memory" | "VRAM" => format!("{card} card, used"),
+            "Disk" => format!("{card} card, busy time"),
+            "Network" => format!("{card} card, download"),
+            _ => format!("{card} card"),
+        };
         h.get_by_role_and_label(Role::Button, &name).scroll_to_me();
         h.run_steps(20);
         h.get_by_role_and_label(Role::Button, &name).click();
@@ -300,7 +306,7 @@ fn an_open_detail_ends_where_the_cards_end() {
     h.get_by_role_and_label(Role::Button, "CPU card").click();
     h.run_steps(30);
     let first = h.get_by_role_and_label(Role::Button, "CPU card").rect();
-    let last = h.get_by_role_and_label(Role::Button, "Network card").rect();
+    let last = h.get_by_role_and_label(Role::Button, "Network card, download").rect();
     let wider: Vec<_> = widget_rects(&h)
         .into_iter()
         .map(|(r, _)| r)
@@ -309,4 +315,24 @@ fn an_open_detail_ends_where_the_cards_end() {
         .filter(|r| r.max.x < h.ctx.content_rect().width() - 9.0)
         .collect();
     assert!(wider.is_empty(), "cards end at {}: {wider:?}", last.max.x);
+}
+
+/// The cards of one row start and end together, at sizes with three cards across.
+#[test]
+fn the_cards_of_a_row_are_equally_tall() {
+    let (mut h, _home, _asked, _rec) = open(Answer::None, 300, RecorderStatus::NotRecording);
+    for size in [(1100.0, 700.0), (1600.0, 900.0)] {
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(12);
+        for row in [
+            ["CPU card", "GPU card", "Memory card, used"],
+            ["VRAM card, used", "Disk card, busy time", "Network card, download"],
+        ] {
+            let r = row.map(|n| h.get_by_role_and_label(Role::Button, n).rect());
+            for x in &r {
+                assert!((x.min.y - r[0].min.y).abs() < 1.0, "{row:?} start at different heights at {size:?}: {r:?}");
+                assert!((x.max.y - r[0].max.y).abs() < 1.0, "{row:?} end at different heights at {size:?}: {r:?}");
+            }
+        }
+    }
 }

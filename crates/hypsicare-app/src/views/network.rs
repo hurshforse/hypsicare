@@ -14,6 +14,7 @@ mod demo;
 mod forward;
 #[path = "network/guided.rs"]
 mod guided;
+pub(super) use guided::known_metric;
 #[path = "network/live.rs"]
 mod live;
 #[path = "network/paint.rs"]
@@ -251,4 +252,35 @@ impl View for NetworkView {
             crate::widgets::layout::follow_into(ui);
         });
     }
+}
+
+/// Draws a part of the page `width` points wide and returns its texts with their places.
+#[cfg(test)]
+fn drawn(width: f32, mut add: impl FnMut(&mut Ui, &mut ViewCtx<'_>) + 'static) -> Vec<(String, egui::Rect)> {
+    use crate::services::{ServiceParts, Services, demo::ManualClock};
+    use crate::state::{AppState, Settings};
+    use egui_kittest::kittest::{By, NodeT, Queryable};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = hypsicare_core::Paths::under(dir.path());
+    let mut state = AppState::new(paths.clone(), Settings::load(&paths));
+    let clock = ManualClock::new(1_797_735_600_000);
+    let mut services = Services::new(ServiceParts::demo(clock.as_clock()), Duration::from_secs(1), None);
+    let mut styled = false;
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui(move |ui| {
+        crate::theme::Theme::dark().apply(ui.ctx());
+        if !styled {
+            // the theme takes effect on the next pass
+            styled = true;
+            ui.ctx().request_repaint();
+            return;
+        }
+        add(ui, &mut ViewCtx::new(&mut state, &mut services));
+        let _ = &dir;
+    });
+    h.run_steps(4);
+    let texts = h.query_all(By::new()).filter_map(|n| {
+        let node = n.accesskit_node();
+        Some((node.label().or_else(|| node.value())?, n.rect()))
+    });
+    texts.collect()
 }

@@ -206,8 +206,8 @@ impl DiagnosticTest for IntegrityTest {
         } else if faults.uncaptured_errors > 0 && matches!(r.verdict, Verdict::CompletedNoErrors) {
             r.verdict = Verdict::Failed {
                 reason: format!(
-                    "{} GPU error(s) were reported during the integrity pass: {}",
-                    faults.uncaptured_errors,
+                    "{} reported during the integrity pass: {}",
+                    crate::widgets::chips::count(faults.uncaptured_errors, "GPU error was", "GPU errors were"),
                     faults.messages.join("; ")
                 ),
             };
@@ -334,7 +334,10 @@ mod tests {
         let mut test = IntegrityTest { gpu, spec, threads: 2 };
         let sink = ErrorDuringPass { faults: &faults, reported: Default::default() };
         let r = test.run(&CancelToken::new(), &sink);
-        assert!(matches!(&r.verdict, Verdict::Failed { reason } if reason.starts_with("1 GPU error(s)")), "{r:?}");
+        assert!(
+            matches!(&r.verdict, Verdict::Failed { reason } if reason.starts_with("1 GPU error was reported")),
+            "{r:?}"
+        );
         assert!(r.notes.iter().any(|n| n.contains("uncaptured errors = 1") && n.contains("recorded by the test")));
         assert!(r.notes.iter().any(|n| n.contains("bit-identical")), "{:?}", r.notes);
         assert_eq!(*sink.reported.lock(), 1.0, "the card counts from the reported figure");

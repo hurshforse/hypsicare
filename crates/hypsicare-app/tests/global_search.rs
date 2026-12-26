@@ -1,152 +1,226 @@
-//! The top-bar search box: shown only where it drives a text filter, and it really filters the view on
-//! screen (and the text typed inside a view shows up in the box).
+//! `Ctrl+F` and the search fields: every view that can filter by text has exactly one field for it, at every width,
+//! and `Ctrl+F` leads there.
 
 mod common;
 
-use common::{Home, all_texts, demo_init, settled};
+use common::{Home, all_texts, demo_init};
 use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use hypsicare_app::headless::Shell;
+use hypsicare_app::headless::{Shell, harness, settle};
 use hypsicare_app::nav::ViewId;
 use std::time::{Duration, Instant};
 
 type H = Harness<'static, Shell>;
 
-fn open(view: ViewId) -> (H, Home) {
+const WITH_SEARCH: [ViewId; 6] =
+    [ViewId::Processes, ViewId::Events, ViewId::Services, ViewId::Devices, ViewId::Results, ViewId::AiAccess];
+
+fn open(view: ViewId, size: (f32, f32)) -> (H, Home) {
     let home = Home::new(true);
     let (mut init, _) = demo_init(&home);
     init.view = Some(view);
-    (settled(init), home)
+    let mut h = harness(init, size, false);
+    assert!(settle(&mut h, Duration::from_secs(30)), "the demo data did not arrive in time");
+    (h, home)
 }
 
-fn box_text(h: &H) -> Option<String> {
+/// The text of the field that has the focus, if one has.
+fn focused_field(h: &H) -> Option<String> {
     h.query_all_by_role(Role::TextInput)
-        .find(|n| n.accesskit_node().label().as_deref() == Some("Search (Ctrl+F)"))
+        .find(|n| n.accesskit_node().is_focused())
         .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+}
+
+/// Steps the harness until `done`, at most half a minute (how long a view reads its rows depends on the load).
+fn wait(h: &mut H, mut done: impl FnMut(&H) -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(h) {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    true
+}
+
+/// `Ctrl+F`, `text`, `Enter`.
+fn search(h: &mut H, text: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    assert!(focused_field(h).is_some(), "Ctrl+F reaches a field");
+    h.event(egui::Event::Text(text.to_owned()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
 }
 
 fn has(h: &H, needle: &str) -> bool {
     all_texts(h).iter().any(|t| t.contains(needle))
 }
 
-/// Types into the box (focus it with a click, then type) and lets the pause and the view's own reload pass.
-fn type_in_box(h: &mut H, text: &str) {
-    h.get_by_role_and_label(Role::TextInput, "Search (Ctrl+F)").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::TextInput, "Search (Ctrl+F)").type_text(text);
-    let end = Instant::now() + Duration::from_millis(900);
-    while Instant::now() < end {
-        h.step();
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    h.run_steps(4);
-}
-
 #[test]
-fn the_box_is_shown_exactly_on_the_views_that_have_a_text_filter() {
-    for v in ViewId::ALL {
-        let with_box =
-            matches!(v, ViewId::Processes | ViewId::Events | ViewId::Services | ViewId::Devices | ViewId::Results);
-        let (h, _home) = open(v);
-        assert_eq!(
-            box_text(&h).is_some(),
-            with_box,
-            "{v:?}: the box must be there when it filters and absent when it would do nothing"
-        );
-    }
-}
-
-#[test]
-fn typing_in_the_box_filters_the_services_list_and_clearing_it_restores_the_list() {
-    let (mut h, _home) = open(ViewId::Services);
-    let end = Instant::now() + Duration::from_secs(8);
-    while !has(&h, "Demo") && !has(&h, ".service") && Instant::now() < end {
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(has(&h, "ModemManager.service"), "the demo list has several units");
-    type_in_box(&mut h, "zzz-no-such-unit-zzz");
-    assert!(!all_texts(&h).iter().any(|t| t == "ModemManager.service"), "nothing matches, so no unit row is left");
-    // the view's own field shows the same text
-    assert!(
-        h.query_all_by_role(Role::TextInput)
-            .any(|n| n.accesskit_node().value().as_deref() == Some("zzz-no-such-unit-zzz")
-                && n.accesskit_node().label().as_deref() != Some("Search (Ctrl+F)")),
-        "the view's own search field holds the forwarded text"
-    );
-    // clearing the box restores the list
-    h.get_by_role_and_label(Role::TextInput, "Search (Ctrl+F)").click();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.key_press(egui::Key::Backspace);
-    let end = Instant::now() + Duration::from_millis(900);
-    while Instant::now() < end {
-        h.step();
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    h.run_steps(4);
-    assert!(has(&h, "ModemManager.service"), "the list is back");
-}
-
-#[test]
-fn the_box_forwards_to_every_view_that_accepts_it() {
-    for v in [ViewId::Processes, ViewId::Events, ViewId::Devices, ViewId::Results, ViewId::Services] {
-        let (mut h, _home) = open(v);
-        h.run_steps(6);
-        type_in_box(&mut h, "qqqq-marker");
-        assert!(
-            h.query_all_by_role(Role::TextInput)
-                .filter(|n| n.accesskit_node().value().as_deref() == Some("qqqq-marker"))
-                .count()
-                >= 2,
-            "{v:?}: the view's own field holds the text from the top-bar box as well"
-        );
-        // and the view really filtered by it, once it has read its rows (how long that takes depends on load)
-        let applied = |texts: &[String]| match v {
-            ViewId::Devices => !texts.iter().any(|t| t.contains("Demo Wi-Fi 6E adapter")),
-            ViewId::Results => texts.iter().any(|t| t.starts_with("0 of ")),
-            ViewId::Processes => texts.iter().any(|t| t.contains("No processes match")),
-            ViewId::Events => texts.iter().any(|t| t.contains("No events match these filters")),
-            ViewId::Services => !texts.iter().any(|t| t == "ModemManager.service"),
-            _ => unreachable!(),
-        };
-        let end = Instant::now() + Duration::from_secs(30);
-        let mut texts = all_texts(&h);
-        while !applied(&texts) && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(30));
-            h.step();
-            texts = all_texts(&h);
+fn ctrl_f_leads_to_the_field_of_every_view_that_filters_and_the_text_filters() {
+    for v in WITH_SEARCH {
+        for size in [(1280.0, 720.0), (800.0, 600.0)] {
+            let (mut h, _home) = open(v, size);
+            h.run_steps(6);
+            search(&mut h, "qqqq-marker");
+            let holding = |h: &H| {
+                h.query_all_by_role(Role::TextInput)
+                    .filter(|n| n.accesskit_node().value().as_deref() == Some("qqqq-marker"))
+                    .count()
+            };
+            assert_eq!(holding(&h), 1, "{v:?} at {size:?}: one field holds the text");
+            let filtered = wait(&mut h, |h| match v {
+                ViewId::Devices => !has(h, "Demo Wi-Fi 6E adapter"),
+                ViewId::Results => all_texts(h).iter().any(|t| t.starts_with("0 of ")),
+                ViewId::Processes => has(h, "No processes match"),
+                ViewId::Events => has(h, "No events match these filters"),
+                ViewId::AiAccess => has(h, "No call matches this filter."),
+                _ => !has(h, "ModemManager.service"),
+            });
+            assert!(filtered, "{v:?} at {size:?}: the text was not applied: {:?}", all_texts(&h));
         }
-        let filtered = applied(&texts);
-        assert!(filtered, "{v:?}: the top-bar text was applied as a filter: {texts:?}");
+    }
+}
+
+/// Turns the wheel over the page, `down` points.
+fn wheel(h: &mut H, down: f32) {
+    let middle = h.ctx.content_rect().center();
+    h.hover_at(middle);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -down),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(20);
+}
+
+/// What is wrong with the place of the focused text field, if anything. A field behind the top bar or below the
+/// fold is clipped there.
+fn field_out_of_sight(h: &H) -> Option<String> {
+    let id = h.ctx.memory(|m| m.focused());
+    let Some(r) = id.and_then(|id| h.ctx.read_response(id)).filter(|_| focused_field(h).is_some()) else {
+        return Some("no field has the focus".into());
+    };
+    let seen = r.interact_rect.expand(0.5).contains_rect(r.rect);
+    (!seen).then(|| format!("the field is at {:?}, of which {:?} is in sight", r.rect, r.interact_rect))
+}
+
+fn ctrl_f(h: &mut H) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(12);
+}
+
+#[test]
+fn ctrl_f_brings_the_field_into_sight_wherever_the_page_is_scrolled_to() {
+    let mut bad = Vec::new();
+    for v in WITH_SEARCH {
+        for size in [(1280.0, 800.0), (640.0, 400.0), (480.0, 480.0)] {
+            let (mut h, _home) = open(v, size);
+            h.run_steps(6);
+            // from the top, from further down, and with the field focused already
+            for down in [0.0, 300.0, 3000.0] {
+                wheel(&mut h, down);
+                ctrl_f(&mut h);
+                if let Some(why) = field_out_of_sight(&h) {
+                    bad.push(format!("{v:?} at {size:?}, scrolled by {down}: {why}"));
+                }
+            }
+            h.event(egui::Event::Text("a".into()));
+            h.run_steps(6);
+            if let Some(why) = field_out_of_sight(&h) {
+                bad.push(format!("{v:?} at {size:?}, after typing: {why}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn ctrl_f_over_narrow_details_returns_to_the_field_not_to_the_row() {
+    for size in [(640.0, 400.0), (480.0, 480.0)] {
+        let (mut h, _home) = open(ViewId::Processes, size);
+        h.run_steps(6);
+        wheel(&mut h, 200.0);
+        // a click on a row opens its details in place of the list
+        let c = h.ctx.content_rect();
+        let mut opened = false;
+        for y in [0.55, 0.65, 0.45, 0.75] {
+            let at = egui::pos2(c.center().x, c.height() * y);
+            h.hover_at(at);
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, Modifiers::NONE);
+                h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+                h.run_steps(1);
+            }
+            h.run_steps(8);
+            opened = h.query_by_label("Back to the list").is_some();
+            if opened {
+                break;
+            }
+        }
+        assert!(opened, "{size:?}: a row was opened");
+        ctrl_f(&mut h);
+        assert!(h.query_by_label("Back to the list").is_none(), "{size:?}: the list is back");
+        assert_eq!(field_out_of_sight(&h), None, "{size:?}");
     }
 }
 
 #[test]
-fn leaving_a_view_does_not_carry_its_search_into_the_next_one() {
-    let (mut h, _home) = open(ViewId::Services);
-    type_in_box(&mut h, "qqqq-marker");
+fn ctrl_f_moves_nothing_in_a_view_without_a_field() {
+    let (mut h, _home) = open(ViewId::Overview, (480.0, 480.0));
+    h.run_steps(6);
+    // a control of the page has the focus and is scrolled out of sight
+    for _ in 0..40 {
+        h.key_press(Key::Tab);
+        h.run_steps(8);
+        let r = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id));
+        if r.is_some_and(|r| r.rect.center().y > 100.0 && r.rect.center().y < 440.0 && r.rect.width() > 100.0) {
+            break;
+        }
+    }
+    let id = h.ctx.memory(|m| m.focused()).expect("a control has the focus");
+    wheel(&mut h, 900.0);
+    let place = |h: &H| h.ctx.read_response(id).expect("it is drawn").rect;
+    let before = place(&h);
+    assert!(before.max.y < 40.0, "the control is above the window: {before:?}");
+    ctrl_f(&mut h);
+    assert_eq!(place(&h), before);
+}
+
+#[test]
+fn clearing_the_field_brings_the_list_back() {
+    let (mut h, _home) = open(ViewId::Services, (1280.0, 720.0));
+    assert!(wait(&mut h, |h| has(h, "ModemManager.service")), "the demo list has several units");
+    search(&mut h, "zzz-no-such-unit-zzz");
+    assert!(wait(&mut h, |h| !has(h, "ModemManager.service")), "nothing matches, so no unit row is left");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(4);
+    assert!(wait(&mut h, |h| has(h, "ModemManager.service")), "the list is back");
+}
+
+#[test]
+fn a_view_keeps_its_filter_and_does_not_hand_it_to_the_next_one() {
+    let (mut h, _home) = open(ViewId::Services, (1280.0, 720.0));
+    search(&mut h, "qqqq-marker");
+    let fields = |h: &H| -> Vec<String> {
+        h.query_all_by_role(Role::TextInput)
+            .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+            .collect()
+    };
     h.get_by_role_and_label(Role::Button, "Devices").click();
     h.run_steps(6);
-    assert_eq!(box_text(&h).as_deref(), Some(""), "the Devices filter is its own");
+    assert_eq!(fields(&h), [""], "the Devices filter is its own");
     h.get_by_role_and_label(Role::Button, "Services").click();
     h.run_steps(6);
-    assert_eq!(box_text(&h).as_deref(), Some("qqqq-marker"), "the Services filter was kept");
-}
-
-#[test]
-fn text_typed_in_the_view_s_own_field_shows_in_the_box() {
-    let (mut h, _home) = open(ViewId::Services);
-    h.run_steps(6);
-    fn own(h: &H) -> egui_kittest::Node<'_> {
-        h.query_all_by_role(Role::TextInput)
-            .find(|n| n.accesskit_node().label().as_deref() != Some("Search (Ctrl+F)"))
-            .expect("the view's own field")
-    }
-    own(&h).click();
-    h.run_steps(2);
-    own(&h).type_text("sshd");
-    h.run_steps(6);
-    assert_eq!(box_text(&h).as_deref(), Some("sshd"), "one search, shown in both places");
+    assert_eq!(fields(&h), ["qqqq-marker"], "the Services filter was kept");
 }

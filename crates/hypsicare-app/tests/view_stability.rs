@@ -181,7 +181,7 @@ fn the_view_renders_in_demo_mode_with_the_design_wording() {
         "Interrupted \u{2014} stopped by user",
         "Could not run \u{2014} no usable GPU",
         "Unsupported \u{2014} the raw device needs the privileged helper",
-        "covered 7.9 GiB of 32.0 GiB installed; 24.1 GiB not accessible while Linux is running",
+        "Covered 7.9 GiB of 32.0 GiB installed; 24.1 GiB not accessible while Linux is running",
         "When to use an offline memory test",
     ] {
         assert!(
@@ -220,7 +220,10 @@ fn start_asks_for_confirmation_and_then_starts_the_exact_specs() {
     assert!(r.tests.started.lock().is_empty(), "nothing starts before the confirmation");
     assert!(has(&r.h, "Start stability tests?"));
     assert!(has(&r.h, "CPU stress \u{b7} Quick check"));
-    assert!(has(&r.h, "[cpu_stress]"));
+    // one line per test, in words
+    let limit = "stops at 90 \u{b0}C";
+    assert!(has(&r.h, &format!("CPU stress \u{b7} Quick check: 5 min, 8 workers, {limit}")), "{:?}", all_texts(&r.h));
+    assert!(has(&r.h, "RAM test \u{b7} Quick check: 5 min, ") && has(&r.h, "locks up to"));
     assert!(has(&r.h, "No password prompt follows."));
     click_button(&mut r.h, "Start tests");
     wait_for(&mut r.h, "both starts", |_| r.tests.started.lock().len() == 2);
@@ -249,6 +252,17 @@ fn an_unreachable_recorder_does_not_hold_the_tests_back_and_the_user_is_told() {
     click_button(&mut r.h, "Start tests");
     wait_for(&mut r.h, "both starts", |_| r.tests.started.lock().len() == 2);
     wait_for(&mut r.h, "the warning", |h| has(h, "not on the timeline"));
+}
+
+/// The foot says it in one line; the whole reason is in the tooltip.
+#[test]
+fn the_reason_of_an_unreachable_recorder_is_whole_in_the_tooltip() {
+    let reason = "the recorder program was not found next to this program or on PATH, and no socket answered at /run/user/1000/hypsicare/recorder.sock";
+    let mut r = rig_with(RecorderStatus::Unreachable { reason: reason.into() }, false);
+    let line = "Recorder unreachable: these tests will not be recorded.";
+    let at = r.h.get_by_label(line).rect().center();
+    r.h.hover_at(at);
+    wait_for(&mut r.h, "the tooltip", |h| h.query_by_label(reason).is_some());
 }
 
 #[test]
@@ -366,7 +380,8 @@ fn gpu_and_vram_entries_show_the_adapter_and_start_gpu_specs() {
     r.h.run_steps(3);
     wait_for(&mut r.h, "the adapter list", |h| has(h, "Demo GPU 12 GB (synthetic)"));
     click_button(&mut r.h, "Start 4 tests");
-    assert!(has(&r.h, "[gpu_compute]") && has(&r.h, "[vram]"));
+    assert!(has(&r.h, "GPU compute \u{b7} Custom: until its work is done"), "{:?}", all_texts(&r.h));
+    assert!(has(&r.h, "VRAM test \u{b7} Custom: ") && has(&r.h, "of video memory"));
     click_button(&mut r.h, "Start tests");
     wait_for(&mut r.h, "starts", |_| r.tests.started.lock().len() == 4);
     let kinds: Vec<_> = r.tests.started.lock().iter().map(|s| s.kind).collect();
@@ -416,17 +431,84 @@ fn lanes_show_progress_errors_rates_and_the_ram_coverage_sentence() {
         "00:02:18 of 00:05:00",
         "Errors 0",
         "Errors 2",
-        "time to first error: none so far",
-        "first error after 1 min 34 s",
+        "Time to first error none so far",
+        "Time to first error 1 min 34 s",
         "Rate 1840 iterations/s",
         "Workers 16",
         "Verify rate 5.0 GiB/s",
-        "latest mismatch: region 1, word 0x2a10",
-        "covered 4.0 GiB of 32.0 GiB installed; 28.0 GiB not accessible while Linux is running",
+        "Latest mismatch: region 1, word 0x2a10",
+        "Covered 4.0 GiB of 32.0 GiB installed; 28.0 GiB not accessible while Linux is running",
         "2 running",
     ] {
         assert!(has(&r.h, needle), "missing {needle:?}");
     }
+}
+
+#[test]
+fn a_test_that_reports_no_share_of_its_work_is_not_drawn_at_zero() {
+    let mut r = rig_with(RecorderStatus::NotRecording, false);
+    r.tests.push(RunnerEvent::Started {
+        run: TestRunId("stress".into()),
+        spec: Box::new(TestSpec::new(TestKind::GpuStress, "Hypsi Bench stress: 1080p")),
+    });
+    let bars = |h: &Harness<'static, Shell>| h.query_all_by_role(Role::ProgressIndicator).count();
+    wait_for(&mut r.h, "the lane", |h| has(h, "1 running"));
+    assert!(has(&r.h, "Waiting for the first progress report"), "{:?}", all_texts(&r.h));
+    assert_eq!(bars(&r.h), 0);
+    r.tests.push(RunnerEvent::Progress(TestProgress {
+        run: TestRunId("stress".into()),
+        ts: Timestamp::new(NOW - 5_000, 0),
+        fraction: None,
+        phase: "full load".into(),
+        errors: 0,
+        metrics: Vec::new(),
+    }));
+    wait_for(&mut r.h, "the report", |h| has(h, "This test reports no percentage"));
+    assert_eq!(bars(&r.h), 0);
+    let stop = |r: &Rig| r.h.get_by_role_and_label(Role::Button, "Stop").rect();
+    let facts = |r: &Rig| r.h.get_by_label("Errors 0").rect().top() - stop(r).top();
+    let without = facts(&r);
+    // the card keeps its height when a percentage arrives
+    r.tests.push(progress("stress", 0.4, 0, NOW - 4_000, &[]));
+    wait_for(&mut r.h, "the bar", |h| bars(h) == 1);
+    r.h.run_steps(4);
+    assert!((facts(&r) - without).abs() < 0.5, "{} and {without}", facts(&r));
+}
+
+#[test]
+fn details_show_the_evidence_of_a_finding() {
+    use hypsicare_core::{Confidence, Evidence, Finding, Novelty, Severity};
+    let mut r = rig_with(RecorderStatus::NotRecording, false);
+    r.h.run_steps(6);
+    let mut res = TestResult::with_verdict(
+        TestRunId("net".into()),
+        spec(TestKind::NetGuided, "Guided network test", 60),
+        Timestamp::new(NOW - 70_000, 0),
+        Timestamp::new(NOW - 10_000, 0),
+        Verdict::ProblemsDetected { count: 1 },
+    );
+    res.findings = vec![Finding {
+        id: "net.guided.route_change".into(),
+        title: "Routing or gateway changed during the test".into(),
+        confidence: Confidence::Verified,
+        severity: Severity::Warning,
+        summary: "The routing table changed while testing.".into(),
+        evidence: vec![Evidence {
+            description: "+8000 ms: default gateway 192.0.2.1 via wlp3s0 -> none".into(),
+            events: Vec::new(),
+            metrics: Vec::new(),
+            test: None,
+        }],
+        missing: Vec::new(),
+        next_tests: Vec::new(),
+        novelty: Novelty::New,
+    }];
+    r.tests.push(RunnerEvent::Finished(Box::new(res)));
+    wait_for(&mut r.h, "the finished row", |h| has(h, "Guided network test"));
+    r.h.run_steps(4);
+    r.h.get_all_by_role_and_label(Role::Button, "Details").next().expect("the new row").click_accesskit();
+    r.h.run_steps(4);
+    assert!(has(&r.h, "192.0.2.1 via wlp3s0 -> none"), "{:?}", all_texts(&r.h));
 }
 
 #[test]
@@ -470,7 +552,7 @@ fn finished_runs_become_verdict_rows() {
     wait_for(&mut r.h, "the verdict row", |h| has(h, "Errors verified \u{2014} 2"));
     assert!(has(&r.h, "1 running"), "the RAM lane left the live panel");
     // a finished RAM run without coverage says so instead of inventing numbers
-    assert!(has(&r.h, "no memory was covered"));
+    assert!(has(&r.h, "No memory was covered"));
 }
 
 /// On a small window the result of the test that just ended is on screen, not below four idle graphs.
@@ -659,6 +741,46 @@ fn the_confirmation_says_whether_the_tests_are_recorded() {
     assert!(has(&r.h, "These tests will not be recorded."));
 }
 
+/// At the first window size a finished run is one row: its name and its buttons stand on one line, and the time says
+/// which clock it is.
+#[test]
+fn a_finished_run_is_one_row_at_1280() {
+    let mut r = rig();
+    size(&mut r.h, (1280.0, 2600.0));
+    let row = |h: &Harness<'static, Shell>, name: &str| h.get_all_by_label(name).last().expect(name).rect();
+    let name = row(&r.h, "CPU stress \u{b7} Quick check");
+    let buttons = r.h.get_all_by_role_and_label(Role::Button, "Details").map(|n| n.rect()).collect::<Vec<_>>();
+    assert!(buttons.iter().any(|b| (b.center().y - name.center().y).abs() < 1.0), "{name:?} {buttons:?}");
+    assert!(has(&r.h, " UTC \u{b7} 5 min 0 s"), "{:?}", all_texts(&r.h));
+    // stacked, the button stays at the right of the name
+    size(&mut r.h, (480.0, 2600.0));
+    click_button(&mut r.h, "Live run and results");
+    let name = row(&r.h, "CPU stress \u{b7} Quick check");
+    let first = r.h.get_all_by_role_and_label(Role::Button, "Details").next().expect("a button").rect();
+    assert!((first.center().y - name.center().y).abs() < 1.0 && first.min.x > name.max.x, "{name:?} {first:?}");
+}
+
+/// The kernels are named in words, in columns.
+#[test]
+fn the_cpu_kernels_stand_in_columns_under_readable_names() {
+    let mut r = rig();
+    size(&mut r.h, (1280.0, 2600.0));
+    let names = ["Large primes", "Integer transform", "Matrix maths", "FFT", "SHA-256", "CRC", "Integer mix"];
+    let mut lefts: Vec<i32> =
+        names.map(|n| r.h.get_by_role_and_label(Role::CheckBox, n).rect().min.x.round() as i32).to_vec();
+    lefts.sort_unstable();
+    lefts.dedup();
+    assert!(lefts.len() < names.len() - 2, "{lefts:?}");
+    assert!(!has(&r.h, "mersenne_ll"));
+    r.h.get_by_role_and_label(Role::CheckBox, "FFT").click();
+    r.h.run_steps(4);
+    click_button(&mut r.h, "Start 2 tests");
+    click_button(&mut r.h, "Start tests");
+    wait_for(&mut r.h, "both starts", |_| r.tests.started.lock().len() == 2);
+    let params = r.tests.started.lock()[0].params.to_string();
+    assert!(params.contains("mersenne_ll") && !params.contains("fp_fft"), "{params}");
+}
+
 fn top_of(h: &Harness<'static, Shell>, label: &str) -> f32 {
     h.get_by_label(label).rect().center().y
 }
@@ -767,4 +889,68 @@ fn an_unenforced_temperature_limit_is_never_one_of_the_notes_left_out() {
     assert!(has(&r.h, gpu) && has(&r.h, cpu), "{:?}", all_texts(&r.h));
     // the other notes keep their four places
     assert!(has(&r.h, "ordinary note 4") && !has(&r.h, "ordinary note 5"));
+}
+
+/// Writes pictures of the states that a start picture cannot show when `HYPSICARE_SHOT_DIR` is set: every option, the
+/// confirmation, running lanes and an opened result.
+#[test]
+fn screenshots_of_run_states_when_asked() {
+    use hypsicare_app::theme::ThemeKind;
+    let Some(dir) = std::env::var_os("HYPSICARE_SHOT_DIR") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let sizes = [(480.0, 800.0), (800.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0)];
+    for (theme, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        for lanes in [false, true] {
+            let home = Home::new(true);
+            let (mut init, clock) = demo_init(&home);
+            let tests = Arc::new(FakeTests::default());
+            if lanes {
+                scripted_lanes(&tests);
+            }
+            let mut parts = ServiceParts::demo(clock.as_clock());
+            parts.tests = Arc::clone(&tests) as Arc<dyn TestControl>;
+            init.parts = Some(parts);
+            init.view = Some(ViewId::Stability);
+            init.theme = Some(theme);
+            init.persist_settings = false;
+            let mut h = hypsicare_app::headless::harness_lenient(init, (1280.0, 3000.0), true);
+            wait_for(&mut h, "the host facts", |h| has(h, "Will use "));
+            h.run_steps(6);
+            let shot = |h: &mut Harness<'static, Shell>, what: &str| {
+                let file = format!("stability-{what}-{name}.png");
+                h.render().expect("render").save(dir.join(file)).expect("save");
+            };
+            if lanes {
+                h.get_all_by_role_and_label(Role::Button, "Details").nth(2).expect("a row").click();
+                h.run_steps(4);
+                shot(&mut h, "running-tall");
+            } else {
+                for c in ["Storage", "GPU compute", "VRAM", "Stop after a number of passes"] {
+                    h.get_by_role_and_label(Role::CheckBox, c).click();
+                    h.run_steps(4);
+                }
+                click_button(&mut h, "Write test (bounded temporary file)");
+                h.get_by_label_contains("Patterns (").click();
+                h.run_steps(20);
+                shot(&mut h, "options-tall");
+            }
+            for (w, tall) in sizes {
+                size(&mut h, (w, tall));
+                shot(&mut h, &format!("{}-{w}x{tall}", if lanes { "running" } else { "options" }));
+            }
+            if !lanes {
+                size(&mut h, (1280.0, 800.0));
+                h.get_by_label_contains("Start 5 tests").click();
+                wait_for(&mut h, "the confirmation", |h| has(h, "Start stability tests?"));
+                for (w, tall) in [(1280.0, 800.0), (480.0, 800.0)] {
+                    size(&mut h, (w, tall));
+                    shot(&mut h, &format!("confirm-{w}x{tall}"));
+                }
+            }
+            if let Some(a) = h.state_mut().app.as_mut() {
+                a.shutdown();
+            }
+        }
+    }
 }

@@ -11,9 +11,9 @@
 //!
 //! Values that need root (DIMM details, board serial numbers) show as `needs permission`. For the DIMM details
 //! the view explains the privileged helper and shows its exact command behind an `Unlock...` button; the button
-//! asks for confirmation (the shell's confirm dialog shows the command and the password notice). In this
-//! build the live provider does not run the helper, and the demo records the call on a fake: nothing here ever
-//! starts `pkexec`.
+//! asks for confirmation (the shell's confirm dialog shows the command and the password notice). Where the
+//! helper is not installed there is no such button, but the command of a tool that prints the same details. The
+//! demo records the call on a fake and starts nothing.
 
 #[path = "hardware/compare.rs"]
 mod compare;
@@ -29,11 +29,12 @@ use crate::nav::ViewId;
 use crate::services::jobs::Async;
 use crate::units::format_utc_datetime;
 use crate::widgets::{
-    ConfirmRequest, Glyph, PasswordPrompt, StateHints, caption, chip, describe_missing, glyph, page_header,
-    sanitize_inline, state_label,
+    ConfirmRequest, Glyph, PasswordPrompt, StateHints, caption, chip, describe_missing, page_header, paint_glyph,
+    sanitize_inline, state_label, text_width,
 };
 use compare::Compare;
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui};
+use egui::containers::menu::MenuButton;
+use egui::{Align, Atom, Button, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
 use hypsicare_core::{Missing, Paths, SysRoot};
 use hypsicare_inventory::InventorySnapshot;
 use provider::{
@@ -91,6 +92,23 @@ fn why(m: &Missing) -> String {
     if d.is_empty() { m.kind.label().to_string() } else { format!("{d} ({})", m.kind.label()) }
 }
 
+/// The side of the caret of a [`caret_menu`].
+const CARET: f32 = 10.0;
+
+/// The width of the button of a [`caret_menu`].
+fn caret_menu_width(ui: &Ui, label: &str) -> f32 {
+    let s = ui.spacing();
+    text_width(ui, label, &egui::TextStyle::Button) + s.icon_spacing + CARET + 2.0 * s.button_padding.x + 2.0
+}
+
+/// A button that opens a menu, with the caret that says so inside its outline.
+fn caret_menu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) -> egui::Response {
+    let caret = Atom::paint(Vec2::splat(CARET), |ui: &Ui, args| {
+        paint_glyph(ui.painter(), args.rect, Glyph::CaretDown, args.fallback_text_color);
+    });
+    MenuButton::from_button(Button::new((label, caret))).ui(ui, content).0
+}
+
 impl HardwareView {
     fn with_provider(p: Arc<dyn HardwareProvider>) -> Self {
         Self { provider: Some(p), ..Self::default() }
@@ -112,6 +130,12 @@ impl HardwareView {
     #[must_use]
     pub fn demo_empty_store() -> Self {
         Self::with_demo(DemoHardwareProvider::with_mode(DemoMode::EmptyStore))
+    }
+
+    /// The demo machine without the privileged helper.
+    #[must_use]
+    pub fn demo_without_helper() -> Self {
+        Self::with_demo(DemoHardwareProvider::with_mode(DemoMode::NoHelper))
     }
 
     /// The demo machine whose inventory scan fails with `why`.
@@ -174,10 +198,10 @@ impl HardwareView {
         self.compare.is_some()
     }
 
-    /// The number of changes shown by compare mode, and how many of them are notable.
+    /// The number of lines shown by compare mode, and how many of them are notable.
     #[must_use]
     pub fn compare_counts(&self) -> Option<(usize, usize)> {
-        self.compare.as_ref().map(|c| (c.changes.len(), c.changes.iter().filter(|x| x.notable).count()))
+        self.compare.as_ref().map(|c| (c.lines.len(), c.lines.iter().filter(|l| l.notable).count()))
     }
 
     fn ensure_provider(&mut self, ctx: &ViewCtx<'_>) {
@@ -209,8 +233,7 @@ impl HardwareView {
         self.cmp_job.start(&ctx.services.jobs, "hardware-compare", move |cancel| {
             let old = p.load(&id)?;
             cancel.check().map_err(|_| Missing::error("the comparison was cancelled"))?;
-            let changes = hypsicare_inventory::diff(&old, &cur);
-            Ok(Compare { with: id, old_taken_ms: old.taken_at.wall_ms, changes })
+            Ok(Compare::new(id, &old, &cur))
         });
     }
 
@@ -300,12 +323,12 @@ impl HardwareView {
         page_header(ui, &t, "Hardware", "What this machine is made of", |ui| {
             // the spinner's room is kept, so that the header does not move during a refresh
             if loading {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(crate::widgets::spinner_sized(14.0));
             } else {
                 ui.allocate_space(egui::vec2(14.0, 14.0));
             }
             if demo {
-                chip(ui, "synthetic data", t.info, true)
+                chip(ui, "demo data", t.info, false)
                     .on_hover_text("Demo mode: this is a made-up machine. Nothing was read from yours.");
             }
             if failed {
@@ -313,17 +336,13 @@ impl HardwareView {
                     .on_hover_text("The last refresh failed; the previous scan is shown.");
             }
             if sections {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.menu_button("Go to section", |ui| {
-                        for name in sections::TITLES {
-                            if ui.button(name).clicked() {
-                                self.jump = Some((name, now + JUMP_SECS));
-                                ui.close();
-                            }
+                caret_menu(ui, "Go to section", |ui| {
+                    for name in sections::TITLES {
+                        if ui.button(name).clicked() {
+                            self.jump = Some((name, now + JUMP_SECS));
+                            ui.close();
                         }
-                    });
-                    glyph(ui, Glyph::CaretDown, t.text_dim, 10.0);
+                    }
                 });
             }
             rescan = ui
@@ -339,6 +358,7 @@ impl HardwareView {
     /// The saved snapshot and what can be done with the inventory.
     fn actions(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
+        let store = self.provider.as_ref().map(|p| p.store_description()).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let saved = if let Some(ms) = self.newest_saved_ms() {
@@ -354,72 +374,64 @@ impl HardwareView {
             let ready = self.current.is_some();
             if ui
                 .add_enabled(ready && !self.save.is_loading(), egui::Button::new("Save snapshot"))
-                .on_hover_text("Writes the inventory shown here to the snapshot folder.")
+                .on_hover_text(format!(
+                    "Keeps the inventory shown here for a later comparison.\nFolder: {}",
+                    sanitize_inline(&store, 200)
+                ))
                 .clicked()
             {
                 self.start_save(ctx);
             }
             let mut chosen: Option<String> = None;
-            // the button and its caret wrap together
-            ui.allocate_ui(egui::vec2(120.0, ui.spacing().interact_size.y), |ui| {
+            // a disabled part of a wrapping row has to be told its width, or it does not wrap
+            let size = egui::vec2(caret_menu_width(ui, "Compare with"), ui.spacing().interact_size.y);
+            ui.allocate_ui(size, |ui| {
                 ui.add_enabled_ui(ready, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.menu_button("Compare with", |ui| {
-                            if self.stored.is_empty() {
-                                ui.label(RichText::new("No saved snapshots").color(t.text_dim));
-                            }
-                            for s in &self.stored {
-                                match &s.taken {
-                                    Ok(ms) => {
-                                        let active = self.compare.as_ref().is_some_and(|c| c.with == s.id);
-                                        if crate::widgets::selectable_label(
-                                            ui,
-                                            active,
-                                            format!("{} UTC", format_utc_datetime(*ms)),
-                                        )
-                                        .clicked()
-                                        {
-                                            chosen = Some(s.id.clone());
-                                            ui.close();
-                                        }
-                                    }
-                                    Err(e) => {
-                                        ui.add_enabled(
-                                            false,
-                                            egui::Label::new(format!("{} (unreadable)", sanitize_inline(&s.id, 30))),
-                                        )
-                                        .on_disabled_hover_text(sanitize_inline(e, 200));
+                    caret_menu(ui, "Compare with", |ui| {
+                        if self.stored.is_empty() {
+                            ui.label(RichText::new("No saved snapshots").color(t.text_dim));
+                        }
+                        for s in &self.stored {
+                            match &s.taken {
+                                Ok(ms) => {
+                                    let active = self.compare.as_ref().is_some_and(|c| c.with == s.id);
+                                    let label = format!("{} UTC", format_utc_datetime(*ms));
+                                    if crate::widgets::selectable_label(ui, active, label).clicked() {
+                                        chosen = Some(s.id.clone());
+                                        ui.close();
                                     }
                                 }
+                                Err(e) => {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Label::new(format!("{} (unreadable)", sanitize_inline(&s.id, 30))),
+                                    )
+                                    .on_disabled_hover_text(sanitize_inline(e, 200));
+                                }
                             }
-                        })
-                        .response
-                        .on_hover_text("Lists what changed since a saved snapshot.");
-                        glyph(ui, Glyph::CaretDown, t.text_dim, 10.0);
-                    });
+                        }
+                    })
+                    .on_hover_text("Lists what changed since a saved snapshot.");
                 });
             });
             if let Some(id) = chosen {
                 self.start_compare(ctx, id);
             }
-            if ui.button("Expand all").clicked() {
-                self.open_all = Some(true);
-            }
-            if ui.button("Collapse all").clicked() {
-                self.open_all = Some(false);
+            // a comparison has no sections to open
+            if self.compare.is_none() && self.cmp_pending.is_none() {
+                if ui.button("Expand all").clicked() {
+                    self.open_all = Some(true);
+                }
+                if ui.button("Collapse all").clicked() {
+                    self.open_all = Some(false);
+                }
             }
         });
-        let store = self.provider.as_ref().map(|p| p.store_description()).unwrap_or_default();
-        let scanned = self.current.as_ref().map(|s| format!("Scanned {} UTC", format_utc_datetime(s.taken_at.wall_ms)));
-        caption(
-            ui,
-            format!(
-                "{}Read-only: nothing here changes the system. Snapshots are kept in {}.",
-                scanned.map(|s| format!("{s} \u{b7} ")).unwrap_or_default(),
-                sanitize_inline(&store, 200)
-            ),
-        );
+        let scanned = self
+            .current
+            .as_ref()
+            .map_or_else(String::new, |s| format!("Scanned {} UTC. ", format_utc_datetime(s.taken_at.wall_ms)));
+        caption(ui, format!("{scanned}Nothing here changes the system."));
         ui.add_space(4.0);
     }
 
@@ -487,25 +499,25 @@ impl HardwareView {
 
     fn compare_body(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
         let t = ctx.tokens();
-        if let Some(cmp) = self.compare.clone() {
+        if let Some(cmp) = self.compare.take() {
+            let mut exit = false;
             let old_label = format!("Snapshot of {} UTC", format_utc_datetime(cmp.old_taken_ms));
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Compare mode").strong());
                 if self.cmp_pending.is_some() {
-                    ui.spinner();
+                    crate::widgets::spinner(ui);
                 }
-                if ui.button("Exit compare").clicked() {
-                    self.compare = None;
-                }
+                exit = ui.button("Exit compare").clicked();
                 caption(ui, "Only what differs from the saved snapshot is listed.");
             });
             ui.add_space(4.0);
-            if self.compare.is_some() {
+            if !exit {
                 compare::show(ui, &t, &cmp, &mut self.notable_only, &old_label);
+                self.compare = Some(cmp);
             }
         } else if self.cmp_pending.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::widgets::spinner(ui);
                 ui.label("Comparing\u{2026}");
             });
         }

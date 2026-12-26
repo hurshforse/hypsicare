@@ -11,7 +11,7 @@
 - Last metric sample: 2025-10-09T09:54:56.000Z
 - Records stored: checkpoint 1, event 2, metric\_table 2, metrics 20, session\_start 1
 - Recording integrity: no torn tail and no damaged frames were found
-- 4370 byte(s) were written after the last checkpoint and may not have reached the disk if the machine lost power.
+- 4370 bytes were written after the last checkpoint and may not have reached the disk if the machine lost power.
 - No end record exists. That alone does not show that Linux crashed: the recorder may have been killed or the disk may have filled.
 
 ### Boots
@@ -22,10 +22,10 @@
 
 ### Files of this session
 
-- [events (2 rows in 1 file(s))](events-001.md#session-s2-events-001) (2 item(s))
-- [metrics (2 series in 1 file(s))](metrics-001.md#session-s2-metrics-001) (2 item(s))
-- [incident report](incident.md#session-s2-incident-report) (1 item(s))
-- [previous run](previous-run.md#session-s2-previous-run) (1 item(s))
+- [events (2 rows in 1 file)](events-001.md#session-s2-events-001) (2 items)
+- [metrics (2 series in 1 file)](metrics-001.md#session-s2-metrics-001) (2 items)
+- [incident report](incident.md#session-s2-incident-report) (1 item)
+- [previous run](previous-run.md#session-s2-previous-run) (1 item)
 
 ### Recorded gaps
 

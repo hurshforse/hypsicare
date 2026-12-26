@@ -97,7 +97,7 @@ fn the_demo_table_has_the_design_columns_and_every_verdict() {
         "Could not run \u{2014} no usable GPU",
         "Unsupported \u{2014} the raw device needs the privileged helper",
         "Problems detected \u{2014} 2",
-        "Multi-core 19320 points",
+        "Multi-core 19320",
         "Quick check",
         "Sustained",
         "baseline: stock",
@@ -338,6 +338,28 @@ fn a_baseline_mark_needs_a_picked_result_and_a_confirmation_but_no_recording() {
 }
 
 #[test]
+fn the_message_about_a_mark_goes_with_the_marked_result() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    let hint = "\"stock\" declares the settings";
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    assert!(has(&h, hint));
+    h.get_by_role_and_label(Role::Button, "Mark picked result as baseline").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Add note").click();
+    h.run_steps(6);
+    wait_for(&mut h, "the mark", |h| has(h, "Marked as \"baseline: stock\"."));
+    // nothing is picked any more, then another result is
+    h.get_by_role_and_label(Role::Button, "Clear").click();
+    h.run_steps(4);
+    assert!(has(&h, "Pick a result first.") && !has(&h, "Marked as"), "{:?}", all_texts(&h));
+    click_date(&mut h, "2026-12-06 22:02:00", 0);
+    assert!(has(&h, hint) && !has(&h, "Marked as"), "{:?}", all_texts(&h));
+    // a second pick beside it: the marked one is picked last, and the button is about it again
+    click_date(&mut h, "2026-12-04 20:04:00", 0);
+    assert!(has(&h, "Marked as \"baseline: stock\"."), "{:?}", all_texts(&h));
+}
+
+#[test]
 fn every_state_of_the_page_fits_every_size() {
     let (mut h, _rec, _home) = demo_rig(false);
     view_sweep_support::sweep(&mut h, "no pick");
@@ -375,7 +397,7 @@ fn the_comparison_on_its_own_fits_every_narrow_size() {
     click_date(&mut h, "2026-12-04 20:04:00", 0);
     wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
     let mut failures = Vec::new();
-    for theme in [ThemePreference::Dark, ThemePreference::Light] {
+    for theme in [ThemePreference::Dark, ThemePreference::Light, ThemePreference::Black] {
         for (size, percent) in [
             ((480.0, 480.0), 100),
             ((640.0, 800.0), 100),
@@ -607,7 +629,7 @@ fn the_real_source_lists_what_the_store_holds_and_compares_two_runs() {
 fn an_empty_home_says_there_is_nothing_yet() {
     let (mut h, _home) = real_rig(|_| {});
     wait_for(&mut h, "the empty state", |h| has(h, "No stored test results yet."));
-    assert!(has(&h, "0 of 0 results from 0 recordings") || !has(&h, "Demo data"));
+    assert!(!has(&h, "Demo data"));
     assert!(has(&h, "Start one in Stability"));
 }
 
@@ -653,9 +675,11 @@ fn a_damaged_recording_is_named_and_the_others_still_show() {
 #[test]
 #[ignore = "writes screenshots under target/ui-shots; run on purpose"]
 fn shots() {
-    for (name, theme) in
-        [("dark", hypsicare_app::theme::ThemeKind::Dark), ("light", hypsicare_app::theme::ThemeKind::Light)]
-    {
+    for (name, theme) in [
+        ("dark", hypsicare_app::theme::ThemeKind::Dark),
+        ("light", hypsicare_app::theme::ThemeKind::Light),
+        ("black", hypsicare_app::theme::ThemeKind::Black),
+    ] {
         for (height, suffix) in [(720.0, ""), (3000.0, "-tall")] {
             let home = Home::new(true);
             let (mut init, clock) = demo_init(&home);
@@ -703,6 +727,89 @@ fn wheel_over(h: &mut H, at: egui::Pos2, down: f32) {
         modifiers: egui::Modifiers::NONE,
     });
     h.run_steps(20);
+}
+
+/// The first click used to make the text above the table a line taller, so the second one hit another run.
+#[test]
+fn picking_a_row_does_not_move_the_table() {
+    for size in [(1280.0, 800.0), (1920.0, 1080.0), (800.0, 600.0), (480.0, 800.0), (480.0, 480.0)] {
+        let (mut h, _rec, _home) = demo_rig(false);
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(8);
+        let header = |h: &H| h.query_all_by_label("Date (UTC)").next().expect("the header").rect().min.y;
+        let rows = dates_on_screen(&h);
+        let start = header(&h);
+        h.get_all_by_label(&rows[0].0).next().expect("row").click();
+        h.run_steps(20);
+        assert_eq!(header(&h), start, "{size:?}: one pick");
+        assert!(has(&h, "Picked:"), "{size:?}");
+        h.get_all_by_label(&rows[1].0).next().expect("row").click();
+        h.run_steps(20);
+        // where the comparison takes the page there is no table to move
+        if h.query_by_label("Back to the list").is_none() {
+            // the table names the columns it has no room for beside the comparison
+            let line = if has(&h, "Hidden at this width") { 24.0 } else { 0.0 };
+            assert!((header(&h) - start - line).abs() < 4.0, "{size:?}: two picks: {} after {start}", header(&h));
+        }
+    }
+}
+
+/// A cut verdict used to open two tooltips over the rows below it: its whole text and the explanation.
+#[test]
+fn a_verdict_and_a_duration_have_one_tooltip() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    let named = |h: &H, text: &str| all_texts(h).iter().filter(|t| t.as_str() == text).count();
+    let full = |h: &H, start: &str| all_texts(h).into_iter().find(|t| t.starts_with(start)).expect("the verdict");
+    let over = |h: &mut H, text: &str| {
+        let at = h.get_all_by_label(text).next().expect("the cell").rect().center();
+        h.hover_at(egui::pos2(700.0, 5.0));
+        h.run_steps(20);
+        h.hover_at(at);
+        h.run_steps(60);
+    };
+    let cut = full(&h, "Could not run");
+    let before = named(&h, &cut);
+    over(&mut h, &cut);
+    assert_eq!(named(&h, &cut), before + 1, "the whole text: {:?}", all_texts(&h));
+    assert!(!has(&h, "The test itself could not run"), "and no second one");
+    let whole = "Problems detected \u{2014} 2";
+    let before = named(&h, whole);
+    over(&mut h, whole);
+    assert_eq!(named(&h, whole), before, "nothing is cut: its text is not repeated");
+    let said = all_texts(&h).iter().filter(|t| t.contains("not known-answer mismatches")).count();
+    assert_eq!(said, 1, "{:?}", all_texts(&h));
+    // the narrowest column of a value says it too, for a window that cuts it
+    over(&mut h, "45 min 0 s");
+    assert!(has(&h, "Duration: 45 min 0 s"), "{:?}", all_texts(&h));
+}
+
+/// In a narrow window the two picks wrap: the word "Candidate:" stays on the line of its run.
+#[test]
+fn a_wrapped_pick_stays_on_the_line_of_its_name() {
+    let (mut h, _rec, _home) = demo_rig(false);
+    pick_stress_pair(&mut h);
+    for size in [(480.0, 480.0), (480.0, 800.0), (640.0, 800.0), (800.0, 600.0)] {
+        view_sweep_support::resize(&mut h, size, 100, ThemePreference::Dark);
+        for (word, date) in [("Baseline:", "2026-12-01 09:04:00 UTC"), ("Candidate:", "2026-12-04 20:04:00 UTC")] {
+            let word = h.get_by_label(word).rect();
+            let beside = h.query_all_by_label_contains(date).any(|n| {
+                let r = n.rect();
+                r.left() > word.right() && (r.center().y - word.center().y).abs() < 1.5
+            });
+            assert!(beside, "{size:?}: nothing dated {date} beside {word}: {:?}", all_texts(&h));
+        }
+    }
+}
+
+/// With nothing stored there is nothing to filter, pick or mark: only the header and the way to a first test.
+#[test]
+fn an_empty_page_has_no_controls_for_a_list() {
+    let (mut h, _home) = real_rig(|_| {});
+    wait_for(&mut h, "the empty state", |h| has(h, "No stored test results yet."));
+    h.run_steps(4);
+    for gone in ["Click two rows to compare them.", "Mark picked result as baseline", "0 of 0", "All verdicts"] {
+        assert!(!has(&h, gone), "{gone:?} on an empty page");
+    }
 }
 
 /// Picking takes room from the table and, with the second pick, draws it elsewhere: the user keeps their place.
@@ -851,6 +958,16 @@ fn pictures_when_asked() {
     wait_for(&mut h, "the comparison", |h| has(h, "Verified errors"));
     for size in [(480.0, 480.0), (800.0, 600.0), (1280.0, 800.0), (2560.0, 1440.0)] {
         view_sweep_support::picture(&mut h, "cmp", size);
+    }
+    // two runs of two minutes: the shortest graphs, and scores
+    view_sweep_support::resize(&mut h, (1280.0, 1500.0), 100, ThemePreference::Dark);
+    h.get_by_role_and_label(Role::Button, "Clear").click();
+    h.run_steps(4);
+    click_date(&mut h, "2026-12-01 09:01:00", 0);
+    click_date(&mut h, "2026-12-04 20:01:00", 0);
+    wait_for(&mut h, "the scores", |h| has(h, "Multi-core"));
+    for size in [(1280.0, 800.0), (1340.0, 800.0), (1280.0, 2400.0), (1920.0, 1080.0)] {
+        view_sweep_support::picture(&mut h, "bench", size);
     }
     // the comparison on its own
     for size in [(480.0, 480.0), (800.0, 600.0)] {

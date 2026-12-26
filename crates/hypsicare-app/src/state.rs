@@ -352,6 +352,50 @@ impl ExportSelection {
     }
 }
 
+/// How large Hypsi Bench shows its picture. A mode of this run of the program: it is never saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BenchStage {
+    /// On its page, beside the settings.
+    #[default]
+    Page,
+    /// The picture and its control strip fill the window.
+    Expanded,
+    /// The same, with the window filling the screen.
+    FullScreen {
+        /// It was entered from [`BenchStage::Expanded`], and leads back there.
+        from_expanded: bool,
+    },
+}
+
+impl BenchStage {
+    /// The picture fills the window: the shell draws no bars.
+    #[must_use]
+    pub fn on(self) -> bool {
+        self != Self::Page
+    }
+
+    /// The window is to fill the screen.
+    #[must_use]
+    pub fn full_screen(self) -> bool {
+        matches!(self, Self::FullScreen { .. })
+    }
+
+    /// One step smaller: full screen leads back to where it was entered from.
+    #[must_use]
+    pub fn back(self) -> Self {
+        match self {
+            Self::FullScreen { from_expanded: true } => Self::Expanded,
+            Self::Page | Self::Expanded | Self::FullScreen { from_expanded: false } => Self::Page,
+        }
+    }
+
+    /// Into full screen, or back out of it.
+    #[must_use]
+    pub fn toggle_full_screen(self) -> Self {
+        if self.full_screen() { self.back() } else { Self::FullScreen { from_expanded: self == Self::Expanded } }
+    }
+}
+
 /// An action a view asks the shell to perform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppAction {
@@ -452,8 +496,6 @@ pub struct AppState {
     pub range: RangeSel,
     /// Sampling interval.
     pub interval: Duration,
-    /// Text of the global search box.
-    pub search: String,
     /// The stored session being looked at, if not the live one.
     pub selected_session: Option<SessionId>,
     /// A brushed time selection over a stored recording (Timeline, Previous run, Incident). It is what
@@ -487,10 +529,15 @@ pub struct AppState {
     pub persist_settings: bool,
     /// Requests for the shell.
     pub actions: VecDeque<AppAction>,
-    /// The search box should take focus next frame.
+    /// The search field of the view on screen should take focus this frame.
     pub focus_search: bool,
     /// The text of the "Add note" dialog while it is open (`None` = closed).
     pub note_draft: Option<String>,
+    /// How large Hypsi Bench shows its picture (not saved); leaving the view resets it. Read it with
+    /// [`AppState::stage`].
+    pub bench_stage: BenchStage,
+    /// The window was asked to leave full screen and still has the size of the screen (set by the shell).
+    pub leaving_full_screen: bool,
     pending_view: Option<ViewId>,
 }
 
@@ -521,7 +568,6 @@ impl AppState {
             interval: Duration::from_millis(settings.sampling_interval_ms),
             settings,
             settings_dirty: false,
-            search: String::new(),
             selected_session: None,
             time_selection: None,
             live_brush: None,
@@ -540,7 +586,15 @@ impl AppState {
             focus_search: false,
             note_draft: None,
             pending_view: None,
+            bench_stage: BenchStage::Page,
+            leaving_full_screen: false,
         }
+    }
+
+    /// How large the picture of Hypsi Bench is now: [`BenchStage::Page`] on every other view.
+    #[must_use]
+    pub fn stage(&self) -> BenchStage {
+        if self.current == ViewId::MooseBench { self.bench_stage } else { BenchStage::Page }
     }
 
     /// Display preferences derived from the settings.
@@ -723,7 +777,7 @@ pub fn group_target(current: ViewId, group: usize) -> Option<ViewId> {
 /// Reads the shortcuts of UI_DESIGN section 4 from this frame's input and consumes the keys it uses.
 ///
 /// `Ctrl+1` to `Ctrl+8` select the rail groups (seven groups plus Settings), `Ctrl+R` toggles recording,
-/// `Ctrl+F` focuses the search box, `Ctrl+.` stops all tests, `Ctrl` with `+`/`=` and `-` changes the interface
+/// `Ctrl+F` focuses the view's search field, `Ctrl+.` stops all tests, `Ctrl` with `+`/`=` and `-` changes the interface
 /// scale, `Ctrl+0` returns it to automatic, and `Esc` closes dialogs (only consumed when
 /// `dialog_open`, so text fields keep their own `Esc` behaviour).
 pub fn shortcut_action(input: &mut egui::InputState, dialog_open: bool) -> Option<ShortcutAction> {
@@ -758,10 +812,36 @@ pub fn shortcut_action(input: &mut egui::InputState, dialog_open: bool) -> Optio
     None
 }
 
+/// Takes the presses of `key` out of this frame's input. `true` for a real press: a key that is held down
+/// repeats, and would otherwise walk through several steps at once.
+pub fn take_press(input: &mut egui::InputState, key: egui::Key) -> bool {
+    let mut pressed = false;
+    input.events.retain(|e| match e {
+        egui::Event::Key { key: k, pressed: true, repeat, modifiers, .. } if *k == key && modifiers.is_none() => {
+            pressed |= !repeat;
+            false
+        }
+        _ => true,
+    });
+    pressed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
+
+    #[test]
+    fn full_screen_leads_back_to_where_it_was_entered_from() {
+        for from in [BenchStage::Page, BenchStage::Expanded] {
+            let full = from.toggle_full_screen();
+            assert!(full.full_screen() && full.on());
+            assert_eq!(full.back(), from);
+            assert_eq!(full.toggle_full_screen(), from);
+        }
+        assert_eq!(BenchStage::Expanded.back(), BenchStage::Page);
+        assert!(!BenchStage::Page.on());
+    }
 
     #[test]
     fn settings_round_trip_and_keep_unknown_keys() {

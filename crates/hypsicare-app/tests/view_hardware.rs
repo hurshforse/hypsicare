@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Home, NOW_MS};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use hypsicare_app::services::demo::ManualClock;
@@ -124,7 +125,7 @@ fn compare_with_baseline(h: &mut Harness<'static, World>) {
 #[test]
 fn the_demo_machine_shows_the_header_and_every_section_of_the_design() {
     let h = harness(HardwareView::demo());
-    for s in ["Hardware", "synthetic data", "Save snapshot", "Compare with", "Refresh", "Expand all", "Collapse all"] {
+    for s in ["Hardware", "demo data", "Save snapshot", "Compare with", "Refresh", "Expand all", "Collapse all"] {
         assert!(has(&h, s), "{s:?} is missing: {:?}", texts(&h));
     }
     assert!(has(&h, "Snapshot saved 2026-12-18 03:00:00 UTC"), "{:?}", texts(&h));
@@ -143,7 +144,7 @@ fn the_demo_machine_shows_the_header_and_every_section_of_the_design() {
     ] {
         assert!(has(&h, s), "section {s:?} is missing: {:?}", texts(&h));
     }
-    assert!(has_part(&h, "Read-only: nothing here changes the system"));
+    assert!(has_part(&h, "Nothing here changes the system"));
     assert!(has_part(&h, "Scanned 2026-12-20 03:00:00 UTC"));
 }
 
@@ -198,7 +199,7 @@ fn a_degraded_pcie_link_is_flagged_with_the_current_and_the_maximum_link() {
     let mut h = harness(HardwareView::demo());
     expand_all(&mut h);
     assert!(has(&h, "degraded"), "{:?}", texts(&h));
-    assert!(has(&h, "warn"));
+    assert!(count(&h, "degraded") >= 2, "in the table and beside the explanation below it");
     assert!(has(&h, "x8 @ 8000 MT/s"));
     assert!(has(&h, "x16 @ 16000 MT/s"));
     assert!(has(&h, "Link now") && has(&h, "Link max"));
@@ -248,6 +249,97 @@ fn the_unlock_explanation_shows_the_exact_helper_command_and_runs_nothing_by_its
     assert!(!h.state().state.confirm.is_open(), "nothing is asked until the button is pressed");
     // board serials have no helper verb: the view says so and offers no command for them
     assert!(has_part(&h, "has no command for them yet"));
+}
+
+#[test]
+fn without_the_helper_the_block_names_a_command_that_works_and_offers_no_dead_button() {
+    let h = harness(HardwareView::demo_without_helper());
+    assert!(has(&h, "Memory module details need permission"), "{:?}", texts(&h));
+    assert!(has_part(&h, "is not installed") && has(&h, "sudo dmidecode -t memory") && has(&h, "Copy"));
+    for no in ["Unlock\u{2026}", DMI_COMMAND] {
+        assert!(!has(&h, no), "{no:?} cannot work here");
+    }
+    assert!(!has_part(&h, "You confirm") && !has_part(&h, "password"), "{:?}", texts(&h));
+}
+
+/// Readings of the memory section stand in one column, whether they could be read or not.
+#[test]
+fn the_memory_values_share_a_column() {
+    let h = harness(HardwareView::demo());
+    let right_of = |label: &str| {
+        let key = h.get_by_label(label).rect();
+        let beside = h
+            .query_all(egui_kittest::kittest::By::new())
+            .filter(|n| n.accesskit_node().bounding_box().is_some())
+            .map(|n| n.rect())
+            .filter(|r| r.height() < 40.0 && r.min.x >= key.max.x && (r.center().y - key.center().y).abs() < 6.0);
+        beside.map(|r| r.min.x).fold(f32::INFINITY, f32::min)
+    };
+    let first = right_of("Installed RAM");
+    for label in ["Swap", "Memory modules", "ECC error counters", "Module timings (SPD)"] {
+        let x = right_of(label);
+        // the words of a state come after its sign, which is 16 wide
+        assert!((-1.0..20.0).contains(&(x - first)), "{label} starts at {x}, Installed RAM at {first}");
+    }
+}
+
+#[test]
+fn the_menu_buttons_hold_their_caret() {
+    let mut h = harness(HardwareView::demo());
+    for name in ["Go to section", "Compare with"] {
+        let button = h.get_by_role_and_label(Role::Button, name).rect();
+        // the caret is at the right end of the button, and a click on it opens the menu
+        let at = egui::pos2(button.max.x - 10.0, button.center().y);
+        h.hover_at(at);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(3);
+        let entry = if name == "Compare with" { "2026-12-18 03:00:00 UTC" } else { "Caches" };
+        assert!(count(&h, entry) >= 1 && has(&h, entry), "{name}: {:?}", texts(&h));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+}
+
+/// The cells of a row stand on one line, no name runs into the next column, and the widths come to rest.
+#[test]
+fn the_rows_of_the_pcie_table_are_straight_at_every_width() {
+    for width in [1000.0, 1100.0, 1280.0, 1600.0, 1920.0] {
+        let mut h = harness(HardwareView::demo());
+        h.set_size(egui::vec2(width, 2600.0));
+        h.run_steps(10);
+        assert!((0..5).any(|_| h.run_ok().is_some()), "{width}: the page never stops redrawing");
+        let of = |n: egui_kittest::Node<'_>| n.rect();
+        // the port, the network card and the sound part of the graphics card
+        for (address, name) in [
+            ("0000:00:01.3", "Matisse GPP Bridge"),
+            ("0000:04:00.0", "RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller"),
+            ("0000:08:00.1", "GA102 High Definition Audio Controller"),
+        ] {
+            let row = of(h.query_all_by_label(address).next().expect(address));
+            let beside = |r: &egui::Rect| (r.center().y - row.center().y).abs() < 12.0;
+            let name = h.query_all_by_label(name).map(of).find(beside).expect(name);
+            assert!((name.center().y - row.center().y).abs() < 1.5, "{width}: {name:?} is not in line with {row:?}");
+            if address == "0000:04:00.0" {
+                let driver = h.query_all_by_label("r8169").map(of).find(beside).expect("driver");
+                assert!(name.max.x < driver.min.x, "{width}: {name:?} runs into {driver:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gpu_card_has_no_rows_of_another_vendor() {
+    let mut h = harness(HardwareView::demo());
+    expand_all(&mut h);
+    // two cards: one on the NVIDIA driver, one that is not (a text is found as label and as value)
+    assert_eq!((count(&h, "Video memory"), count(&h, "NVIDIA driver"), count(&h, "Mesa")), (4, 2, 2));
 }
 
 #[test]
@@ -352,6 +444,16 @@ fn compare_mode_shows_only_the_changes_old_to_new_with_notable_ones_highlighted(
     for class in ["BIOS", "microcode", "kernel", "GPU driver", "drive firmware"] {
         assert!(has(&h, class), "class chip {class:?} is missing");
     }
+    // in the words of the sections, never the names of the inventory's fields
+    for t in texts(&h) {
+        let raw = ["=", "_", "OpenKernelModule"].iter().any(|r| t.contains(r))
+            && !t.contains("x86_64")
+            && t != "nvidia, nvidia_drm";
+        assert!(!raw, "an internal name: {t:?}");
+    }
+    assert_eq!(count(&h, "615.78.08"), 4, "one line for the GPU and one for its modules: {:?}", texts(&h));
+    assert!(has(&h, "Module version, NVIDIA driver, NVIDIA library (NVML)"), "{:?}", texts(&h));
+    assert!(!has(&h, "Expand all") && !has(&h, "Collapse all"), "there is nothing to expand");
     // sections are replaced by the list of changes: unchanged facts are not repeated
     assert!(!has(&h, "Caches") && !has(&h, "Motherboard"));
     assert!(!has(&h, "CT1000MX500SSD1"), "an unchanged drive model is not listed");
@@ -440,7 +542,7 @@ fn the_real_collector_over_a_fixture_tree_lists_saves_and_compares_without_runni
     let view = HardwareView::over_fixture(SysRoot::new(root), home.paths.clone());
     let mut h = harness_with(view, (1280.0, 2600.0), ThemeKind::Dark, false);
     assert!(h.state().view.has_scan(), "{:?}", h.state().view.scan_error());
-    assert!(!has(&h, "synthetic data"), "a real read is not labelled synthetic");
+    assert!(!has(&h, "demo data"), "a real read is not labelled synthetic");
     assert!(has(&h, "No snapshot saved yet"));
     expand_all(&mut h);
     assert!(has(&h, "AB350M-DS3H-CF"), "{:?}", texts(&h));
@@ -529,8 +631,7 @@ fn screenshots_of_view_states_when_asked() {
     let Some(dir) = std::env::var_os("HYPSICARE_SHOT_DIR") else { return };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for kind in [ThemeKind::Dark, ThemeKind::Light] {
-        let name = if kind == ThemeKind::Dark { "dark" } else { "light" };
+    for (kind, name) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light"), (ThemeKind::Black, "black")] {
         for (case, tall) in [("expanded", true), ("compare", false), ("failed", false)] {
             let view = if case == "failed" {
                 HardwareView::demo_scan_fails(Missing::permission_denied("/sys is hidden"))
@@ -655,10 +756,14 @@ fn a_long_list_scrolls_in_a_box_that_says_so() {
         std::fs::write(&modules, text + &extra).expect("write modules");
         let home = Home::new(true);
         let view = HardwareView::over_fixture(SysRoot::new(root), home.paths.clone());
-        let mut h = harness_with(view, (width, 6000.0), ThemeKind::Dark, false);
-        expand_all(&mut h);
+        // so low that most of the 150 modules do not fit into the box, which is 70 % of the window high
+        let mut h = harness_with(view, (width, 2400.0), ThemeKind::Dark, false);
+        // only the section with the long list, or it would be below the window's edge
+        h.get_by_label("Collapse all").click();
+        h.run_steps(10);
+        h.get_by_label("Kernel, distribution & drivers").click();
         h.run_steps(30);
-        assert!(has_part(&h, "modules: scroll inside the box for more"), "{width}: {:?}", texts(&h));
+        assert!(has(&h, "Scroll inside the box for more"), "{width}: {:?}", texts(&h));
         let over = past_the_sides(&h, f64::from(width));
         assert!(over.is_empty(), "{width}: {over:?}");
         // the box holds the list: the last module is not on screen until the box is scrolled

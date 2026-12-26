@@ -20,16 +20,16 @@ use crate::state::ExportEntry;
 use crate::theme::{self, Tokens};
 use crate::units::format_bytes;
 use crate::widgets::{
-    ConfirmRequest, PasswordPrompt, WidthClass, card, chip, dim, page_header, primary_button, primary_button_enabled,
-    sanitize_inline, section_heading,
+    ConfirmRequest, PasswordPrompt, WidthClass, card, chip, count, dim, page_header, primary_button,
+    primary_button_enabled, sanitize_inline, section_heading,
 };
 use egui::{RichText, Ui};
 use hypsicare_analyze::Scope;
 use hypsicare_analyze::query::SessionSummary;
 use hypsicare_core::{Missing, SessionId};
 use hypsicare_report::{
-    ExportFile, ExportOptions, ExportPreview, ExportResult, ExportScope, Layout, LayoutUsed, MissingItem, Progress,
-    ReportError,
+    ExportFile, ExportOptions, ExportPreview, ExportResult, ExportScope, Layout, LayoutUsed, MissingItem, Phase,
+    Progress, ReportError,
 };
 use parking_lot::Mutex;
 use std::path::{Component, Path, PathBuf};
@@ -317,7 +317,9 @@ const TWO_COLUMNS_MAX: f32 = 2000.0;
 /// Widest the destination field gets.
 const FIELD_MAX: f32 = 640.0;
 /// From this width the file lists are aligned in columns; below it each file is a wrapped line.
-const COLUMNS_FROM: f32 = 820.0;
+const COLUMNS_FROM: f32 = 500.0;
+/// What the columns after a file's path need beside it.
+const VALUE_COLUMNS: f32 = 290.0;
 
 impl Default for ExportView {
     fn default() -> Self {
@@ -438,8 +440,8 @@ impl ExportView {
                 Some(o) => {
                     match &o {
                         Outcome::Done(r) => ctx.toast_ok(format!(
-                            "Exported {} file(s), {} to {}",
-                            r.files.len(),
+                            "Exported {}, {} to {}",
+                            count(r.files.len(), "file", "files"),
                             format_bytes(r.total_bytes as f64),
                             r.dest.display()
                         )),
@@ -522,10 +524,11 @@ impl ExportView {
         let mut go: Option<PathBuf> = None;
         let mut use_dir: Option<PathBuf> = None;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("export-chooser")).show(ui.ctx(), |ui| {
+        let frame = crate::widgets::confirm::dialog_frame(&t);
+        let modal = egui::Modal::new(egui::Id::unique("export-chooser")).frame(frame).show(ui.ctx(), |ui| {
             let screen = ui.ctx().content_rect().size();
             ui.set_width((screen.x - 48.0).min(440.0));
-            ui.label(RichText::new("Choose a folder").text_style(theme::section_style()));
+            ui.label(RichText::new("Choose a folder").text_style(theme::section_style()).strong());
             match (chooser.listing.value(), chooser.listing.error()) {
                 (Some(l), _) => {
                     ui.add(egui::Label::new(RichText::new(l.dir.display().to_string()).monospace()).wrap());
@@ -570,7 +573,7 @@ impl ExportView {
                 }
                 (None, None) => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::widgets::spinner(ui);
                         dim(ui, &t, "Reading the folder\u{2026}");
                     });
                     if ui.button("Cancel").clicked() {
@@ -781,20 +784,16 @@ impl ExportView {
             // side by side where the longest label fits half the card, so that Export stays on screen
             if ui.available_width() >= OPTIONS_SIDE_BY_SIDE_FROM {
                 ui.columns(2, |cols| {
-                    self.include_options(&mut cols[0], narrowed);
-                    self.file_options(&mut cols[1]);
+                    let left = egui::Layout::top_down(egui::Align::Min);
+                    cols[0].with_layout(left, |ui| self.include_options(ui, narrowed));
+                    cols[1].with_layout(left, |ui| self.file_options(ui, t));
                 });
             } else {
                 self.include_options(ui, narrowed);
-                self.file_options(ui);
+                self.file_options(ui, t);
             }
-            if self.redact {
-                dim(
-                    ui,
-                    t,
-                    "Host names, user names, addresses, serial numbers and secrets are replaced by stable placeholders. The policy is the one in Settings > Privacy.",
-                );
-            } else {
+            // the warning takes the card's width; the explanation stands under its box
+            if !self.redact {
                 ui.label(
                     RichText::new(
                         "Redaction is OFF: identifiers are written exactly as recorded. Do not share the files.",
@@ -819,7 +818,7 @@ impl ExportView {
         ui.checkbox(&mut self.include_inventory, "Include the hardware and software inventory");
     }
 
-    fn file_options(&mut self, ui: &mut Ui) {
+    fn file_options(&mut self, ui: &mut Ui, t: &Tokens) {
         ui.horizontal_wrapped(|ui| {
             let name = match self.layout {
                 Layout::Auto => "Automatic",
@@ -833,6 +832,13 @@ impl ExportView {
             });
         });
         ui.checkbox(&mut self.redact, "Redact identifiers (recommended)");
+        if self.redact {
+            dim(
+                ui,
+                t,
+                "Host names, user names, addresses, serial numbers and secrets are replaced by stable placeholders. The policy is the one in Settings > Privacy.",
+            );
+        }
     }
 
     fn destination_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
@@ -890,13 +896,17 @@ impl ExportView {
     /// Step 4: the one button that writes, why it is off, and how far a running export is.
     fn run_card(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens) {
         card(ui, t, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                section_heading(ui, "4. Check and export");
-                let stale = self.wanted != self.started || self.preview.is_loading();
-                if stale && self.wanted.is_some() {
-                    ui.spinner();
-                    dim(ui, t, "updating\u{2026}");
-                }
+            // the row takes its least height from here: as tall as a button, it would set this heading low
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.horizontal_wrapped(|ui| {
+                    section_heading(ui, "4. Check and export");
+                    let stale = self.wanted != self.started || self.preview.is_loading();
+                    if stale && self.wanted.is_some() {
+                        crate::widgets::spinner(ui);
+                        dim(ui, t, "updating\u{2026}");
+                    }
+                });
             });
             let unlisted =
                 self.mode == Mode::Selected && !self.sessions.is_loading() && self.sessions.value().is_none();
@@ -956,12 +966,16 @@ impl ExportView {
             if busy {
                 let p = self.progress.lock().clone();
                 ui.horizontal_wrapped(|ui| {
-                    ui.spinner();
+                    crate::widgets::spinner(ui);
                     ui.label(match p {
                         Some(p) => format!(
-                            "Exporting: {:?}, {} file(s), {} so far",
-                            p.phase,
-                            p.files_done,
+                            "Exporting: {}, {}, {} so far",
+                            match p.phase {
+                                Phase::Preparing => "reading the recordings",
+                                Phase::Rendering => "writing the text",
+                                Phase::Writing => "saving the files",
+                            },
+                            count(p.files_done, "file", "files"),
                             format_bytes(p.bytes_done as f64)
                         ),
                         None => "Exporting: preparing\u{2026}".to_string(),
@@ -1034,8 +1048,8 @@ impl ExportView {
             Outcome::Done(r) => {
                 section_heading(ui, "Exported");
                 ui.label(format!(
-                    "{} file(s), {} written to {}",
-                    r.files.len(),
+                    "{}, {} written to {}",
+                    count(r.files.len(), "file", "files"),
                     format_bytes(r.total_bytes as f64),
                     r.dest.display()
                 ));
@@ -1046,8 +1060,8 @@ impl ExportView {
                 for w in &r.warnings {
                     ui.label(RichText::new(sanitize_inline(w, 300)).color(t.warn));
                 }
-                file_list(ui, "export-result-files", r.files.iter().take(FILES_SHOWN), |ui, f| {
-                    ui.label(format_bytes(f.bytes as f64));
+                file_list(ui, "export-result-files", r.files.iter().take(FILES_SHOWN), |ui, f, columns| {
+                    number(ui, format_bytes(f.bytes as f64), 10, columns);
                     ui.label(RichText::new(f.section.label()).color(t.text_dim));
                     let b = ui.button("Copy path");
                     b.widget_info(|| {
@@ -1059,7 +1073,7 @@ impl ExportView {
                     }
                 });
                 if r.files.len() > FILES_SHOWN {
-                    dim(ui, t, format!("and {} more file(s)", r.files.len() - FILES_SHOWN));
+                    dim(ui, t, format!("and {}", count(r.files.len() - FILES_SHOWN, "more file", "more files")));
                 }
             }
         });
@@ -1070,15 +1084,20 @@ impl ExportView {
 fn preview_summary(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     ui.label(RichText::new(sanitize_inline(&pv.scope_summary, 400)).strong());
     let c = &pv.counts;
-    ui.label(format!(
-        "{} session(s), {} event(s), {} metric series, {} test(s), {} finding(s)",
-        c.sessions, c.events, c.metric_series, c.tests, c.findings
-    ));
+    let kinds = [
+        (c.sessions, "session", "sessions"),
+        (c.events, "event", "events"),
+        (c.metric_series, "metric series", "metric series"),
+        (c.tests, "test", "tests"),
+        (c.findings, "finding", "findings"),
+    ];
+    let held: Vec<String> = kinds.into_iter().filter(|k| k.0 > 0).map(|(n, one, many)| count(n, one, many)).collect();
+    ui.label(if held.is_empty() { "No recorded data in this scope.".to_string() } else { held.join(", ") });
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
-            "About {} in {} file(s), {}",
+            "About {} in {}, {}",
             format_bytes(pv.estimated_bytes as f64),
-            pv.files.len(),
+            count(pv.files.len(), "file", "files"),
             match pv.layout {
                 LayoutUsed::SingleFile => "one Markdown file",
                 LayoutUsed::Directory => "a folder of Markdown files",
@@ -1095,59 +1114,93 @@ fn preview_body(ui: &mut Ui, t: &Tokens, pv: &ExportPreview) {
     egui::CollapsingHeader::new(format!("Files to be written ({})", pv.files.len())).default_open(true).show(
         ui,
         |ui| {
-            file_list(ui, "export-preview-files", pv.files.iter().take(FILES_SHOWN), |ui, f| {
-                ui.label(format_bytes(f.bytes as f64));
+            file_list(ui, "export-preview-files", pv.files.iter().take(FILES_SHOWN), |ui, f, columns| {
+                number(ui, format_bytes(f.bytes as f64), 10, columns);
                 ui.label(RichText::new(f.section.label()).color(t.text_dim));
-                ui.label(RichText::new(format!("{} rows", f.rows)).color(t.text_dim));
+                number(ui, count(f.rows, "row", "rows"), 9, columns);
             });
             if pv.files.len() > FILES_SHOWN {
-                dim(ui, t, format!("and {} more file(s)", pv.files.len() - FILES_SHOWN));
+                dim(ui, t, format!("and {}", count(pv.files.len() - FILES_SHOWN, "more file", "more files")));
             }
         },
     );
     ui.add_space(theme::SPACE);
-    if pv.redaction_enabled {
-        let rows = redaction_rows(pv);
-        if rows.is_empty() {
-            ui.label("Redactions: none were needed in this scope.");
-        } else {
-            ui.label(RichText::new(format!("Redactions ({} replacements)", pv.redactions.total())).strong());
+    let rows = if pv.redaction_enabled { redaction_rows(pv) } else { Vec::new() };
+    if !pv.redaction_enabled {
+        ui.label(RichText::new("Redactions: OFF").color(t.crit));
+    } else if rows.is_empty() {
+        ui.label("Redactions: none were needed in this scope.");
+    } else {
+        // folds and is indented like its two neighbours
+        let title = format!("Redactions ({})", count(pv.redactions.total(), "replacement", "replacements"));
+        egui::CollapsingHeader::new(title).id_salt("export-redactions").default_open(true).show(ui, |ui| {
             egui::Grid::new("export-preview-redactions").num_columns(3).spacing([16.0, 3.0]).show(ui, |ui| {
                 for (label, occurrences, unique) in rows {
                     ui.label(label);
-                    ui.label(format!("{occurrences}"));
-                    ui.label(RichText::new(format!("{unique} distinct")).color(t.text_dim));
+                    ui.label(RichText::new(format!("{occurrences:>6}")).monospace());
+                    ui.label(RichText::new(format!("{unique:>6} distinct")).monospace().color(t.text_dim));
                     ui.end_row();
                 }
             });
-        }
-    } else {
-        ui.label(RichText::new("Redactions: OFF").color(t.crit));
+        });
     }
     ui.add_space(theme::SPACE);
     missing_list(ui, t, &pv.missing);
 }
 
-/// Files with their values (drawn by `values`, one widget per column): aligned columns when there is room,
-/// otherwise the path on its own wrapped line with the values under it.
+/// A number in a column: monospace and padded to `width` characters, so that the digits line up at the right.
+fn number(ui: &mut Ui, text: String, width: usize, columns: bool) {
+    let text = if columns { format!("{text:>width$}") } else { text };
+    ui.label(RichText::new(text).monospace());
+}
+
+/// `text` with its middle left out where it is longer than `max` characters: the folder and the file name stay.
+fn middle_cut(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let head: String = text.chars().take(keep / 2).collect();
+    let tail: String = text.chars().skip(n - (keep - keep / 2)).collect();
+    format!("{head}\u{2026}{tail}")
+}
+
+/// Files with their values (drawn by `values`, one widget per column; its last argument says whether they stand
+/// in columns): aligned columns when there is room, a long path cut in the middle; otherwise the path on its own
+/// wrapped line with the values under it.
 fn file_list<'a>(
     ui: &mut Ui,
     id: &str,
     files: impl Iterator<Item = &'a ExportFile>,
-    mut values: impl FnMut(&mut Ui, &'a ExportFile),
+    mut values: impl FnMut(&mut Ui, &'a ExportFile, bool),
 ) {
-    let path = |f: &ExportFile| RichText::new(sanitize_inline(&f.path, 80)).monospace();
-    if ui.available_width() < COLUMNS_FROM {
+    let mono = |text: String| RichText::new(text).monospace();
+    let room = ui.available_width();
+    if room < COLUMNS_FROM {
         for f in files {
-            ui.add(egui::Label::new(path(f)).wrap());
-            ui.horizontal_wrapped(|ui| values(ui, f));
+            ui.scope(|ui| {
+                // the two lines of a file stand closer than the files
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.add(egui::Label::new(mono(sanitize_inline(&f.path, 80))).wrap());
+                ui.horizontal_wrapped(|ui| values(ui, f, false));
+            });
             ui.add_space(theme::SPACE);
         }
     } else {
+        let letter = crate::widgets::text_width(ui, "0", &egui::TextStyle::Monospace).max(1.0);
+        let most = (((room - VALUE_COLUMNS) / letter) as usize).max(16);
         egui::Grid::new(id).num_columns(4).spacing([16.0, 3.0]).show(ui, |ui| {
             for f in files {
-                ui.label(path(f));
-                values(ui, f);
+                let whole = sanitize_inline(&f.path, 200);
+                let shown = middle_cut(&whole, most);
+                let cut = shown != whole;
+                let path = ui.add(egui::Label::new(mono(shown)).extend());
+                if cut {
+                    path.on_hover_text(whole);
+                }
+                values(ui, f, true);
                 ui.end_row();
             }
         });

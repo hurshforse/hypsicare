@@ -37,6 +37,11 @@ pub(crate) fn uptime_ns(boot_ns: u64) -> String {
     format!("up {h:02}:{m:02}:{:02}.{:03}", rem / 1000, rem % 1000)
 }
 
+/// `1 gap`, `3 gaps`: a number with the words that fit it.
+pub(crate) fn counted<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == N::from(1) { one } else { many })
+}
+
 /// `1h 02m 03.456s` style duration; negative durations keep their sign.
 pub(crate) fn duration_ms(ms: i64) -> String {
     let sign = if ms < 0 { "-" } else { "" };

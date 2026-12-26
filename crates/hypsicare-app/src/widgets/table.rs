@@ -7,7 +7,7 @@
 
 use crate::theme;
 use crate::widgets::row_keys;
-use egui::{Align, Layout, RichText, Sense, Ui};
+use egui::{Align, Color32, Layout, RichText, Sense, Stroke, Ui};
 use egui_extras::{Column as XColumn, TableBuilder};
 use std::cmp::Ordering;
 
@@ -295,6 +295,8 @@ impl<R> VirtualTable<R> {
         // Selectable label text would swallow the click that picks a row; restored below.
         let selectable = ui.style().interaction.selectable_labels;
         ui.style_mut().interaction.selectable_labels = false;
+        // the line between two columns shows only under the pointer; its width still counts. Restored below, too.
+        let resize_line = ui.visuals_mut().table.resize_stroke.replace(Stroke::new(1.0, Color32::TRANSPARENT));
         // what a column takes besides its own width: the cell margins and the line that separates it (the
         // table ignores the item spacing)
         let lines = ui.visuals().table.column_stroke.width.max(ui.visuals().table_resize_stroke().width);
@@ -419,7 +421,9 @@ impl<R> VirtualTable<R> {
                                 Some((s, false)) if s == i => " (desc)",
                                 _ => "",
                             };
-                            let text = RichText::new(format!("{}{arrow}", c.title)).strong().color(t.text_dim);
+                            let text = RichText::new(format!("{}{arrow}", c.title))
+                                .size(theme::SIZE_CAPTION)
+                                .color(t.text_dim);
                             let r = if c.cmp.is_some() {
                                 ui.add(egui::Button::new(text).frame(false))
                             } else {
@@ -478,6 +482,7 @@ impl<R> VirtualTable<R> {
         let remember = Remembered { room: room_now, shown, assigned, dragged: dragged || dragged_now };
         ui.data_mut(|d| d.insert_temp(seen, remember));
         ui.style_mut().interaction.selectable_labels = selectable;
+        ui.visuals_mut().table.resize_stroke = resize_line;
         out
     }
 }
@@ -629,6 +634,39 @@ mod tests {
         h.set_size(egui::vec2(600.0, 200.0));
         h.run_steps(3);
         assert!(x(&h) > narrow + 30.0, "the second column grew: {narrow} then {}", x(&h));
+    }
+
+    #[test]
+    fn the_line_between_columns_shows_only_under_the_pointer() {
+        let mut t = table(3);
+        let mut st = TableState::default();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 160.0)).build_ui(|ui| {
+            theme::Theme::dark().apply(ui.ctx());
+            let before = ui.visuals().table.resize_stroke;
+            t.show(ui, "lines", &mut st);
+            assert_eq!(ui.visuals().table.resize_stroke, before, "what follows the table keeps its look");
+        });
+        h.run_steps(3);
+        let lines = |h: &egui_kittest::Harness<'_>| -> Vec<f32> {
+            let upright = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x && b.y - a.y > 40.0 => Some(a.x),
+                _ => None,
+            };
+            h.output().shapes.iter().filter_map(upright).collect()
+        };
+        assert!(lines(&h).is_empty(), "{:?}", lines(&h));
+        let edge = egui_kittest::kittest::Queryable::get_by_label(&h, "proc-1").rect().min.x;
+        for x in 0..300 {
+            h.hover_at(egui::pos2(x as f32, 60.0));
+            h.run_steps(1);
+            if h.output().platform_output.cursor_icon == egui::CursorIcon::ResizeColumn {
+                assert!(x as f32 > edge);
+                h.run_steps(20);
+                assert_eq!(lines(&h).len(), 1, "the handle under the pointer shows its line");
+                return;
+            }
+        }
+        panic!("no resize handle found");
     }
 
     #[test]

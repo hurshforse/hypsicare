@@ -10,11 +10,16 @@
 //!
 //! Struct layouts and error codes were taken from the system `nvml.h` (NVML API 13); symbols that may be missing
 //! on older or newer drivers are resolved optionally and then report `Unsupported`.
+//!
+//! Most queries take microseconds. The ones that ask the GPU's own processor (fan speed, violation times, process
+//! lists) busy-wait for milliseconds, so where the driver offers the same number or list in a cheaper way that is
+//! used, after checking that it really is the same.
 #![allow(unsafe_code)]
 
 use hypsicare_core::{Missing, Reading, Unavailable};
 use libloading::Library;
-use std::ffi::{c_char, c_int, c_uint, c_ulonglong, c_void};
+use std::cell::Cell;
+use std::ffi::{c_char, c_int, c_longlong, c_uint, c_ulonglong, c_void};
 
 /// Library names tried, in order, by [`NvmlLib::load_default`].
 pub const DEFAULT_LIBRARY_NAMES: [&str; 2] = ["libnvidia-ml.so.1", "libnvidia-ml.so"];
@@ -64,6 +69,8 @@ pub enum NvmlProcessKind {
     Compute,
     /// Graphics context.
     Graphics,
+    /// Any kind: the driver listed all processes together.
+    Unspecified,
 }
 
 /// A process with a context on a GPU.
@@ -180,7 +187,50 @@ struct RawPciInfo {
     bus_id: [c_char; 32],
 }
 
+/// `nvmlFieldValue_t`; the value is a union of 8 bytes, read here only as an `unsigned long long`.
+#[repr(C)]
+struct RawFieldValue {
+    field_id: c_uint,
+    scope_id: c_uint,
+    timestamp: c_longlong,
+    latency_usec: c_longlong,
+    value_type: c_uint,
+    nvml_return: NvmlReturn,
+    value: c_ulonglong,
+}
+
+/// `nvmlProcessDetail_v1_t`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawProcessDetail {
+    pid: c_uint,
+    used_gpu_memory: c_ulonglong,
+    gpu_instance_id: c_uint,
+    compute_instance_id: c_uint,
+    protected_memory: c_ulonglong,
+}
+
+/// `nvmlProcessDetailList_v1_t`.
+#[repr(C)]
+struct RawProcessDetailList {
+    version: c_uint,
+    mode: c_uint,
+    count: c_uint,
+    entries: *mut RawProcessDetail,
+}
+
+/// `NVML_FI_DEV_PERF_POLICY_POWER`.
+const FIELD_POWER_VIOLATION: c_uint = 74;
+/// `NVML_VALUE_TYPE_UNSIGNED_LONG_LONG`.
+const VALUE_TYPE_U64: c_uint = 3;
+/// `NVML_PROCESS_MODE_ALL`.
+const PROCESS_MODE_ALL: c_uint = 3;
+/// `nvmlProcessDetailList_v1`: size of the structure and its version.
+const PROCESS_DETAIL_LIST_V1: c_uint = std::mem::size_of::<RawProcessDetailList>() as c_uint | (1 << 24);
+
 const NVML_VALUE_NOT_AVAILABLE: c_ulonglong = c_ulonglong::MAX;
+/// Entries the first process query has room for. Too few would make every query run twice.
+const TYPICAL_PROCESSES: usize = 128;
 const MAX_PROCESSES: usize = 4096;
 
 type FnInit = unsafe extern "C" fn() -> NvmlReturn;
@@ -196,6 +246,8 @@ type FnUtil = unsafe extern "C" fn(RawDevice, *mut RawUtilization) -> NvmlReturn
 type FnMem = unsafe extern "C" fn(RawDevice, *mut RawMemory) -> NvmlReturn;
 type FnViol = unsafe extern "C" fn(RawDevice, c_uint, *mut RawViolationTime) -> NvmlReturn;
 type FnProcs = unsafe extern "C" fn(RawDevice, *mut c_uint, *mut RawProcessInfo) -> NvmlReturn;
+type FnProcDetail = unsafe extern "C" fn(RawDevice, *mut RawProcessDetailList) -> NvmlReturn;
+type FnFields = unsafe extern "C" fn(RawDevice, c_int, *mut RawFieldValue) -> NvmlReturn;
 type FnPci = unsafe extern "C" fn(RawDevice, *mut RawPciInfo) -> NvmlReturn;
 
 /// Resolved entry points. Required ones are plain function pointers, the rest are optional.
@@ -216,6 +268,8 @@ struct Fns {
     clock: Option<FnClock>,
     throttle: Option<FnDevU64>,
     violation: Option<FnViol>,
+    fields: Option<FnFields>,
+    all_procs: Option<FnProcDetail>,
     compute_procs: Option<FnProcs>,
     graphics_procs: Option<FnProcs>,
     vbios: Option<FnDevStr>,
@@ -226,6 +280,10 @@ struct Fns {
 pub struct NvmlLib {
     f: Fns,
     handles: Vec<usize>,
+    /// Per device: whether field 74 was found to be the power violation time (`None`: not compared yet).
+    power_field: Vec<Cell<Option<bool>>>,
+    /// The driver can list all processes in one query.
+    one_process_list: Cell<bool>,
     // Declared last: dropped after `Drop::drop` has called `nvmlShutdown`, so no function pointer outlives it.
     _lib: Library,
 }
@@ -340,6 +398,8 @@ impl NvmlLib {
                 throttle: sym::<FnDevU64>(&lib, b"nvmlDeviceGetCurrentClocksEventReasons\0")
                     .or_else(|| sym::<FnDevU64>(&lib, b"nvmlDeviceGetCurrentClocksThrottleReasons\0")),
                 violation: sym(&lib, b"nvmlDeviceGetViolationStatus\0"),
+                fields: sym(&lib, b"nvmlDeviceGetFieldValues\0"),
+                all_procs: sym(&lib, b"nvmlDeviceGetRunningProcessDetailList\0"),
                 compute_procs: sym::<FnProcs>(&lib, b"nvmlDeviceGetComputeRunningProcesses_v3\0")
                     .or_else(|| sym::<FnProcs>(&lib, b"nvmlDeviceGetComputeRunningProcesses_v2\0")),
                 graphics_procs: sym::<FnProcs>(&lib, b"nvmlDeviceGetGraphicsRunningProcesses_v3\0")
@@ -350,7 +410,8 @@ impl NvmlLib {
         };
         // SAFETY: `init` is `nvmlInit_v2`, which takes no arguments.
         check(unsafe { init() }, "init")?;
-        let mut me = Self { f, handles: Vec::new(), _lib: lib };
+        let one_process_list = Cell::new(f.all_procs.is_some());
+        let mut me = Self { f, handles: Vec::new(), power_field: Vec::new(), one_process_list, _lib: lib };
         let mut n: c_uint = 0;
         // SAFETY: `n` is a valid out-pointer for the duration of the call.
         check(unsafe { (me.f.count)(&mut n) }, "device count")?; // Drop shuts NVML down on error
@@ -359,6 +420,7 @@ impl NvmlLib {
             // SAFETY: `h` is a valid out-pointer; `i < n` as NVML just reported.
             if unsafe { (me.f.handle)(i, &mut h) } == 0 {
                 me.handles.push(h as usize);
+                me.power_field.push(Cell::new(None));
             }
         }
         Ok(me)
@@ -406,7 +468,7 @@ impl NvmlLib {
             Ok(d) => d,
             Err(m) => return Reading::Unavailable(m),
         };
-        let mut cap: usize = 32;
+        let mut cap = TYPICAL_PROCESSES;
         for _ in 0..4 {
             let mut buf =
                 vec![RawProcessInfo { pid: 0, used_gpu_memory: 0, gpu_instance_id: 0, compute_instance_id: 0 }; cap];
@@ -434,6 +496,119 @@ impl NvmlLib {
         }
         Reading::Unavailable(Missing::error(format!("nvml {what}: process list kept changing size")))
     }
+
+    /// All processes in one query (half the time of the two lists). `None`: this driver has no such query.
+    fn all_procs(&self, index: usize) -> Option<Reading<Vec<NvmlProcess>>> {
+        const WHAT: &str = "process list";
+        let f = self.f.all_procs.filter(|_| self.one_process_list.get())?;
+        let dev = match self.dev(index, WHAT) {
+            Ok(d) => d,
+            Err(m) => return Some(Reading::Unavailable(m)),
+        };
+        let none = RawProcessDetail {
+            pid: 0,
+            used_gpu_memory: 0,
+            gpu_instance_id: 0,
+            compute_instance_id: 0,
+            protected_memory: 0,
+        };
+        let mut cap = TYPICAL_PROCESSES;
+        for _ in 0..4 {
+            let mut buf = vec![none; cap];
+            let mut list = RawProcessDetailList {
+                version: PROCESS_DETAIL_LIST_V1,
+                mode: PROCESS_MODE_ALL,
+                count: cap as c_uint,
+                entries: buf.as_mut_ptr(),
+            };
+            // SAFETY: `list` matches `nvmlProcessDetailList_v1_t` and says so in `version`; `entries` points to
+            // `count` initialised entries; both outlive the call.
+            let rc = unsafe { f(dev, &mut list) };
+            let count = list.count as usize;
+            match rc {
+                0 => return Some(Reading::Value(processes_of(&buf[..count.min(cap)]))),
+                // INSUFFICIENT_SIZE, see `procs`
+                7 => cap = (count + 8).min(MAX_PROCESSES),
+                // a lost GPU is a fault whichever way it is asked
+                15 | 16 => return Some(Reading::Unavailable(map_error(rc, WHAT))),
+                _ => {
+                    self.one_process_list.set(false);
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// `nvmlDeviceGetFieldValues` for one field that holds an `unsigned long long`.
+    fn field_u64(&self, dev: RawDevice, field_id: c_uint) -> Option<u64> {
+        let f = self.f.fields?;
+        let mut v = RawFieldValue {
+            field_id,
+            scope_id: 0,
+            timestamp: 0,
+            latency_usec: 0,
+            value_type: 0,
+            nvml_return: 0,
+            value: 0,
+        };
+        // SAFETY: `v` matches `nvmlFieldValue_t` and is one valid entry, as the count says.
+        let rc = unsafe { f(dev, 1, &mut v) };
+        (rc == 0 && v.nvml_return == 0 && v.value_type == VALUE_TYPE_U64).then_some(v.value)
+    }
+
+    fn violation_call(&self, index: usize, policy: NvmlPolicy) -> Reading<u64> {
+        let Some(f) = self.f.violation else { return Reading::Unavailable(unsupported("violation status")) };
+        let dev = match self.dev(index, "violation status") {
+            Ok(d) => d,
+            Err(m) => return Reading::Unavailable(m),
+        };
+        let p: c_uint = match policy {
+            NvmlPolicy::Power => 0,
+            NvmlPolicy::Thermal => 1,
+        };
+        let mut t = RawViolationTime { reference_time: 0, violation_time: 0 };
+        // SAFETY: `p` is a valid `nvmlPerfPolicyType_t`; `t` matches `nvmlViolationTime_t`.
+        check(unsafe { f(dev, p, &mut t) }, "violation status").map(|()| t.violation_time).into()
+    }
+}
+
+/// The processes that use the GPU. One that holds no memory has no context on it: programs that only watch the GPU
+/// (this one, for example) are listed like that.
+fn processes_of(list: &[RawProcessDetail]) -> Vec<NvmlProcess> {
+    list.iter()
+        .filter(|p| p.used_gpu_memory != 0)
+        .map(|p| NvmlProcess {
+            pid: p.pid,
+            vram_bytes: (p.used_gpu_memory != NVML_VALUE_NOT_AVAILABLE).then_some(p.used_gpu_memory),
+            kind: NvmlProcessKind::Unspecified,
+        })
+        .collect()
+}
+
+/// The power violation time: `field` once it is known to be the counter that `call` reads, else what `call` says (a
+/// zero proves nothing, so a GPU that was never held back keeps using the call).
+fn power_violation(
+    known: &Cell<Option<bool>>,
+    field: Option<u64>,
+    call: impl FnOnce() -> Reading<u64>,
+) -> Reading<u64> {
+    if let (Some(ns), Some(true)) = (field, known.get()) {
+        return Reading::Value(ns);
+    }
+    let call = call();
+    if let (Some(field), Reading::Value(call)) = (field, &call) {
+        known.set(same_counter(field, *call));
+    }
+    call
+}
+
+/// Compares the power violation time read as a field with the one the older call gave right after it. `None` when it
+/// is too short to tell a different unit from the time between the two reads.
+fn same_counter(field_ns: u64, call_ns: u64) -> Option<bool> {
+    const ENOUGH_NS: u64 = 10_000_000_000;
+    const BETWEEN_READS_NS: u64 = 100_000_000;
+    (call_ns >= ENOUGH_NS).then(|| call_ns.abs_diff(field_ns) <= BETWEEN_READS_NS)
 }
 
 impl Drop for NvmlLib {
@@ -565,21 +740,19 @@ impl Nvml for NvmlLib {
     }
 
     fn violation_ns(&self, index: usize, policy: NvmlPolicy) -> Reading<u64> {
-        let Some(f) = self.f.violation else { return Reading::Unavailable(unsupported("violation status")) };
-        let dev = match self.dev(index, "violation status") {
-            Ok(d) => d,
-            Err(m) => return Reading::Unavailable(m),
-        };
-        let p: c_uint = match policy {
-            NvmlPolicy::Power => 0,
-            NvmlPolicy::Thermal => 1,
-        };
-        let mut t = RawViolationTime { reference_time: 0, violation_time: 0 };
-        // SAFETY: `p` is a valid `nvmlPerfPolicyType_t`; `t` matches `nvmlViolationTime_t`.
-        check(unsafe { f(dev, p, &mut t) }, "violation status").map(|()| t.violation_time).into()
+        // The driver keeps the power counter itself and answers in microseconds when it is read as a field; the call
+        // for it takes milliseconds. (There is no such shortcut for the thermal one: its field asks the GPU too, and
+        // the one `nvml.h` suggests instead counts something else.)
+        let known = self.power_field.get(index).filter(|_| policy == NvmlPolicy::Power);
+        let Some(known) = known.filter(|k| k.get() != Some(false)) else { return self.violation_call(index, policy) };
+        let field = self.dev(index, "violation status").ok().and_then(|d| self.field_u64(d, FIELD_POWER_VIOLATION));
+        power_violation(known, field, || self.violation_call(index, policy))
     }
 
     fn processes(&self, index: usize) -> Reading<Vec<NvmlProcess>> {
+        if let Some(all) = self.all_procs(index) {
+            return all;
+        }
         let compute = self.procs(index, self.f.compute_procs, NvmlProcessKind::Compute, "compute processes");
         let graphics = self.procs(index, self.f.graphics_procs, NvmlProcessKind::Graphics, "graphics processes");
         match (compute, graphics) {
@@ -652,5 +825,53 @@ mod tests {
         assert_eq!(std::mem::size_of::<RawUtilization>(), 8);
         assert_eq!(std::mem::size_of::<RawViolationTime>(), 16);
         assert_eq!(std::mem::size_of::<RawPciInfo>(), 16 + 20 + 32);
+        assert_eq!(std::mem::size_of::<RawFieldValue>(), 40);
+        assert_eq!(std::mem::offset_of!(RawFieldValue, value), 32);
+        assert_eq!(std::mem::size_of::<RawProcessDetail>(), 32);
+        assert_eq!(std::mem::offset_of!(RawProcessDetail, protected_memory), 24);
+        assert_eq!(std::mem::size_of::<RawProcessDetailList>(), 24);
+        assert_eq!(PROCESS_DETAIL_LIST_V1, 0x0100_0018);
+    }
+
+    #[test]
+    fn a_process_without_memory_only_watches_the_gpu() {
+        let p = |pid, used_gpu_memory| RawProcessDetail {
+            pid,
+            used_gpu_memory,
+            gpu_instance_id: u32::MAX,
+            compute_instance_id: u32::MAX,
+            protected_memory: 0,
+        };
+        let v = processes_of(&[p(1, 4096), p(2, 0), p(3, NVML_VALUE_NOT_AVAILABLE)]);
+        assert_eq!(v.iter().map(|p| (p.pid, p.vram_bytes)).collect::<Vec<_>>(), [(1, Some(4096)), (3, None)]);
+    }
+
+    #[test]
+    fn the_power_field_is_used_only_when_it_is_the_same_counter() {
+        const MIN: u64 = 60_000_000_000;
+        assert_eq!(same_counter(MIN, MIN), Some(true));
+        assert_eq!(same_counter(MIN, MIN + 5_000_000), Some(true), "it ran on between the two reads");
+        assert_eq!(same_counter(MIN / 1000, MIN), Some(false), "microseconds");
+        assert_eq!(same_counter(0, MIN), Some(false));
+        assert_eq!(same_counter(50_000, 50_000_000), None, "too early to tell");
+    }
+
+    #[test]
+    fn the_power_field_is_never_believed_unchecked() {
+        const MIN: u64 = 60_000_000_000;
+        let not_asked = || -> Reading<u64> { panic!("the slow call is not needed any more") };
+        // a zero from the field hides neither a value nor a reason
+        let known = Cell::new(None);
+        let refused = Reading::Unavailable(unsupported("violation status"));
+        assert_eq!(power_violation(&known, Some(0), || refused.clone()), refused);
+        assert_eq!(power_violation(&known, Some(0), || Reading::Value(0)), Reading::Value(0));
+        assert_eq!(known.get(), None);
+        assert_eq!(power_violation(&known, Some(0), || Reading::Value(MIN)), Reading::Value(MIN));
+        assert_eq!(known.get(), Some(false));
+        // the same counter replaces the call from the second read on, and the call is back when the field fails
+        let known = Cell::new(None);
+        assert_eq!(power_violation(&known, Some(MIN), || Reading::Value(MIN + 7)), Reading::Value(MIN + 7));
+        assert_eq!(power_violation(&known, Some(MIN + 9), not_asked), Reading::Value(MIN + 9));
+        assert_eq!(power_violation(&known, None, || Reading::Value(MIN + 11)), Reading::Value(MIN + 11));
     }
 }

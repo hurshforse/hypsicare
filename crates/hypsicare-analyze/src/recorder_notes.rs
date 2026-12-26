@@ -53,8 +53,8 @@ impl RecorderNotes {
         if let Some(first) = self.clock_steps.first() {
             let msg: String = crate::trust::keep(&first.message);
             out.push(format!(
-                "the wall clock was stepped {} time(s) in this {what} (first at {}: {}); records are kept in the order they were written, but wall-clock times on either side of a step do not line up, so windows, offsets and gaps near a step can be wrong",
-                self.clock_steps.len(),
+                "the wall clock was stepped {} in this {what} (first at {}: {}); records are kept in the order they were written, but wall-clock times on either side of a step do not line up, so windows, offsets and gaps near a step can be wrong",
+                crate::counted(self.clock_steps.len(), "time", "times"),
                 hypsicare_core::time::format_rfc3339_ms(first.ts.wall_ms),
                 msg.replace(['\n', '\r'], " ")
             ));

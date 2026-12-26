@@ -15,8 +15,8 @@ No inventory, service or metric change was found in the analysed window.
 ### Question 2: which measurements and events support it?
 
 - **Out-of-memory kills** — Suspected · severity critical · near the incident · id `out-of-memory`
-  - Summary: the kernel killed a process because memory ran out: 1 report(s) between 2025-10-09T09:54:50.000Z and 2025-10-09T09:54:50.000Z. This is what the log says happened; it does not by itself show which part is at fault.
-  - Evidence: 1 matching log event(s)
+  - Summary: the kernel killed a process because memory ran out: 1 report between 2025-10-09T09:54:50.000Z and 2025-10-09T09:54:50.000Z. This is what the log says happened; it does not by itself show which part is at fault.
+  - Evidence: 1 matching log event
     - [S2-E000001](events-001.md#session-s2-events-001) `journal: 20251009T085322Z-00000002-1760003690000`
   - Next test: ram.pattern
 
@@ -28,7 +28,7 @@ Candidate explanations, strongest first:
 
 ### Question 3: what is missing or inconclusive?
 
-- 1 metric(s) have data in fewer than three earlier boots and were not compared with earlier sessions
+- 1 metric has data in fewer than three earlier boots and was not compared with earlier sessions
 - no pair of inventory snapshots is available, so hardware, driver and firmware changes could not be compared
 - only events the recorder stored were examined; the system journal itself was not consulted here
 - the boot has less than a minute of data before the analysed window, so there is no baseline to compare with

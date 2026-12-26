@@ -189,7 +189,7 @@ fn shots(out: &Path, all_themes: bool) -> Result<Vec<Value>> {
     let home = tempfile::tempdir_in(util::repo_target())?;
     let logdir = evidence_dir().join("logs");
     let mut recs = Vec::new();
-    let themes: &[&str] = if all_themes { &["dark", "light"] } else { &["dark"] };
+    let themes: &[&str] = if all_themes { &["dark", "light", "black"] } else { &["dark"] };
     for view in view_slugs(&bin)? {
         for theme in themes {
             let png = out.join(format!("{view}-{theme}.png"));

@@ -3,10 +3,13 @@
 //! They only compose the shared widgets: cards, toggle chips, a copyable command block and a key/value
 //! line. Colours always come from the theme tokens.
 
+use super::super::ViewCtx;
+use crate::nav::EvidenceTarget;
 use crate::theme::{self, Theme, Tokens};
-use crate::widgets::{chip, sanitize_inline};
-use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Stroke, Ui};
-use hypsicare_core::Severity;
+use crate::units::format_utc_clock;
+use crate::widgets::{caption, chip, sanitize_inline, severity_dot};
+use egui::{Button, Color32, CornerRadius, Frame, Margin, Response, RichText, Stroke, Ui};
+use hypsicare_core::{Event, EventOrigin, Severity};
 
 pub(in crate::views) use crate::widgets::card;
 
@@ -24,8 +27,21 @@ pub(in crate::views) fn notice<R>(ui: &mut Ui, color: Color32, add: impl FnOnce(
         .inner
 }
 
+/// Says that the page shows an earlier result because reading it again failed.
+pub(in crate::views) fn earlier_result(ui: &mut Ui, t: &Tokens, why: &hypsicare_core::Missing) {
+    let text =
+        format!("This is the earlier result. Reading it again failed: {}", sanitize_inline(&why.to_string(), 240));
+    notice(ui, t.warn, |ui| ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap()));
+}
+
 /// A filter chip that toggles. `count` is shown in brackets when present. Check `clicked()` on the result.
 pub(in crate::views) fn toggle_chip(ui: &mut Ui, t: &Tokens, label: &str, on: bool, count: Option<usize>) -> Response {
+    ui.add(toggle_button(t, label, on, count))
+}
+
+/// The button of a [`toggle_chip`], for `add_enabled`: a filter does nothing until there is something to filter.
+/// `count` is `None` then, never a made-up zero.
+pub(in crate::views) fn toggle_button(t: &Tokens, label: &str, on: bool, count: Option<usize>) -> Button<'static> {
     let text = match count {
         Some(n) => format!("{label} ({n})"),
         None => label.to_string(),
@@ -33,13 +49,53 @@ pub(in crate::views) fn toggle_chip(ui: &mut Ui, t: &Tokens, label: &str, on: bo
     let color = if on { t.accent } else { t.text_dim };
     let fill = if on { Theme::alpha(t.accent, 36) } else { Color32::TRANSPARENT };
     let stroke = Stroke::new(1.0, if on { t.accent } else { t.line_control });
-    ui.add(
-        egui::Button::new(RichText::new(text).color(color).size(theme::SIZE_CAPTION + 0.5))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(10))
-            .min_size(egui::vec2(0.0, 22.0)),
-    )
+    Button::new(RichText::new(text).color(color).size(theme::SIZE_CAPTION + 0.5))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .min_size(egui::vec2(0.0, 22.0))
+}
+
+/// The spinner of a page header, drawn while a list that is on screen is read again. Its place is always taken,
+/// so that the header does not move when a refresh starts.
+pub(in crate::views) fn refresh_spinner(ui: &mut Ui, reading: bool) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    if reading {
+        ui.put(r, crate::widgets::spinner_sized(14.0));
+    }
+}
+
+/// Said above the details of something that the search or a filter took out of the list beside them.
+pub(in crate::views) fn hidden_note(ui: &mut Ui) {
+    caption(ui, "Not in the filtered list.");
+}
+
+/// One event of a details panel: when it was and the way to it, with the message below, so that nothing squeezes
+/// the link in a narrow panel. `event` is `None` when the log no longer has it.
+pub(in crate::views) fn event_line(ui: &mut Ui, ctx: &mut ViewCtx<'_>, origin: &EventOrigin, event: Option<&Event>) {
+    let t = ctx.tokens();
+    ui.horizontal(|ui| {
+        if let Some(e) = event {
+            severity_dot(ui, e.severity);
+            ui.label(
+                RichText::new(format!("{} UTC", format_utc_clock(e.ts.wall_ms)))
+                    .monospace()
+                    .color(t.text_dim)
+                    .size(theme::SIZE_CAPTION),
+            );
+        }
+        ctx.evidence_link(ui, "Open event", &EvidenceTarget::Event(origin.clone()));
+    });
+    match event {
+        Some(e) => {
+            let text = RichText::new(sanitize_inline(&e.message, 140)).size(theme::SIZE_CAPTION + 0.5);
+            ui.add(egui::Label::new(text).wrap());
+        }
+        None => {
+            caption(ui, "This event is no longer in the log.");
+        }
+    }
+    ui.add_space(theme::SPACE);
 }
 
 /// The exact command in a monospace block with a Copy button. Nothing here runs anything.
@@ -58,18 +114,56 @@ pub(in crate::views) fn command_block(ui: &mut Ui, t: &Tokens, command: &str) {
         });
 }
 
-/// One `key  value` line; `value` draws the right-hand side.
+/// The least width of the label column of a [`kv`] line, so that the values under each other start in one column.
+const KEY_COLUMN: f32 = 96.0;
+/// The height of a one-line [`kv`] line, with the space below it.
+const KV_LINE: f32 = 22.0;
+
+/// One `key  value` line; `value` draws the right-hand side, which wraps in its own column.
 pub(in crate::views) fn kv(ui: &mut Ui, t: &Tokens, key: &str, value: impl FnOnce(&mut Ui)) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(key).color(t.text_faint).size(theme::SIZE_CAPTION));
-        value(ui);
-    });
+    kv_line(ui, t, key, false, value);
 }
 
-/// `key  text` with a plain text value (sanitised, bounded).
+/// [`kv`], with the value on a line of its own if `below`.
+fn kv_line(ui: &mut Ui, t: &Tokens, key: &str, below: bool, value: impl FnOnce(&mut Ui)) {
+    let spacing = ui.spacing().clone();
+    // read by the lines laid out here; what the value draws keeps the size of controls
+    ui.spacing_mut().interact_size.y = KV_LINE - theme::SPACE;
+    ui.spacing_mut().item_spacing.y = theme::SPACE;
+    let label = |ui: &mut Ui| {
+        ui.add(egui::Label::new(RichText::new(key).color(t.text_faint).size(theme::SIZE_CAPTION)));
+    };
+    let value = |ui: &mut Ui| {
+        ui.spacing_mut().interact_size.y = spacing.interact_size.y;
+        value(ui);
+    };
+    if below {
+        label(ui);
+        ui.horizontal_wrapped(value);
+    } else {
+        ui.horizontal(|ui| {
+            let start = ui.cursor().min.x;
+            label(ui);
+            // a label wider than the column pushes its value on
+            let next = start + KEY_COLUMN + spacing.item_spacing.x;
+            ui.add_space((next - ui.cursor().min.x).max(0.0));
+            ui.horizontal_wrapped(value);
+        });
+    }
+    ui.spacing_mut().interact_size.y = spacing.interact_size.y;
+    ui.spacing_mut().item_spacing.y = spacing.item_spacing.y;
+}
+
+/// `key  text` with a plain text value (sanitised, bounded). A value that is too long for the column but not for
+/// the whole width, or that has no place to wrap (a path), gets a line of its own.
 pub(in crate::views) fn kv_text(ui: &mut Ui, t: &Tokens, key: &str, text: &str, max: usize) {
-    kv(ui, t, key, |ui| {
-        ui.add(egui::Label::new(RichText::new(sanitize_inline(text, max)).color(t.text)).wrap());
+    let text = sanitize_inline(text, max);
+    let width = |s: &str| crate::widgets::text_width(ui, s, &egui::TextStyle::Body);
+    let (all, whole) = (ui.available_width(), width(&text));
+    let column = all - KEY_COLUMN - ui.spacing().item_spacing.x;
+    let below = whole > column && (whole <= all || text.split(' ').any(|word| width(word) > column));
+    kv_line(ui, t, key, below, |ui| {
+        ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap());
     });
 }
 

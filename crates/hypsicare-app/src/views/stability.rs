@@ -25,9 +25,9 @@ use crate::theme::{self, SeriesKind, Tokens};
 use crate::units::{UnitPrefs, format_bytes, format_seconds, format_utc_clock};
 use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, XLabels, YAxis};
 use crate::widgets::{
-    ConfirmRequest, PasswordPrompt, StateHints, caption, card_grid, columns_for, confidence_chip, describe_missing,
-    mark_selected, page_header, primary_button_enabled, prose, reading_value, sanitize_inline, section_heading,
-    selectable_value, state_label, text_width, verdict_chip,
+    ConfirmRequest, PasswordPrompt, StateHints, caption, card_grid, columns_for, confidence_chip, count,
+    describe_missing, grid_card, mark_selected, page_header, primary_button_enabled, prose, reading_value,
+    sanitize_inline, scroll_bar_room, section_heading, selectable_value, state_label, text_width, verdict_chip,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 use hypsicare_core::{
@@ -36,6 +36,7 @@ use hypsicare_core::{
 use hypsicare_engines::cpu::KernelKind;
 use hypsicare_engines::cpu::stress::WorkingSet;
 use hypsicare_engines::ram::{OFFLINE_TESTING_GUIDANCE, PatternKind};
+use hypsicare_engines::storage::write::WritePattern;
 use hypsicare_gpu::compute::{ComputeMode, ComputeWorkload};
 use model::{
     Component, CpuMode, Env, Plan, PresetChoice, RAM_PATTERNS, RamAmount, StorageMode, WRITE_PATTERNS, build_specs,
@@ -46,10 +47,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Id of the confirmation the Start button opens.
 /// How long tests wait for a recorder that was asked to start recording.
 const RECORDER_WAIT: Duration = Duration::from_secs(10);
-
+/// Id of the confirmation the Start button opens.
 const CONFIRM_ID: &str = "stability-start";
 /// From this page width the setup column and the live run sit side by side.
 const SIDE_BY_SIDE: f32 = 840.0;
@@ -58,11 +58,11 @@ const SETUP_MIN: f32 = 350.0;
 const SETUP_MAX: f32 = 460.0;
 /// From this page width the setup column is at least wide enough for the four presets on one row.
 const SETUP_ROOMY: f32 = 1040.0;
-const SETUP_ROOMY_MIN: f32 = 430.0;
-/// Under this width a lane header puts its buttons on their own row.
+const SETUP_ROOMY_MIN: f32 = 446.0;
+/// Under this width a lane says its phase and time under its name.
 const LANE_ONE_ROW: f32 = 460.0;
-/// The same for a finished row, which has more on it.
-const FINISHED_ONE_ROW: f32 = 600.0;
+/// Height of a lane's progress bar, and of the words that stand in its place.
+const LANE_BAR: f32 = 18.0;
 /// Narrowest graph card and lane card when several sit beside each other.
 const GRAPH_MIN: f32 = 290.0;
 const LANE_MIN: f32 = 520.0;
@@ -70,8 +70,12 @@ const LANE_MIN: f32 = 520.0;
 const SUBTITLE: &str = "Select components to run together. GPU compute offers verification or heat stress. A test that finds nothing says \"No errors detected\", never that the hardware is good.";
 /// The graph sync group of the live panel.
 const SYNC: &str = "stability-graphs";
-/// Room kept right of scrolled content for the scroll bar.
-const SCROLL_GUTTER: f32 = 10.0;
+/// Space between two cards, across and down.
+const CARD_GAP: f32 = 3.0 * theme::SPACE;
+/// The button that hands a finished run to Results.
+const COMPARE: &str = "Compare in Results";
+/// Marks the finished runs that the demo made up.
+const DEMO_DATA: &str = "demo data";
 /// Finished rows shown before "Show all".
 const FINISHED_VISIBLE: usize = 8;
 
@@ -205,12 +209,62 @@ fn card<R>(ui: &mut Ui, t: &Tokens, active: bool, add: impl FnOnce(&mut Ui) -> R
         .fill(t.bg_raised)
         .stroke(Stroke::new(1.0, if active { t.accent } else { t.line }))
         .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::same(theme::CARD_PADDING as i8))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
+            grid_card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
         })
         .inner
+}
+
+/// [`card_grid`] with [`CARD_GAP`] between the cards.
+fn cards(ui: &mut Ui, items: usize, min_width: f32, max_columns: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    ui.scope(|ui| {
+        let inside = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::splat(CARD_GAP));
+        card_grid(ui, items, min_width, max_columns, |ui, i| {
+            ui.spacing_mut().item_spacing = inside;
+            add(ui, i);
+        });
+    });
+}
+
+/// Check boxes in columns of one width. `item` gives the label, the tooltip and the state of number `i`; the answer
+/// is the one that was clicked.
+fn check_grid(
+    ui: &mut Ui,
+    salt: &str,
+    items: usize,
+    item: impl Fn(usize) -> (String, String, bool),
+) -> Option<(usize, bool)> {
+    let s = ui.spacing();
+    let (mark, gap) = (s.icon_width + s.icon_spacing, 2.0 * theme::SPACE);
+    let widest = (0..items).map(|i| text_width(ui, &item(i).0, &egui::TextStyle::Body)).fold(0.0, f32::max);
+    let width = (mark + widest).ceil();
+    let columns = columns_for(ui.available_width(), width, items);
+    let mut clicked = None;
+    egui::Grid::new(salt).min_col_width(width).spacing(egui::vec2(gap, 0.0)).show(ui, |ui| {
+        for i in 0..items {
+            let (label, help, mut on) = item(i);
+            if ui.checkbox(&mut on, label).on_hover_text(help).changed() {
+                clicked = Some((i, on));
+            }
+            if (i + 1).is_multiple_of(columns) {
+                ui.end_row();
+            }
+        }
+    });
+    clicked
+}
+
+/// A name and its value as one piece, so that a wrapping line never splits them.
+fn fact(ui: &mut Ui, t: &Tokens, name: &str, value: &str, color: egui::Color32) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(name, 0.0, egui::TextFormat::simple(font.clone(), t.text_dim));
+    job.append(&format!(" {value}"), 0.0, egui::TextFormat::simple(font, color));
+    ui.add(egui::Label::new(job).extend());
 }
 
 /// A button that is one of a set: always framed, so that it reads as a button, and outlined when chosen.
@@ -246,6 +300,17 @@ fn combos_fit(ui: &Ui, combos: [(&str, &str); 2]) -> bool {
     ui.available_width() >= needed
 }
 
+/// Whether the name, the time and the buttons of a finished run fit one row of `ui`.
+fn finished_fits(ui: &Ui, name: &str, when: &str, details: &str, demo: bool) -> bool {
+    let s = ui.spacing();
+    let body = |text: &str| text_width(ui, text, &egui::TextStyle::Body);
+    let small = |text: &str| text_width(ui, text, &egui::TextStyle::Small);
+    let button = |text: &str| body(text) + 2.0 * s.button_padding.x + s.item_spacing.x;
+    let rest = if demo { small(DEMO_DATA) + s.item_spacing.x } else { button(COMPARE) };
+    // the last part keeps the name and the time apart
+    ui.available_width() >= body(name) + small(when) + button(details) + rest + 4.0 * theme::SPACE
+}
+
 /// A drag value whose accessible name is the label drawn before it.
 fn ldrag(ui: &mut Ui, label: &str, dv: egui::DragValue<'_>) -> egui::Response {
     let l = ui.label(label);
@@ -268,6 +333,19 @@ fn legend(ui: &mut Ui, t: &Tokens, color: egui::Color32, label: &str) {
     ui.painter().circle_filled(egui::pos2(rect.min.x + 4.5, rect.center().y), 4.0, color);
     let pos = egui::pos2(rect.min.x + 13.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(pos, galley, t.text_dim);
+}
+
+/// Short names for the engine's kernels; the results keep the engine's own.
+fn kernel_label(k: KernelKind) -> &'static str {
+    match k {
+        KernelKind::MersenneLl => "Large primes",
+        KernelKind::NttMul => "Integer transform",
+        KernelKind::FpMatrix => "Matrix maths",
+        KernelKind::FpFft => "FFT",
+        KernelKind::Sha256 => "SHA-256",
+        KernelKind::Crc => "CRC",
+        KernelKind::IntMix => "Integer mix",
+    }
 }
 
 /// Plain words for the engine's kernel names.
@@ -312,6 +390,15 @@ fn pattern_help(p: PatternKind) -> &'static str {
         PatternKind::BlockMoves => "Fills blocks, moves them around and checks them at the new places",
         PatternKind::ModuloStride => "Writes every N-th word with the pattern and the rest with its complement",
         PatternKind::BitFade => "Writes, waits, then checks: finds cells that cannot hold their charge",
+    }
+}
+
+fn write_pattern_help(p: WritePattern) -> &'static str {
+    match p {
+        WritePattern::Random => "Pseudo-random data, generated again to check it",
+        WritePattern::Zeros => "All bits 0",
+        WritePattern::Ones => "All bits 1",
+        WritePattern::Alternating => "Blocks of 1010 and 0101 bits in turn",
     }
 }
 
@@ -391,7 +478,45 @@ fn graph_groups(h: &Histories) -> Vec<GraphGroup> {
 
 /// Words for a lane's phase, never raw engine text.
 fn phase_text(lane: &RunningTest) -> String {
-    if lane.stopping { "stopping".to_string() } else { sanitize_inline(&lane.phase, 60) }
+    if lane.stopping {
+        "Stopping".to_string()
+    } else {
+        lanes::sentence(&sanitize_inline(&lane.phase.replace('_', " "), 60))
+    }
+}
+
+/// A planned time without the zero that [`format_seconds`] ends round ones with: `5 min`, `1 h`.
+fn planned_time(d: Duration) -> String {
+    let s = format_seconds(d.as_secs_f64());
+    s.strip_suffix(" 0 s").or_else(|| s.strip_suffix(" 0 min")).unwrap_or(&s).to_string()
+}
+
+/// What the start confirmation says about one test, in words: a line with its name, time and limits, then one for
+/// the memory and the files it uses.
+fn plan_lines(s: &TestSpec, env: &Env) -> Vec<String> {
+    let mut facts = vec![s.duration_limit.map_or("until its work is done".to_string(), planned_time)];
+    if let Some(w) = s.budget.workers.filter(|w| *w > 1) {
+        facts.push(format!("{w} workers"));
+    }
+    if let Some(c) = s.stop.max_temp_c {
+        facts.push(format!("stops at {c:.0} \u{b0}C"));
+    }
+    if s.stop.on_first_error {
+        facts.push("stops on the first error".to_string());
+    }
+    if let Some(n) = s.stop.max_errors {
+        facts.push(format!("stops after {}", count(n, "error", "errors")));
+    }
+    let mut lines = vec![format!("{}: {}", sanitize_inline(&s.name, 60), facts.join(", "))];
+    lines.extend(memory_lines(s, env));
+    if let Some(p) = s.params.get("dir").and_then(|v| v.as_str()) {
+        let cap = s.budget.disk_bytes.map_or(String::new(), |d| format!(" of at most {}", format_bytes(d as f64)));
+        lines.push(format!("  writes a temporary file{cap} in {}", sanitize_inline(p, 120)));
+    }
+    if let Some(p) = s.params.get("path").and_then(|v| v.as_str()) {
+        lines.push(format!("  reads {} (read-only)", sanitize_inline(p, 120)));
+    }
+    lines
 }
 
 impl StabilityView {
@@ -477,35 +602,7 @@ impl StabilityView {
     }
 
     fn open_confirm(&mut self, ctx: &mut ViewCtx<'_>, specs: Vec<TestSpec>, env: &Env) {
-        let mut lines = Vec::new();
-        for s in &specs {
-            let dur =
-                s.duration_limit.map_or("until its work is done".to_string(), |d| format_seconds(d.as_secs_f64()));
-            let mut extra = String::new();
-            if let Some(w) = s.budget.workers {
-                extra.push_str(&format!(" workers={w}"));
-            }
-            if let Some(d) = s.budget.disk_bytes {
-                extra.push_str(&format!(" disk-cap={}", format_bytes(d as f64)));
-            }
-            if s.stop.on_first_error {
-                extra.push_str(" stop-on-first-error");
-            }
-            if let Some(n) = s.stop.max_errors {
-                extra.push_str(&format!(" max-errors={n}"));
-            }
-            if let Some(c) = s.stop.max_temp_c {
-                extra.push_str(&format!(" max-temp={c:.0}C"));
-            }
-            lines.push(format!("{}  [{}]  {dur}{extra}", sanitize_inline(&s.name, 60), s.kind.name()));
-            lines.extend(memory_lines(s, env));
-            if let Some(p) = s.params.get("dir").and_then(|v| v.as_str()) {
-                lines.push(format!("    writes a temporary file in {}", sanitize_inline(p, 120)));
-            }
-            if let Some(p) = s.params.get("path").and_then(|v| v.as_str()) {
-                lines.push(format!("    reads {} (read-only)", sanitize_inline(p, 120)));
-            }
-        }
+        let lines: Vec<String> = specs.iter().flat_map(|s| plan_lines(s, env)).collect();
         let writes = specs.iter().any(|s| s.kind == TestKind::StorageWrite);
         let heavy = specs.iter().any(|s| matches!(s.kind, TestKind::CpuStress | TestKind::Ram | TestKind::GpuCompute));
         let mut summary = format!(
@@ -654,8 +751,6 @@ impl StabilityView {
 
     fn presets_row(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 6.0;
             for p in PresetChoice::ALL {
                 if choice(ui, self.plan.preset == p, p.label()).on_hover_text(p.describe()).clicked() {
                     self.plan.apply_preset(p);
@@ -721,23 +816,23 @@ impl StabilityView {
         let logical = f.host.map_or(256, |h| h.facts.logical_cpus.max(1));
         let o = &mut self.plan.cpu;
         ui.label(RichText::new("Kernels").color(f.t.text_dim));
-        ui.horizontal_wrapped(|ui| {
-            for k in KernelKind::ALL {
-                let mut on = o.kernels.contains(&k);
-                if ui.checkbox(&mut on, k.name()).on_hover_text(kernel_help(k)).changed() {
-                    if on {
-                        o.kernels.insert(k);
-                    } else {
-                        o.kernels.remove(&k);
-                    }
-                }
-            }
+        let kernels = KernelKind::ALL;
+        let clicked = check_grid(ui, "cpu-kernels", kernels.len(), |i| {
+            let k = kernels[i];
+            let help = format!("{}\nIn results: {}", kernel_help(k), k.name());
+            (kernel_label(k).to_string(), help, o.kernels.contains(&k))
         });
-        let one_row = combos_fit(ui, [("Working set", o.working_set.name()), ("Mode", o.mode.label())]);
+        match clicked {
+            Some((i, true)) => _ = o.kernels.insert(kernels[i]),
+            Some((i, false)) => _ = o.kernels.remove(&kernels[i]),
+            None => {}
+        }
+        let set_name = |w: WorkingSet| lanes::readable(w.name());
+        let one_row = combos_fit(ui, [("Working set", &set_name(o.working_set)), ("Mode", o.mode.label())]);
         let working_set = |ui: &mut Ui, w: &mut WorkingSet| {
-            lcombo(ui, "cpu-ws", "Working set", w.name(), WORKING_SET_HELP, |ui| {
+            lcombo(ui, "cpu-ws", "Working set", &set_name(*w), WORKING_SET_HELP, |ui| {
                 for v in [WorkingSet::Small, WorkingSet::Medium, WorkingSet::Large, WorkingSet::Blend] {
-                    selectable_value(ui, w, v, v.name()).on_hover_text(working_set_help(v));
+                    selectable_value(ui, w, v, set_name(v)).on_hover_text(working_set_help(v));
                 }
             });
         };
@@ -824,31 +919,26 @@ impl StabilityView {
             .id_salt("ram-patterns")
             .default_open(false)
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (i, p) in RAM_PATTERNS.iter().enumerate() {
-                        let mut on = o.patterns.contains(&i);
-                        if ui.checkbox(&mut on, p.name()).on_hover_text(pattern_help(*p)).changed() {
-                            if on {
-                                o.patterns.insert(i);
-                            } else {
-                                o.patterns.remove(&i);
-                            }
-                        }
-                    }
+                let clicked = check_grid(ui, "ram-pattern-grid", RAM_PATTERNS.len(), |i| {
+                    let p = RAM_PATTERNS[i];
+                    (lanes::readable(p.name()), pattern_help(p).to_string(), o.patterns.contains(&i))
                 });
+                match clicked {
+                    Some((i, true)) => _ = o.patterns.insert(i),
+                    Some((i, false)) => _ = o.patterns.remove(&i),
+                    None => {}
+                }
             });
         ui.horizontal_wrapped(|ui| {
             let mut limit = o.passes.is_some();
             let sa = ui
-                .checkbox(&mut limit, "Stop after")
+                .checkbox(&mut limit, "Stop after a number of passes")
                 .on_hover_text("A pass writes and checks every chosen pattern once");
             if sa.changed() {
                 o.passes = limit.then_some(1);
             }
             if let Some(p) = &mut o.passes {
-                ui.add(egui::DragValue::new(p).range(1..=1000).suffix(" passes")).labelled_by(sa.id);
-            } else {
-                caption(ui, "passes: runs until the duration ends");
+                ui.add(egui::DragValue::new(p).range(1..=1000)).labelled_by(sa.id);
             }
         });
         ui.checkbox(&mut o.mlock, "Lock pages in RAM (mlock)")
@@ -906,23 +996,20 @@ impl StabilityView {
                     ldrag(ui, "Cap", egui::DragValue::new(&mut o.write_cap_mib).range(1..=65_536).suffix(" MiB"));
                     caption(ui, "the temporary file never grows beyond this");
                 });
-                ui.horizontal_wrapped(|ui| {
-                    for (i, p) in WRITE_PATTERNS.iter().enumerate() {
-                        let mut on = o.write_patterns.contains(&i);
-                        if ui.checkbox(&mut on, p.name()).changed() {
-                            if on {
-                                o.write_patterns.insert(i);
-                            } else {
-                                o.write_patterns.remove(&i);
-                            }
-                        }
-                    }
+                let clicked = check_grid(ui, "write-patterns", WRITE_PATTERNS.len(), |i| {
+                    let p = WRITE_PATTERNS[i];
+                    (lanes::readable(p.name()), write_pattern_help(p).to_string(), o.write_patterns.contains(&i))
                 });
+                match clicked {
+                    Some((i, true)) => _ = o.write_patterns.insert(i),
+                    Some((i, false)) => _ = o.write_patterns.remove(&i),
+                    None => {}
+                }
                 let patterns = o.write_patterns.len() as u64;
                 caption(
                     ui,
                     format!(
-                        "Writes {} in total ({} x {patterns} pattern{}), then deletes the file. /tmp is often RAM: pick a directory on the disk to test.",
+                        "Writes {} in total ({} \u{d7} {patterns} pattern{}), then deletes the file. /tmp is often RAM: pick a directory on the disk to test.",
                         format_bytes(((o.write_cap_mib * patterns) << 20) as f64),
                         format_bytes((o.write_cap_mib << 20) as f64),
                         if patterns == 1 { "" } else { "s" }
@@ -963,7 +1050,7 @@ impl StabilityView {
             None => {
                 ui.horizontal(|ui| {
                     if f.gpus_loading {
-                        ui.spinner();
+                        crate::widgets::spinner(ui);
                     }
                     caption(ui, "Looking for graphics adapters");
                 });
@@ -1069,7 +1156,7 @@ impl StabilityView {
         let g = &mut self.plan.globals;
         ui.horizontal_wrapped(|ui| {
             ldrag(ui, "Duration", egui::DragValue::new(&mut g.duration_min).range(1..=1440).suffix(" min"));
-            caption(ui, "of the open-ended tests");
+            caption(ui, "for tests without an end of their own");
         });
         ui.checkbox(&mut g.stop_on_first_error, "Stop on first error")
             .on_hover_text("Ends a test as soon as it finds one wrong result");
@@ -1090,7 +1177,6 @@ impl StabilityView {
         );
         if let Some(h) = f.host {
             ui.horizontal_wrapped(|ui| {
-                ui.add_space(20.0);
                 ui.label(RichText::new("CPU sensor:").color(f.t.text_faint));
                 reading_value(ui, &h.temperature, Unit::Celsius, f.prefs, &StateHints::thing("CPU temperature sensor"));
             });
@@ -1133,7 +1219,7 @@ impl StabilityView {
                     lines.push((sanitize_inline(b, 160), t.crit, true));
                 }
                 for n in est.engine.notes.iter().filter(|n| !n.starts_with("would not run")).take(2) {
-                    lines.push((sanitize_inline(n, 160), t.text_faint, false));
+                    lines.push((lanes::sentence(&sanitize_inline(n, 160)), t.text_faint, false));
                 }
             }
             (Some(_), Some(Err(why))) => {
@@ -1167,13 +1253,11 @@ impl StabilityView {
             }
             RecorderStatus::Unreachable { reason } => {
                 ui.label(
-                    RichText::new(format!(
-                        "Recorder unreachable: these tests will not be recorded ({})",
-                        sanitize_inline(reason, 80)
-                    ))
-                    .size(theme::SIZE_CAPTION)
-                    .color(t.info),
-                );
+                    RichText::new("Recorder unreachable: these tests will not be recorded.")
+                        .size(theme::SIZE_CAPTION)
+                        .color(t.info),
+                )
+                .on_hover_text(sanitize_inline(reason, 400));
             }
             RecorderStatus::Recording { .. } => {
                 caption(ui, "Recording: the tests will appear on the timeline.");
@@ -1247,11 +1331,15 @@ impl StabilityView {
         let n = ctx.services.tests.running().len();
         ui.horizontal(|ui| {
             section_heading(ui, "Live run");
-            caption(ui, if n == 0 { "nothing running".to_string() } else { format!("{n} running") });
+            if n > 0 {
+                caption(ui, format!("{n} running"));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let t = ctx.tokens();
-                let b = egui::Button::new(RichText::new("Stop all").color(if n > 0 { t.crit } else { t.text_faint }));
-                if ui.add_enabled(n > 0, b).on_hover_text("Stops every running test (Ctrl+.)").clicked() {
+                if ui
+                    .add_enabled(n > 0, egui::Button::new("Stop all"))
+                    .on_hover_text("Stops every running test (Ctrl+.)")
+                    .clicked()
+                {
                     ctx.request(AppAction::StopAllTests);
                 }
             });
@@ -1271,49 +1359,50 @@ impl StabilityView {
                         stop.push(lane.run.clone());
                     }
                 };
-                if ui.available_width() >= LANE_ONE_ROW {
-                    ui.horizontal(|ui| {
-                        ui.label(name);
-                        caption(ui, phase_text(lane));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            stop_button(ui);
-                            caption(ui, lanes::elapsed_text(lane, now));
+                let one_row = ui.available_width() >= LANE_ONE_ROW;
+                let (phase, elapsed) = (phase_text(lane), lanes::elapsed_text(lane, now));
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        stop_button(ui);
+                        if one_row {
+                            caption(ui, &elapsed);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(name).truncate());
+                            if one_row {
+                                caption(ui, &phase);
+                            }
                         });
                     });
+                });
+                if !one_row {
+                    caption(ui, format!("{phase} \u{b7} {elapsed}"));
+                }
+                // not animated: that redraws the window at the screen's rate while the test runs
+                if let Some(f) = lane.fraction {
+                    let bar = egui::ProgressBar::new(f).desired_height(LANE_BAR).fill(t.progress_fill(t.accent_2));
+                    ui.add(bar.show_percentage());
                 } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(name);
-                        caption(ui, phase_text(lane));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        stop_button(ui);
-                        caption(ui, lanes::elapsed_text(lane, now));
+                    // no bar: an empty one reads as 0 %
+                    let size = egui::vec2(ui.available_width(), LANE_BAR);
+                    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_height(LANE_BAR);
+                        caption(ui, lanes::no_percentage(lane));
                     });
                 }
-                let bar = egui::ProgressBar::new(lane.fraction.unwrap_or(0.0)).desired_height(18.0).fill(t.progress_fill(t.accent_2));
-                let bar = if lane.fraction.is_some() { bar.show_percentage() } else { bar };
-                let bar = if lane.fraction.is_none() { bar.animate(true) } else { bar };
-                ui.add(bar);
-                ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
-                    let ec = if lane.errors > 0 { t.crit } else { t.text_dim };
-                    ui.label(RichText::new(format!("Errors {}", lane.errors)).color(ec).strong());
-                    ui.label(RichText::new("\u{b7}").color(t.text_faint));
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0 * theme::SPACE, 0.0);
+                    fact(ui, &t, "Errors", &lane.errors.to_string(), if lane.errors > 0 { t.crit } else { t.text });
                     match lanes::time_to_first_error(lane) {
-                        Some(s) => ui.label(
-                            RichText::new(format!("first error after {}", format_seconds(s as f64))).color(t.crit),
-                        ),
-                        None => ui.label(RichText::new("time to first error: none so far").color(t.text_dim)),
-                    };
+                        Some(s) => fact(ui, &t, "Time to first error", &format_seconds(s as f64), t.crit),
+                        None => fact(ui, &t, "Time to first error", "none so far", t.text),
+                    }
                     for (k, v) in lanes::lane_rates(lane) {
-                        ui.label(RichText::new("\u{b7}").color(t.text_faint));
-                        ui.label(RichText::new(format!("{k} {v}")).color(t.text_dim));
+                        fact(ui, &t, &k, &v, t.text);
                     }
                 });
                 if let Some(m) = &lane.last_mismatch {
-                    ui.label(
-                        RichText::new(format!("latest mismatch: {}", sanitize_inline(m, 100))).color(t.crit).size(theme::SIZE_CAPTION),
-                    );
+                    ui.label(RichText::new(format!("Latest mismatch: {}", sanitize_inline(m, 100))).color(t.crit));
                 }
                 if lane.kind == TestKind::Ram {
                     match lanes::live_coverage_sentence(lane, &installed) {
@@ -1322,7 +1411,7 @@ impl StabilityView {
                         }
                         None => {
                             ui.label(
-                                RichText::new("coverage: waiting for the first region to be tested; memory not accessible while Linux is running cannot be tested by this test")
+                                RichText::new("Coverage: waiting for the first region to be tested; memory not accessible while Linux is running cannot be tested by this test")
                                     .color(t.text_faint),
                             );
                         }
@@ -1359,47 +1448,44 @@ impl StabilityView {
                 let arrow = if open { "Hide" } else { "Details" };
                 let name = RichText::new(sanitize_inline(&res.spec.name, 60)).strong();
                 let dur = (res.ended.wall_ms - res.started.wall_ms).max(0) as f64 / 1000.0;
-                let when = format!("{} \u{b7} {}", format_utc_clock(res.ended.wall_ms), format_seconds(dur));
-                let mut toggle = false;
-                let mut compare = false;
-                let mut buttons = |ui: &mut Ui, right_to_left: bool| {
-                    let details = |ui: &mut Ui, toggle: &mut bool| {
-                        *toggle |= ui.button(arrow).on_hover_text("Errors, scores and notes of this run").clicked();
-                    };
-                    if !right_to_left {
-                        details(ui, &mut toggle);
-                    }
+                let when = format!("{} UTC \u{b7} {}", format_utc_clock(res.ended.wall_ms), format_seconds(dur));
+                let (mut toggle, mut compare) = (false, false);
+                let mut details = |ui: &mut Ui| {
+                    toggle |= ui.button(arrow).on_hover_text("Errors, scores and notes of this run").clicked();
+                };
+                let mut compare_button = |ui: &mut Ui| {
                     if !demo {
                         compare |= ui
-                            .button("Compare in Results")
+                            .button(COMPARE)
                             .on_hover_text("Opens Results with this run picked; pick a second run to compare")
                             .clicked();
                     }
-                    if right_to_left {
-                        details(ui, &mut toggle);
-                    }
                 };
-                if ui.available_width() >= FINISHED_ONE_ROW {
-                    ui.horizontal(|ui| {
-                        ui.label(name);
-                        if demo {
-                            caption(ui, "demo data");
+                let one_row = finished_fits(ui, name.text(), &when, arrow, demo);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        details(ui);
+                        if one_row {
+                            compare_button(ui);
+                            caption(ui, &when);
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            buttons(ui, true);
-                            caption(ui, when);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            if demo && one_row {
+                                ui.label(name);
+                                caption(ui, DEMO_DATA);
+                            } else {
+                                ui.add(egui::Label::new(name).truncate());
+                            }
                         });
                     });
-                } else {
+                });
+                if !one_row {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(name);
+                        caption(ui, &when);
                         if demo {
-                            caption(ui, "demo data");
+                            caption(ui, DEMO_DATA);
                         }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        buttons(ui, false);
-                        caption(ui, when);
+                        compare_button(ui);
                     });
                 }
                 if compare {
@@ -1435,7 +1521,7 @@ impl StabilityView {
         };
         ui.horizontal_wrapped(|ui| {
             if let Some(n) = errors {
-                ui.label(RichText::new(format!("{n} error{}", if n == 1 { "" } else { "s" })).color(t.crit));
+                ui.label(RichText::new(count(n, "error", "errors")).color(t.crit));
             }
             match res.time_to_first_error {
                 Some(d) => {
@@ -1454,7 +1540,7 @@ impl StabilityView {
             ui.label(
                 RichText::new(format!(
                     "{}: {:.1} {}",
-                    sanitize_inline(&s.name, 40),
+                    lanes::readable(&sanitize_inline(&s.name, 40)),
                     s.value,
                     sanitize_inline(&s.unit, 16)
                 ))
@@ -1491,6 +1577,9 @@ impl StabilityView {
                 confidence_chip(ui, f.confidence);
                 ui.label(sanitize_inline(&f.title, 100));
             });
+            for e in f.evidence.iter().take(3) {
+                caption(ui, format!("Evidence: {}", sanitize_inline(&e.description, 600)));
+            }
         }
         if let Verdict::Failed { reason } | Verdict::Unsupported { reason } | Verdict::Interrupted { reason } =
             &res.verdict
@@ -1508,7 +1597,7 @@ impl StabilityView {
         let interval = ctx.state.interval.as_millis() as f64;
         let gap_default = (interval * 3.0).max(2500.0);
         type GraphCard = (GraphGroup, Vec<GraphSeries>, Vec<(&'static str, Missing)>, f64);
-        let mut cards: Vec<GraphCard> = Vec::new();
+        let mut groups: Vec<GraphCard> = Vec::new();
         for group in graph_groups(h) {
             let mut drawn: Vec<GraphSeries> = Vec::new();
             let mut missing: Vec<(&'static str, Missing)> = Vec::new();
@@ -1536,47 +1625,43 @@ impl StabilityView {
                     None => missing.push((s.label, Missing::not_present("no such sensor"))),
                 }
             }
-            cards.push((group, drawn, missing, gap));
+            groups.push((group, drawn, missing, gap));
         }
         // three across would leave the fourth card alone beside a hole
         let per_row = match columns_for(ui.available_width(), GRAPH_MIN, 4) {
             3 => 2,
             n => n,
         };
-        for row in cards.chunks(per_row) {
-            ui.columns(per_row, |cols| {
-                for (col, (group, drawn, missing, gap)) in cols.iter_mut().zip(row) {
-                    card(col, &t, false, |ui| {
-                        ui.set_min_height(168.0);
-                        ui.horizontal_wrapped(|ui| {
-                            section_heading(ui, group.title);
-                            for s in drawn {
-                                legend(ui, &t, s.color, &s.label);
-                            }
-                        });
-                        if !drawn.is_empty() {
-                            TimeGraph::new(("stab-graph", group.title), group.title, drawn, (from as f64, to as f64))
-                                .height(96.0)
-                                .y_axis(YAxis::Auto {
-                                    zero_based: group.unit != Unit::Celsius && group.unit != Unit::Hertz,
-                                })
-                                .gap_threshold_ms(*gap)
-                                .sync_group(SYNC)
-                                .x_labels(XLabels::RelativeToNow(to as f64))
-                                .prefs(prefs)
-                                .show(ui);
-                        }
-                        for (label, m) in missing {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(format!("{label}:")).color(t.text_dim));
-                                state_label(ui, &describe_missing(m, &StateHints::thing(&label.to_lowercase())));
-                            });
-                        }
+        cards(ui, groups.len(), GRAPH_MIN, per_row, |ui, i| {
+            let (group, drawn, missing, gap) = &groups[i];
+            card(ui, &t, false, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    // a legend that needs a second row keeps close to the first
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    section_heading(ui, group.title);
+                    for s in drawn {
+                        legend(ui, &t, s.color, &s.label);
+                    }
+                });
+                if !drawn.is_empty() {
+                    TimeGraph::new(("stab-graph", group.title), group.title, drawn, (from as f64, to as f64))
+                        .height(96.0)
+                        .y_axis(YAxis::Auto { zero_based: group.unit != Unit::Celsius && group.unit != Unit::Hertz })
+                        .gap_threshold_ms(*gap)
+                        .sync_group(SYNC)
+                        .x_labels(XLabels::RelativeToNow(to as f64))
+                        .prefs(prefs)
+                        .show(ui);
+                }
+                for (label, m) in missing {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{label}:")).color(t.text_dim));
+                        state_label(ui, &describe_missing(m, &StateHints::thing(&label.to_lowercase())));
                     });
                 }
             });
-            ui.add_space(theme::SPACE);
-        }
+        });
+        ui.add_space(theme::SPACE);
     }
 
     fn right_column(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>) {
@@ -1585,28 +1670,18 @@ impl StabilityView {
         ui.add_space(theme::SPACE);
         let running: Vec<RunningTest> = ctx.services.tests.running().to_vec();
         let mut stop = Vec::new();
-        card_grid(ui, running.len(), LANE_MIN, 2, |ui, i| {
-            // `columns` justifies its content, which would stretch a wrapped sentence to both edges
-            ui.vertical(|ui| {
-                self.lane(ui, ctx, &running[i], &mut stop);
-                ui.add_space(theme::SPACE);
+        if !running.is_empty() {
+            cards(ui, running.len(), LANE_MIN, 2, |ui, i| {
+                // `columns` justifies its content, which would stretch a wrapped sentence to both edges
+                ui.vertical(|ui| self.lane(ui, ctx, &running[i], &mut stop));
             });
-        });
+            ui.add_space(theme::SPACE);
+        }
         for r in stop {
             ctx.services.tests.stop(&r);
         }
         let installed = self.installed_memory();
         let real: Vec<TestResult> = ctx.services.tests.finished().cloned().collect();
-        // What this window's tests found comes before the idle graphs: on a small window it would otherwise
-        // be far below the fold.
-        let results_first = running.is_empty() && !real.is_empty();
-        let fresh = real.len() > self.seen_finished && results_first;
-        self.seen_finished = real.len();
-        if results_first {
-            self.finished_list(ui, &t, &real, &installed, fresh);
-        }
-        self.offline_panel(ui, &t);
-        self.graphs(ui, ctx);
         if running.is_empty() && real.is_empty() && self.seed.is_empty() {
             card(ui, &t, false, |ui| {
                 ui.label(RichText::new("No test is running.").strong());
@@ -1618,6 +1693,16 @@ impl StabilityView {
             });
             ui.add_space(theme::SPACE);
         }
+        // What this window's tests found comes before the idle graphs: on a small window it would otherwise
+        // be far below the fold.
+        let results_first = running.is_empty() && !real.is_empty();
+        let fresh = real.len() > self.seen_finished && results_first;
+        self.seen_finished = real.len();
+        if results_first {
+            self.finished_list(ui, &t, &real, &installed, fresh);
+        }
+        self.offline_panel(ui, &t);
+        self.graphs(ui, ctx);
         if !results_first {
             self.finished_list(ui, &t, &real, &installed, false);
         }
@@ -1785,8 +1870,8 @@ impl View for StabilityView {
             check: check.as_ref(),
             prefs,
         };
-        let foot =
-            Frame::new().fill(t.bg_window).stroke(Stroke::new(1.0, t.line)).inner_margin(Margin::symmetric(6, 6));
+        // the panel draws the line above it; the text stands under that of the cards
+        let foot = Frame::new().fill(t.bg_window).inner_margin(Margin::symmetric(theme::CARD_PADDING as i8, 8));
 
         if narrow {
             egui::Panel::bottom("stability-start-bar")
@@ -1799,8 +1884,8 @@ impl View for StabilityView {
                     Tab::Setup => "stability-setup-scroll",
                     Tab::Live => "stability-live-scroll",
                 };
+                scroll_bar_room(ui);
                 egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_width((ui.available_width() - SCROLL_GUTTER).max(0.0));
                     self.header(ui, ctx, &t);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().button_padding.x = 14.0;
@@ -1831,29 +1916,31 @@ impl View for StabilityView {
             self.header(ui, ctx, &t);
             let least = if width >= SETUP_ROOMY { SETUP_ROOMY_MIN } else { SETUP_MIN };
             let column = (width * 0.4).clamp(least, SETUP_MAX);
-            egui::Panel::left("stability-left").exact_size(column).resizable(false).frame(Frame::new()).show(
-                ui,
-                |ui| {
+            egui::Panel::left("stability-left")
+                .exact_size(column)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new())
+                .show(ui, |ui| {
                     egui::Panel::bottom("stability-footer")
                         .resizable(false)
                         .frame(foot)
                         .show(ui, |ui| self.footer(ui, ctx, &t, &mut ev, height));
+                    scroll_bar_room(ui);
                     egui::ScrollArea::vertical().id_salt("stability-left-scroll").auto_shrink([false, false]).show(
                         ui,
                         |ui| {
-                            ui.set_width((ui.available_width() - SCROLL_GUTTER).max(0.0));
                             self.setup(ui, &facts, &mut ev);
                         },
                     );
-                },
-            );
+                });
             egui::CentralPanel::default()
                 .frame(Frame::new().inner_margin(Margin { left: 12, right: 0, top: 0, bottom: 0 }))
                 .show(ui, |ui| {
+                    scroll_bar_room(ui);
                     egui::ScrollArea::vertical().id_salt("stability-right-scroll").auto_shrink([false, false]).show(
                         ui,
                         |ui| {
-                            ui.set_width((ui.available_width() - SCROLL_GUTTER).max(0.0));
                             self.right_column(ui, ctx);
                         },
                     );

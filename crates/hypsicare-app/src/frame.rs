@@ -13,7 +13,11 @@ use crate::services::recorder::{RecorderOverhead, RecorderStatus};
 use crate::state::{AppAction, AppState, RANGE_PRESETS_SECS, RangeSel, range_name};
 use crate::theme::{self, SCALE_STEPS, Theme, ThemePreference, UiScale};
 use crate::units::{format_age_ms, format_bytes, format_clock, format_utc_clock};
-use crate::widgets::{Glyph, WidthClass, chip, glyph, icon_button, sanitize_inline, selectable_label, text_width};
+use crate::widgets::{
+    Glyph, WidthClass, chip, confirm, glyph, icon_button, primary_button_enabled, sanitize_inline, selectable_label,
+    text_width,
+};
+use egui::containers::menu::MenuButton;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
 use hypsicare_core::Reading;
 
@@ -26,8 +30,11 @@ pub const RAIL_FROM_WIDTH: f32 = 960.0;
 /// Height of the controls at the right of the status bar and in the drawer's foot.
 const CONTROL: f32 = 22.0;
 
-/// Id of the global search box (Ctrl+F focuses it).
-pub const SEARCH_ID: &str = "hypsicare-global-search";
+/// Space between the parts of one of those controls.
+const CONTROL_GAP: f32 = 2.0;
+
+/// The width of [`theme_switch`].
+const THEME_SWITCH_WIDTH: f32 = 4.0 * CONTROL + 3.0 * CONTROL_GAP;
 
 /// How the recorder pill looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,22 +59,8 @@ impl PillKind {
     }
 }
 
-/// Decimal megabytes the way the design shows them (`12.4 MB`).
-fn format_mb(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.1} MB", b / 1e6)
-    } else if b >= 1e3 {
-        format!("{:.0} kB", b / 1e3)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 /// The wording and kind of the recorder pill for `status` at `now_ms`, as UI_DESIGN section 3 words it:
-/// `Not recording`, `Recording 01:23:45 \u{b7} 12.4 MB \u{b7} saved 3 s ago`, `Recorder unreachable`.
+/// `Not recording`, `Recording 01:23:45 \u{b7} 11.8 MiB \u{b7} saved 3 s ago`, `Recorder unreachable`.
 #[must_use]
 pub fn recorder_pill(status: &RecorderStatus, now_ms: i64) -> (String, PillKind) {
     match status {
@@ -75,7 +68,7 @@ pub fn recorder_pill(status: &RecorderStatus, now_ms: i64) -> (String, PillKind)
             let secs = u64::try_from((now_ms - started_ms).max(0) / 1000).unwrap_or(0);
             let saved = last_saved_ms
                 .map_or_else(|| "not saved yet".to_string(), |ms| format!("saved {}", format_age_ms(now_ms - ms)));
-            let size = bytes.value().map_or_else(|| "size unknown".to_string(), |b| format_mb(*b));
+            let size = bytes.value().map_or_else(|| "size unknown".to_string(), |b| format_bytes(*b as f64));
             (format!("Recording {} \u{b7} {size} \u{b7} {saved}", format_clock(secs)), PillKind::Recording)
         }
         RecorderStatus::NotRecording => ("Not recording".to_string(), PillKind::Idle),
@@ -88,7 +81,7 @@ pub fn recorder_pill(status: &RecorderStatus, now_ms: i64) -> (String, PillKind)
 pub struct StatusFacts {
     /// Sampling interval in milliseconds.
     pub interval_ms: u64,
-    /// Measured UI frame rate, once known.
+    /// Measured UI frame rate; `None` while the window is only refreshed now and then.
     pub fps: Option<f32>,
     /// Batches the UI failed to take in time.
     pub dropped: u64,
@@ -100,6 +93,10 @@ pub struct StatusFacts {
     pub synthetic: bool,
 }
 
+/// Explains the "UI" part of the status line in its tooltip.
+const UI_RATE_NOTE: &str = "UI: how often this window is redrawn. That happens only when there is something new, so \
+                            \"idle\" is normal and keeps the load on the system low.";
+
 /// The parts of the status line with their importance (the lowest is dropped first).
 fn status_parts(f: &StatusFacts) -> Vec<(u8, String)> {
     let interval = if f.interval_ms.is_multiple_of(1000) {
@@ -107,7 +104,7 @@ fn status_parts(f: &StatusFacts) -> Vec<(u8, String)> {
     } else {
         format!("{} ms", f.interval_ms)
     };
-    let fps = f.fps.map_or_else(|| "UI measuring".to_string(), |v| format!("UI {v:.0} fps"));
+    let fps = f.fps.map_or_else(|| "UI idle".to_string(), |v| format!("UI {v:.0} fps"));
     let overhead = f.overhead.map_or_else(
         || "recorder overhead unavailable".to_string(),
         |o| format!("recorder overhead {:.1} % CPU, {}/s", o.cpu_percent, format_bytes(o.bytes_per_sec)),
@@ -157,10 +154,6 @@ pub fn fit_status(f: &StatusFacts, available: f32, mut measure: impl FnMut(&str)
 pub struct TopBarInfo<'a> {
     /// The logo, if it decoded.
     pub logo: Option<&'a egui::TextureHandle>,
-    /// Show the search box (the view on screen has a text filter it can drive).
-    pub search: bool,
-    /// `Ctrl+F` focuses the box (otherwise the view's own search field takes it).
-    pub search_takes_focus: bool,
     /// Show the range selector (the view on screen follows it).
     pub range: bool,
 }
@@ -176,7 +169,7 @@ fn pill_color(kind: PillKind, t: &theme::Tokens) -> Color32 {
 /// How much of the recorder pill's text is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillText {
-    /// `Recording 01:23:45 \u{b7} 12.4 MB \u{b7} saved 3 s ago`.
+    /// `Recording 01:23:45 \u{b7} 11.8 MiB \u{b7} saved 3 s ago`.
     Full,
     /// `Recording 01:23:45`.
     Short,
@@ -200,6 +193,25 @@ pub fn pill_text(full: &str, kind: PillKind, level: PillText) -> String {
     }
 }
 
+/// The texts the pill makes room for while a recording goes on, so that what stands beside it stays in place:
+/// `text` with every digit a `0`, and with both wordings of the seconds since the last save.
+fn pill_reserve(text: &str) -> [String; 2] {
+    let zeros: String = text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    match zeros.split_once("saved ") {
+        Some((head, age)) if age == "just now" || age.ends_with(" s ago") => {
+            ["00 s ago", "just now"].map(|age| format!("{head}saved {age}"))
+        }
+        _ => [zeros.clone(), zeros],
+    }
+}
+
+/// The width of the pill's button with `text` in it.
+fn pill_width(ui: &Ui, text: &str) -> f32 {
+    let width = |s: &str| text_width(ui, s, &egui::TextStyle::Button);
+    let text = pill_reserve(text).iter().fold(width(text), |w, s| w.max(width(s)));
+    text + 2.0 * ui.spacing().button_padding.x
+}
+
 /// Measured widths of the top bar's pieces, in points (0 for a piece that is not there).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TopBarWidths {
@@ -218,8 +230,6 @@ pub struct TopBarWidths {
     pub tests: [f32; 2],
     /// "Stop all".
     pub stop_all: f32,
-    /// The search box.
-    pub search: f32,
     /// The range selector.
     pub range: f32,
 }
@@ -237,10 +247,8 @@ pub struct TopBarPlan {
     pub start: bool,
     /// The short form of the tests chip.
     pub tests_short: bool,
-    /// Search and range on a second row.
+    /// The range selector on a second row.
     pub second_row: bool,
-    /// The range selector stays on the first row although the search box is on the second.
-    pub range_up: bool,
     /// The tests chip (its actions are also in "Stop all" and the Stability view).
     pub tests: bool,
     /// Even the barest bar is too wide: "Stop all" is drawn right after the menu button.
@@ -250,10 +258,9 @@ pub struct TopBarPlan {
 const GAP: f32 = 8.0;
 
 /// Picks the fullest top bar that fits `available` points. Outside compact width one row is tried first: the
-/// word mark goes, then the pill shortens to the clock. If that is not enough, search and range move to a
-/// second row and the first row starts again from the full bar, so a wider window never shows less. A compact
-/// window keeps the range on the first row when shorter texts make room for it. The
-/// "Stop all" button is in every plan.
+/// word mark goes, then the pill shortens to the clock. If that is not enough, the range moves to a second row
+/// and the first row starts again from the full bar, so a wider window never shows less. A compact window keeps
+/// the range on the first row when shorter texts make room for it. The "Stop all" button is in every plan.
 #[must_use]
 pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPlan {
     let full = TopBarPlan {
@@ -263,7 +270,6 @@ pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPl
         start: true,
         tests_short: false,
         second_row: false,
-        range_up: false,
         tests: true,
         overflow: false,
     };
@@ -287,8 +293,6 @@ pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPl
             .map(|i| i.1),
         );
         if !p.second_row {
-            items.extend([w.search, w.range]);
-        } else if p.range_up {
             items.push(w.range);
         }
         items.iter().filter(|i| **i > 0.0).map(|i| i + GAP).sum::<f32>()
@@ -315,7 +319,7 @@ pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPl
     }
     // a compact window has little height: the range stays on the first row if shorter texts make room
     if compact {
-        let mut plan = TopBarPlan { second_row: true, range_up: true, ..full };
+        let mut plan = full;
         let tighten: [Step; 4] = [shorten[0], shorten[1], strip[0], shorten[2]];
         for step in std::iter::once(None).chain(tighten.into_iter().map(Some)) {
             if let Some(step) = step {
@@ -337,40 +341,34 @@ pub fn top_bar_plan(available: f32, compact: bool, w: &TopBarWidths) -> TopBarPl
     plan
 }
 
-/// The top bar: menu button, logo and name, recorder pill, running tests, search, range.
+/// The top bar: menu button, logo and name, recorder pill, running tests, range.
 pub fn top_bar(ui: &mut Ui, state: &mut AppState, services: &mut Services, info: &TopBarInfo<'_>) {
     let t = state.theme.tokens;
     let window = ui.ctx().content_rect().width();
     let compact = WidthClass::of(window).is_compact();
     let margin = if compact { 8 } else { 12 };
     Frame::new().fill(t.bg_panel).inner_margin(Margin::symmetric(margin, 6)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = GAP;
         let status = services.recorder.status();
         let (full, kind) = recorder_pill(&status, services.now_ms());
         let running = services.tests.running().len();
         let tests = running > 0 || services.tests.starting();
         let button = |ui: &Ui, s: &str| text_width(ui, s, &egui::TextStyle::Button) + 2.0 * GAP;
         let [long, short] = tests_labels(running);
-        let mut widths = TopBarWidths {
+        let widths = TopBarWidths {
             menu: 28.0,
             logo: if info.logo.is_some() { 24.0 } else { 0.0 },
             wordmark: text_width(ui, "Hypsicare", &theme::section_style()) + GAP,
             // the dot in front of the text; without text it is inside the button
-            pill: [PillText::Full, PillText::Short, PillText::Clock, PillText::Glyph]
-                .map(|l| if l == PillText::Glyph { 28.0 } else { 10.0 + GAP + button(ui, &pill_text(&full, kind, l)) }),
+            pill: [PillText::Full, PillText::Short, PillText::Clock, PillText::Glyph].map(|l| {
+                if l == PillText::Glyph { 28.0 } else { 10.0 + GAP + pill_width(ui, &pill_text(&full, kind, l)) }
+            }),
             start: if status == RecorderStatus::NotRecording { button(ui, "Start recording") } else { 0.0 },
             tests: [&long, &short].map(|s| if tests { button(ui, s) } else { 0.0 }),
             stop_all: if tests { button(ui, "Stop all") } else { 0.0 },
-            search: if info.search { 210.0 } else { 0.0 },
             range: if info.range { button(ui, &range_text(state)) + 20.0 } else { 0.0 },
         };
-        let mut plan = top_bar_plan(ui.available_width(), compact, &widths);
-        // a view with a field of its own needs no second row just to repeat it
-        let mut search = info.search;
-        if search && !info.search_takes_focus && plan.second_row {
-            search = false;
-            widths.search = 0.0;
-            plan = top_bar_plan(ui.available_width(), compact, &widths);
-        }
+        let plan = top_bar_plan(ui.available_width(), compact, &widths);
         ui.horizontal(|ui| {
             menu_button(ui, state, window);
             if plan.overflow && tests {
@@ -392,28 +390,12 @@ pub fn top_bar(ui: &mut Ui, state: &mut AppState, services: &mut Services, info:
             if !plan.overflow && tests {
                 stop_all_button(ui, state);
             }
-            if !plan.second_row || plan.range_up {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if info.range {
-                        range_selector(ui, state);
-                    }
-                    if search && !plan.second_row {
-                        search_box(ui, state, info.search_takes_focus, 200.0);
-                    }
-                });
+            if !plan.second_row && info.range {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| range_selector(ui, state));
             }
         });
-        let range_below = info.range && !plan.range_up;
-        if plan.second_row && (search || range_below) {
-            ui.horizontal(|ui| {
-                if range_below {
-                    range_selector(ui, state);
-                }
-                if search {
-                    let room = ui.available_width() - 12.0;
-                    search_box(ui, state, info.search_takes_focus, room.clamp(80.0, 320.0));
-                }
-            });
+        if plan.second_row && info.range {
+            ui.horizontal(|ui| range_selector(ui, state));
         }
     });
 }
@@ -432,6 +414,19 @@ fn menu_button(ui: &mut Ui, state: &mut AppState, window: f32) {
     }
 }
 
+/// Gives the entries of a menu the padding of other buttons. egui's menu style leaves them 2 points from the edge
+/// and from the mark of a selected entry.
+fn menu_spacing(ui: &mut Ui) {
+    ui.spacing_mut().button_padding = MENU_PADDING;
+}
+
+const MENU_PADDING: Vec2 = Vec2::new(8.0, 4.0);
+
+/// A line of text in a menu, in line with the text of the entries.
+fn menu_text(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
+    Frame::new().inner_margin(Margin::symmetric(MENU_PADDING.x as i8, 0)).show(ui, |ui| ui.label(text));
+}
+
 fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, plan: TopBarPlan) {
     let t = state.theme.tokens;
     let status = services.recorder.status();
@@ -443,22 +438,25 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, 
         glyph(ui, kind.glyph(), color, 10.0);
     }
     // without text the button holds the glyph, painted over blank space
-    let face = if bare { "   " } else { text.as_str() };
-    let resp = ui.menu_button(RichText::new(face).color(color), |ui| {
+    let face = RichText::new(if bare { "   " } else { text.as_str() }).color(color);
+    let width = if bare { 0.0 } else { pill_width(ui, &text) };
+    let pill = egui::Button::new((face, egui::Atom::grow())).gap(0.0).min_size(Vec2::new(width, 0.0));
+    let (resp, _) = MenuButton::from_button(pill).ui(ui, |ui| {
+        menu_spacing(ui);
         if text != full {
-            ui.label(RichText::new(&full).color(color));
+            menu_text(ui, RichText::new(&full).color(color));
         }
         match &status {
             RecorderStatus::Recording { session, bytes, last_saved_ms, .. } => {
-                ui.label(format!("Session {}", sanitize_inline(&session.to_string(), 48)));
+                menu_text(ui, format!("Session {}", sanitize_inline(&session.to_string(), 48)));
                 match bytes {
-                    Reading::Value(b) => ui.label(format!("{} written", format_bytes(*b as f64))),
+                    Reading::Value(b) => menu_text(ui, format!("{} written", format_bytes(*b as f64))),
                     Reading::Unavailable(why) => {
-                        ui.label(format!("Size unknown: {}", sanitize_inline(&why.to_string(), 120)))
+                        menu_text(ui, format!("Size unknown: {}", sanitize_inline(&why.to_string(), 120)));
                     }
-                };
+                }
                 if let Some(ms) = last_saved_ms {
-                    ui.label(format!("Last saved {} UTC", format_utc_clock(*ms)));
+                    menu_text(ui, format!("Last saved {} UTC", format_utc_clock(*ms)));
                 }
                 ui.separator();
                 if ui.button("Stop recording").clicked() {
@@ -477,9 +475,10 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, 
                 }
             }
             RecorderStatus::Unreachable { reason } => {
-                ui.label(RichText::new("The recorder cannot be reached.").color(t.warn));
-                ui.label(RichText::new(sanitize_inline(reason, 160)).color(t.text_dim).size(theme::SIZE_CAPTION));
-                ui.label("Live monitoring still works; nothing is being saved.");
+                menu_text(ui, RichText::new("The recorder cannot be reached.").color(t.warn));
+                let reason = RichText::new(sanitize_inline(reason, 160)).color(t.text_dim).size(theme::SIZE_CAPTION);
+                menu_text(ui, reason);
+                menu_text(ui, "Live monitoring still works; nothing is being saved.");
                 ui.separator();
                 if ui.button("Try again").on_hover_text("Ask the recorder for its status now").clicked() {
                     state.request(AppAction::RetryRecorder);
@@ -496,9 +495,8 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, 
             }
         }
         ui.separator();
-        ui.label(
-            RichText::new(crate::wording::RECORDING_CONTINUITY_SHORT).color(t.text_faint).size(theme::SIZE_CAPTION),
-        );
+        let continuity = RichText::new(crate::wording::RECORDING_CONTINUITY_SHORT);
+        menu_text(ui, continuity.color(t.text_faint).size(theme::SIZE_CAPTION));
         if ui.button("Recorder settings").clicked() {
             state.navigate(ViewId::Settings);
             ui.close();
@@ -516,13 +514,13 @@ fn recorder_pill_ui(ui: &mut Ui, state: &mut AppState, services: &mut Services, 
         _ => "Recorder status (Ctrl+R starts or stops recording)".to_string(),
     };
     if bare {
-        let r = resp.response.rect;
+        let r = resp.rect;
         let icon = egui::Rect::from_center_size(r.center(), Vec2::splat(10.0));
         crate::widgets::paint_glyph(ui.painter(), icon, kind.glyph(), color);
         let name = full.clone();
-        resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
     }
-    resp.response.on_hover_text(if text == full { tip } else { format!("{full}\n{tip}") });
+    resp.on_hover_text(if text == full { tip } else { format!("{full}\n{tip}") });
     if plan.start && status == RecorderStatus::NotRecording && ui.button("Start recording").clicked() {
         state.request(AppAction::StartRecording);
     }
@@ -546,19 +544,28 @@ fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services, short:
     let [long, brief] = tests_labels(running.len());
     let label = if short { brief } else { long };
     ui.menu_button(RichText::new(label).color(t.accent_2), |ui| {
-        for r in &running {
-            ui.horizontal(|ui| {
-                ui.label(sanitize_inline(&r.name, 40));
-                let pct = r.fraction.map_or_else(|| r.phase.clone(), |f| format!("{:.0} %", f * 100.0));
-                ui.label(RichText::new(sanitize_inline(&pct, 30)).color(t.text_dim));
-                if r.stopping {
-                    ui.label(RichText::new("stopping\u{2026}").color(t.warn));
-                } else if ui.button("Stop").clicked() {
-                    state.request(AppAction::StopTest(r.run.clone()));
-                    ui.close();
+        menu_spacing(ui);
+        Frame::new().inner_margin(Margin::symmetric(MENU_PADDING.x as i8, 2)).show(ui, |ui| {
+            // "Stop" is a button like any other here, not an entry of the menu
+            ui.visuals_mut().widgets = ui.ctx().global_style().visuals.widgets.clone();
+            egui::Grid::new("running-tests").num_columns(3).spacing(Vec2::new(16.0, 6.0)).show(ui, |ui| {
+                for r in &running {
+                    ui.label(sanitize_inline(&r.name, 40));
+                    let progress = match r.fraction {
+                        Some(f) => RichText::new(format!("{:>3.0} %", f * 100.0)).monospace(),
+                        None => RichText::new(sanitize_inline(&r.phase, 30)),
+                    };
+                    ui.label(progress.color(t.text_dim));
+                    if r.stopping {
+                        ui.label(RichText::new("stopping\u{2026}").color(t.warn));
+                    } else if ui.button("Stop").clicked() {
+                        state.request(AppAction::StopTest(r.run.clone()));
+                        ui.close();
+                    }
+                    ui.end_row();
                 }
             });
-        }
+        });
         ui.separator();
         if ui.button("Stop all (Ctrl+.)").clicked() {
             state.request(AppAction::StopAllTests);
@@ -570,24 +577,6 @@ fn tests_chip(ui: &mut Ui, state: &mut AppState, services: &mut Services, short:
 fn stop_all_button(ui: &mut Ui, state: &mut AppState) {
     if ui.button("Stop all").on_hover_text("Stop every running test (Ctrl+.)").clicked() {
         state.request(AppAction::StopAllTests);
-    }
-}
-
-fn search_box(ui: &mut Ui, state: &mut AppState, takes_focus: bool, width: f32) {
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut state.search)
-            .id_salt(SEARCH_ID)
-            .hint_text("Search (Ctrl+F)")
-            .desired_width(width),
-    );
-    // the hint is not an accessible name; say what the box is for
-    ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("Search (Ctrl+F)"));
-    if takes_focus && state.focus_search {
-        r.request_focus();
-        state.focus_search = false;
-    }
-    if state.search.chars().count() > 200 {
-        state.search = state.search.chars().take(200).collect();
     }
 }
 
@@ -635,9 +624,10 @@ pub fn note_dialog(ctx: &egui::Context, state: &mut AppState) {
     let Some(mut draft) = state.note_draft.take() else { return };
     let t = state.theme.tokens;
     let mut decision: Option<bool> = None;
-    let modal = egui::Modal::new(egui::Id::unique("hypsicare-note")).show(ctx, |ui| {
-        ui.set_max_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
-        ui.label(RichText::new("Add a note to the timeline").text_style(theme::section_style()));
+    let frame = confirm::dialog_frame(&t);
+    let modal = egui::Modal::new(egui::Id::unique("hypsicare-note")).frame(frame).show(ctx, |ui| {
+        ui.set_max_width(confirm::dialog_width(ui.ctx()));
+        ui.label(RichText::new("Add a note to the timeline").text_style(theme::section_style()).strong());
         ui.add_space(theme::SPACE);
         ui.label(
             RichText::new("The note is saved in the recording, next to the samples, at the current time.")
@@ -662,7 +652,7 @@ pub fn note_dialog(ctx: &egui::Context, state: &mut AppState) {
         );
         ui.add_space(theme::SPACE);
         ui.horizontal(|ui| {
-            if ui.add_enabled(ok, egui::Button::new(RichText::new("Add note").color(t.accent))).clicked() {
+            if primary_button_enabled(ui, &t, ok, "Add note").clicked() {
                 decision = Some(true);
             }
             if ui.button("Cancel").clicked() {
@@ -832,10 +822,29 @@ pub fn limit_text(asked: u16, drawn: u16) -> String {
     format!("This window is too small for {asked} %; it is drawn at {drawn} %. Your choice is kept.")
 }
 
+/// The font of the value in [`scale_control`].
+fn scale_font() -> egui::FontId {
+    egui::FontId::proportional(theme::SIZE_CAPTION + 0.5)
+}
+
+/// The width of the value's button in [`scale_control`]: the same for every percentage.
+fn scale_value_width(ui: &Ui) -> f32 {
+    let text = ui.fonts_mut(|f| f.layout_no_wrap("300 %".to_owned(), scale_font(), Color32::PLACEHOLDER).size().x);
+    text + 2.0 * ui.spacing().button_padding.x
+}
+
+/// The width of [`scale_control`].
+fn scale_width(ui: &Ui) -> f32 {
+    scale_value_width(ui) + 2.0 * (CONTROL + CONTROL_GAP)
+}
+
 /// The `- 125 % +` control: the value opens a menu with the steps and Automatic.
 pub fn scale_control(ui: &mut Ui, state: &mut AppState) {
-    ui.allocate_ui_with_layout(Vec2::new(116.0, CONTROL), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    let size = Vec2::new(scale_width(ui), CONTROL);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = CONTROL_GAP;
+        ui.spacing_mut().interact_size.y = CONTROL;
+        ui.spacing_mut().button_padding.y = 4.0;
         if icon_button(ui, Glyph::Minus, "Smaller interface", false, CONTROL).clicked() {
             state.step_ui_scale(false);
         }
@@ -844,8 +853,12 @@ pub fn scale_control(ui: &mut Ui, state: &mut AppState) {
         let limit = state.ui_limited_from.map(|from| limit_text(from, state.ui_percent));
         let percent = state.ui_percent;
         let name = format!("UI scale: {percent} %{}", if auto { " (automatic)" } else { "" });
-        let r = ui.menu_button(RichText::new(format!("{percent} %")).size(theme::SIZE_CAPTION + 0.5), |ui| {
-            // room for the outline of the selected entry
+        let value = RichText::new(format!("{percent} %")).font(scale_font());
+        let value = egui::Button::new((egui::Atom::grow(), value, egui::Atom::grow()))
+            .gap(0.0)
+            .min_size(Vec2::new(scale_value_width(ui), CONTROL));
+        let (r, _) = MenuButton::from_button(value).ui(ui, |ui| {
+            menu_spacing(ui);
             ui.set_min_width(112.0);
             if selectable_label(ui, auto, "Automatic").clicked() {
                 state.request(AppAction::SetUiScale(UiScale::Auto));
@@ -858,29 +871,30 @@ pub fn scale_control(ui: &mut Ui, state: &mut AppState) {
                 }
             }
         });
-        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         let tip = if auto {
             "Interface size: automatic. Ctrl+ and Ctrl- change it."
         } else {
             "Interface size. Ctrl+0 returns to automatic."
         };
-        r.response.on_hover_text(limit.map_or_else(|| tip.to_string(), |l| format!("{l}\n{tip}")));
+        r.on_hover_text(limit.map_or_else(|| tip.to_string(), |l| format!("{l}\n{tip}")));
         if icon_button(ui, Glyph::Plus, "Larger interface", false, CONTROL).clicked() {
             state.step_ui_scale(true);
         }
     });
 }
 
-/// The System / Light / Dark switch with painted glyphs.
+/// The System / Light / Dark / Black switch with painted glyphs.
 pub fn theme_switch(ui: &mut Ui, state: &mut AppState) {
-    let size = Vec2::new(3.0 * CONTROL + 4.0, CONTROL);
+    let size = Vec2::new(THEME_SWITCH_WIDTH, CONTROL);
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = CONTROL_GAP;
         for p in ThemePreference::ALL {
             let (g, name) = match p {
                 ThemePreference::System => (Glyph::HalfDisc, "Theme: system"),
                 ThemePreference::Light => (Glyph::Sun, "Theme: light"),
                 ThemePreference::Dark => (Glyph::MoonFilled, "Theme: dark"),
+                ThemePreference::Black => (Glyph::NewMoon, "Theme: black"),
             };
             if icon_button(ui, g, name, state.theme_preference() == p, CONTROL).clicked() {
                 state.request(AppAction::SetTheme(p));
@@ -888,6 +902,8 @@ pub fn theme_switch(ui: &mut Ui, state: &mut AppState) {
         }
     });
 }
+
+const RAIL_RADIUS: CornerRadius = CornerRadius::same(4);
 
 fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
     let t = state.theme.tokens;
@@ -898,17 +914,24 @@ fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
         .fill(if selected { t.bg_hover } else { Color32::TRANSPARENT })
         .stroke(Stroke::NONE)
         .min_size(Vec2::new(width, 24.0))
-        .corner_radius(CornerRadius::same(4));
+        .corner_radius(RAIL_RADIUS);
     let group = v.group();
     let tip = match RailGroup::ALL.iter().position(|g| *g == group) {
         // the first item of a group is where Ctrl+<n> goes
         Some(n) if group.items().first() == Some(&v) => format!("{}\nCtrl+{}", v.summary(), n + 1),
         _ => v.summary().to_string(),
     };
+    let ground = ui.painter().add(egui::Shape::Noop);
     let resp = ui.add(btn).on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, v.title()));
     let rect = resp.rect;
     let p = ui.painter();
+    if resp.hovered() && !selected {
+        p.set(ground, egui::Shape::rect_filled(rect, RAIL_RADIUS, Theme::alpha(t.bg_hover, 140)));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, RAIL_RADIUS, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    }
     if selected {
         p.rect_filled(
             egui::Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 4.0), Vec2::new(3.0, rect.height() - 8.0)),
@@ -934,6 +957,20 @@ fn rail_item(ui: &mut Ui, state: &AppState, v: ViewId) -> egui::Response {
     resp
 }
 
+/// Lays `add` out left to right in `width` points at the right edge of a right-to-left row. `Tab` walks controls in
+/// the order they are added, so adding them from the right would walk them backwards.
+fn in_reading_order(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add);
+}
+
+/// The width of a row of buttons with these labels.
+fn buttons_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let words: f32 = labels.iter().map(|l| text_width(ui, l, &egui::TextStyle::Button)).sum();
+    let gaps = labels.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
+    words + gaps + labels.len() as f32 * 2.0 * ui.spacing().button_padding.x
+}
+
 /// Banner widths under this put the buttons on their own row.
 const BANNER_STACK_BELOW: f32 = 640.0;
 
@@ -947,6 +984,7 @@ fn banner(ui: &mut Ui, color: Color32, text: &str, buttons: &[&str]) -> Option<u
         .stroke(Stroke::new(1.0, Theme::alpha(color, 120)))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
             ui.set_width(ui.available_width());
             let mut row = |ui: &mut Ui, i: usize| {
                 if ui.button(buttons[i]).clicked() {
@@ -965,7 +1003,9 @@ fn banner(ui: &mut Ui, color: Color32, text: &str, buttons: &[&str]) -> Option<u
             } else {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        (0..buttons.len()).rev().for_each(|i| row(ui, i));
+                        in_reading_order(ui, buttons_width(ui, buttons), |ui| {
+                            (0..buttons.len()).for_each(|i| row(ui, i));
+                        });
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), words);
                     });
                 });
@@ -988,11 +1028,13 @@ fn banner_line(ui: &mut Ui, color: Color32, short: &str, text: &str, buttons: &[
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for i in (0..buttons.len()).rev() {
-                        if ui.button(buttons[i]).clicked() {
-                            clicked = Some(i);
+                    in_reading_order(ui, buttons_width(ui, buttons), |ui| {
+                        for (i, label) in buttons.iter().enumerate() {
+                            if ui.button(*label).clicked() {
+                                clicked = Some(i);
+                            }
                         }
-                    }
+                    });
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         glyph(ui, Glyph::Warning, color, 14.0);
                         ui.add(egui::Label::new(short).truncate()).on_hover_text(text);
@@ -1069,8 +1111,12 @@ pub fn status_bar(ui: &mut Ui, state: &mut AppState, facts: &StatusFacts) {
             ui.set_min_height(CONTROL);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !compact {
-                    theme_switch(ui, state);
-                    scale_control(ui, state);
+                    let gap = 2.0 * GAP;
+                    in_reading_order(ui, scale_width(ui) + gap + THEME_SWITCH_WIDTH, |ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        scale_control(ui, state);
+                        theme_switch(ui, state);
+                    });
                 }
                 if facts.synthetic {
                     chip(ui, "demo data", t.info, true);
@@ -1079,7 +1125,7 @@ pub fn status_bar(ui: &mut Ui, state: &mut AppState, facts: &StatusFacts) {
                     let room = ui.available_width() - 4.0;
                     let line = fit_status(facts, room, |s| text_width(ui, s, &egui::TextStyle::Small));
                     ui.add(egui::Label::new(RichText::new(line).color(t.text_dim).size(theme::SIZE_CAPTION)).extend())
-                        .on_hover_text(status_text(facts));
+                        .on_hover_text(format!("{}\n{UI_RATE_NOTE}", status_text(facts)));
                 });
             });
         });
@@ -1108,7 +1154,7 @@ mod tests {
         };
         let (t, k) = recorder_pill(&rec, 1_000 + 3_725_000);
         assert_eq!(k, PillKind::Recording);
-        assert_eq!(t, "Recording 01:02:05 \u{b7} 12.4 MB \u{b7} saved 3 s ago");
+        assert_eq!(t, "Recording 01:02:05 \u{b7} 11.8 MiB \u{b7} saved 3 s ago");
         // A clock that went backwards never shows a negative duration.
         assert!(recorder_pill(&rec, 0).0.starts_with("Recording 00:00:00"));
         let unsaved = RecorderStatus::Recording {
@@ -1149,23 +1195,21 @@ mod tests {
             start: 0.0,
             tests: [110.0, 60.0],
             stop_all: 60.0,
-            search: 210.0,
             range: 140.0,
         };
         let p = top_bar_plan(1200.0, false, &w);
         assert!(p.wordmark && p.pill == PillText::Full && !p.second_row);
-        let p = top_bar_plan(970.0, false, &w);
+        let p = top_bar_plan(752.0, false, &w);
         assert!(!p.wordmark && p.pill == PillText::Full && !p.second_row, "{p:?}");
-        let p = top_bar_plan(850.0, false, &w);
+        let p = top_bar_plan(632.0, false, &w);
         assert!(p.pill == PillText::Short && !p.second_row, "{p:?}");
-        // search and range move down, and the first row is fitted again from the full bar
-        let p = top_bar_plan(700.0, false, &w);
-        assert!(p.pill == PillText::Full && p.wordmark && p.second_row, "{p:?}");
+        // the range moves down, and the first row is fitted again from the full bar
+        let p = top_bar_plan(480.0, false, &w);
+        assert!(p.pill == PillText::Short && !p.wordmark && p.second_row, "{p:?}");
         let p = top_bar_plan(464.0, true, &w);
-        assert!(p.second_row && !p.wordmark && p.pill != PillText::Full, "{p:?}");
-        assert!(p.range_up && p.tests && p.tests_short, "the range shares the first row where it fits: {p:?}");
+        assert!(!p.second_row && p.tests && p.tests_short, "the range shares the first row where it fits: {p:?}");
         let p = top_bar_plan(320.0, true, &w);
-        assert!(p.tests_short && p.pill != PillText::Full && !p.overflow, "{p:?}");
+        assert!(p.second_row && p.tests_short && p.pill != PillText::Full && !p.overflow, "{p:?}");
         let p = top_bar_plan(100.0, true, &w);
         assert!(!p.logo && !p.start && !p.tests && p.pill == PillText::Glyph && p.overflow, "{p:?}");
         // within one row layout a wider bar never shows a shorter pill
@@ -1177,7 +1221,7 @@ mod tests {
             for width in (100..1500).step_by(2) {
                 let p = top_bar_plan(width as f32, compact, &w);
                 if let Some(q) = last
-                    && (q.second_row, q.range_up) == (p.second_row, p.range_up)
+                    && q.second_row == p.second_row
                 {
                     assert!(rank(p.pill) >= rank(q.pill), "{width}: {q:?} then {p:?}");
                 }
@@ -1188,12 +1232,20 @@ mod tests {
 
     #[test]
     fn pill_text_shortens_in_two_steps() {
-        let full = "Recording 01:02:05 \u{b7} 12.4 MB \u{b7} saved 3 s ago";
+        let full = "Recording 01:02:05 \u{b7} 11.8 MiB \u{b7} saved 3 s ago";
         assert_eq!(pill_text(full, PillKind::Recording, PillText::Full), full);
         assert_eq!(pill_text(full, PillKind::Recording, PillText::Short), "Recording 01:02:05");
         assert_eq!(pill_text(full, PillKind::Recording, PillText::Clock), "01:02:05");
         assert_eq!(pill_text("Not recording", PillKind::Idle, PillText::Clock), "Not recording");
         assert_eq!(pill_text(full, PillKind::Recording, PillText::Glyph), "");
+    }
+
+    #[test]
+    fn the_pill_makes_room_for_the_next_save() {
+        let widest = pill_reserve("Recording 01:23:45 \u{b7} 11.8 MiB \u{b7} saved 3 s ago");
+        assert_eq!(widest[0], "Recording 00:00:00 \u{b7} 00.0 MiB \u{b7} saved 00 s ago");
+        assert_eq!(pill_reserve("Recording 01:23:59 \u{b7} 11.8 MiB \u{b7} saved just now"), widest);
+        assert_eq!(pill_reserve("Not recording")[0], "Not recording");
     }
 
     #[test]
@@ -1238,7 +1290,7 @@ mod tests {
         };
         let s = status_text(&f);
         assert!(
-            s.starts_with("sampling 250 ms \u{b7} UI measuring \u{b7} dropped 3 \u{b7} recorder overhead 0.4 % CPU"),
+            s.starts_with("sampling 250 ms \u{b7} UI idle \u{b7} dropped 3 \u{b7} recorder overhead 0.4 % CPU"),
             "{s}"
         );
         assert!(s.contains("running as root") && s.ends_with("demo data"), "{s}");

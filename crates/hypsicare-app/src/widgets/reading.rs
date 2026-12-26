@@ -213,14 +213,23 @@ pub fn describe_state(state: DataState, detail: Option<&str>, hints: &StateHints
 }
 
 /// Draws a data state: glyph, words, colour, tooltip.
+///
+/// It takes the room of its own text and no more, and the sign comes first in a right-aligned cell too: so it
+/// stands on the line of the values around it.
 pub fn state_label(ui: &mut Ui, st: &StateText) -> Response {
+    const SIGN: f32 = 12.0;
+    const GAP: f32 = 4.0;
     let tokens = theme::current(ui.ctx()).tokens;
     let color = st.state.color(&tokens);
-    let size = ui.text_style_height(&egui::TextStyle::Body).max(12.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let g = glyph(ui, st.state.glyph(), color, size).on_hover_text(&st.tooltip);
-        let l = ui.label(RichText::new(&st.words).color(color)).on_hover_text(&st.tooltip);
+    let words = RichText::new(&st.words).color(color);
+    let font = egui::FontSelection::Default.resolve(ui.style());
+    let text = ui.fonts_mut(|f| f.layout_no_wrap(st.words.clone(), font, color).size());
+    let width = (SIGN + GAP + text.x).ceil().min(ui.available_width());
+    let size = egui::vec2(width, text.y.max(SIGN));
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let g = glyph(ui, st.state.glyph(), color, SIGN).on_hover_text(&st.tooltip);
+        let l = ui.label(words).on_hover_text(&st.tooltip);
         g.union(l)
     })
     .inner
@@ -317,6 +326,29 @@ mod tests {
             &StateHints { gap: Some((0, 60_000)), ..Default::default() },
         );
         assert_eq!(g.tooltip, "No data recorded from 1970-01-01 00:00:00 to 1970-01-01 00:01:00 (recorder stopped).");
+    }
+
+    #[test]
+    fn a_state_is_one_line_of_text_with_its_sign_first_whichever_way_the_cell_runs() {
+        use egui_kittest::kittest::Queryable;
+        for layout in [
+            egui::Layout::left_to_right(egui::Align::Center),
+            egui::Layout::right_to_left(egui::Align::Center),
+            egui::Layout::top_down(egui::Align::Min),
+        ] {
+            let mut whole = egui::Rect::NOTHING;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 60.0)).build_ui(|ui| {
+                crate::theme::Theme::dark().apply(ui.ctx());
+                ui.set_style(ui.ctx().global_style());
+                let st = describe_state(DataState::Unsupported, None, &StateHints::default());
+                ui.with_layout(layout, |ui| whole = state_label(ui, &st).rect);
+            });
+            h.run_steps(3);
+            let words = h.get_by_label("unsupported").rect();
+            drop(h);
+            assert!(whole.min.x + 12.0 < words.min.x, "{layout:?}: the sign at {whole:?}, the words at {words:?}");
+            assert!(whole.height() < 18.0, "{layout:?}: {} points tall", whole.height());
+        }
     }
 
     #[test]

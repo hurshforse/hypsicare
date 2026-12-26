@@ -136,7 +136,7 @@ fn the_idle_screen_shows_every_control_and_never_a_made_up_number() {
         "Resolution",
         "MSAA",
         "Video memory",
-        "Preview (PLACEHOLDER)",
+        "Preview (STILL IMAGE)",
         "Not running",
     ] {
         assert!(
@@ -201,11 +201,13 @@ fn a_benchmark_runs_through_the_shared_runner_and_ends_in_a_result_card() {
     let rec = Arc::new(FakeRecorder::recording(1_797_735_000_000));
     let mut h = open(init_with_recorder(&home, rec.clone()));
     run_confirmed(&mut h, "Start benchmark");
-    until(&mut h, "the run shows as running", |h| !moose_running(h).is_empty());
-    let running = moose_running(&h);
-    assert_eq!(running.len(), 1);
-    assert!(running[0].name.starts_with("Hypsi Bench"), "{}", running[0].name);
-    h.get_by_role_and_label(Role::Button, "Stop");
+    // all at one moment: on a busy computer the short demo run can end within the next few frames
+    until(&mut h, "one Hypsi Bench run with a Stop button", |h| {
+        let running = moose_running(h);
+        running.len() == 1
+            && running[0].name.starts_with("Hypsi Bench")
+            && h.query_by_role_and_label(Role::Button, "Stop").is_some()
+    });
     until(&mut h, "the run finished", |h| finished_count(h) == 1);
     until(&mut h, "the card shows the run", |h| has(h, "Run") && has(h, "Average FPS"));
     let r = moose_finished(&h).remove(0);
@@ -402,11 +404,12 @@ fn the_sensors_are_on_screen_during_a_run() {
         h.run_steps(12);
         // above the status bar
         let bottom = h.ctx.content_rect().max.y - 30.0;
-        for label in ["GPU temperature", "Temperature", "memory", "fan"] {
-            let r = h.get_by_label(label).rect();
+        for label in ["FPS", "Frame time", "Temperature", "memory", "fan"] {
+            // the result card further down has a frame time too
+            let r = h.get_all_by_label(label).next().expect(label).rect();
             assert!(r.max.y <= bottom, "{size:?}: {label} at {r:?}, below {bottom}");
         }
-        assert!(h.query_by_label("FPS").is_none(), "{size:?}: the frame rate is shown once, in the read-out");
+        assert!(h.query_by_label("GPU temperature").is_none(), "{size:?}: the temperature is shown once");
     }
     click_button(&mut h, "Stop");
     until(&mut h, "the run finished", |h| finished_count(h) == 1);
@@ -453,8 +456,64 @@ fn compare_opens_results() {
     let home = Home::new(true);
     let (init, _clock) = demo_init(&home);
     let mut h = open(init);
+    // the demo's own example is in no store: there is nothing to compare
+    assert!(h.get_by_role_and_label(Role::Button, "Compare to\u{2026}").accesskit_node().is_disabled());
+    run_confirmed(&mut h, "Start benchmark");
+    until(&mut h, "the run finished", |h| finished_count(h) == 1);
+    h.run_steps(4);
     click_button(&mut h, "Compare to\u{2026}");
     assert_eq!(app(&h).current_view(), ViewId::Results);
+}
+
+/// Run is the main button and as high as Stop, and nothing in its column moves when a run starts.
+#[test]
+fn a_run_moves_neither_the_settings_nor_the_readings() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    for size in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        hypsicare_app::headless::set_window_size(&mut h, size);
+        h.run_steps(8);
+        click_button(&mut h, "Stress");
+        h.run_steps(8);
+        let button = |h: &H, name| h.get_by_role_and_label(Role::Button, name).rect();
+        let left =
+            |h: &H| ["FPS", "1 % low", "Frame time"].map(|l| h.get_all_by_label(l).next().expect(l).rect().min.x);
+        let (run, mode, cells) = (button(&h, "Run"), h.get_by_label("Mode").rect(), left(&h));
+        assert!((run.height() - hypsicare_app::theme::MAIN_BUTTON_HEIGHT).abs() < 0.5, "{size:?}: {run:?}");
+        run_confirmed(&mut h, "Start stress test");
+        until(&mut h, "the stress run shows as running", |h| !moose_running(h).is_empty());
+        until(&mut h, "the figures", |h| h.query_all_by_label_contains(" ms").next().is_some());
+        h.run_steps(6);
+        assert_eq!(button(&h, "Stop"), run, "{size:?}");
+        assert_eq!(h.get_by_label("Mode").rect(), mode, "{size:?}: the column moved");
+        assert_eq!(left(&h), cells, "{size:?}: the readings moved");
+        let before = finished_count(&h);
+        click_button(&mut h, "Stop");
+        until(&mut h, "the run finished", |h| finished_count(h) == before + 1);
+        h.run_steps(8);
+    }
+}
+
+/// The integrity pass has its own frame: neither the options nor the question before it describe another one.
+#[test]
+fn the_integrity_pass_names_no_setting_that_does_not_apply() {
+    let home = Home::new(true);
+    let (init, _clock) = demo_init(&home);
+    let mut h = open(init);
+    let own = "Always renders one 480\u{d7}270 frame, twice.";
+    assert!(has(&h, "feather strands per frame") && !has(&h, own));
+    click_button(&mut h, "Integrity pass");
+    assert!(has(&h, own) && !has(&h, "feather strands per frame"), "{:#?}", all_texts(&h));
+    assert!(h.get_by_role_and_label(Role::Button, "1080p").accesskit_node().is_disabled());
+    assert!(has(&h, "Integrity pass \u{b7} one small frame, twice"));
+    // of all texts, only the example result below the question speaks of a density
+    let density = |h: &H| all_texts(h).iter().filter(|t| t.contains("strand density")).count();
+    let before = density(&h);
+    click_button(&mut h, "Run");
+    h.get_by_role_and_label(Role::Button, "Start integrity pass");
+    assert!(has(&h, own) && density(&h) <= before, "{:#?}", all_texts(&h));
+    click_button(&mut h, "Cancel");
 }
 
 #[test]

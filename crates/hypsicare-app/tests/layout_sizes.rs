@@ -1,5 +1,5 @@
 //! The size sweep of the interface design: every view at every window size from 480x480 to 2560x1440 (and at
-//! 150 % and 200 % scale), in the dark theme and once in light. No widget may lie beyond the window's sides or
+//! 150 % and 200 % scale), in the dark theme, once in light and twice in black. No widget may lie beyond the window's sides or
 //! be cut off sideways by the area it is in, and no two panels or controls may cover each other. The frame
 //! (top bar, banners, status bar, drawer) is part of what is checked. Also: every view is reachable through
 //! the drawer, "Stop all" never disappears, the appearance choices persist and the scale shortcuts work.
@@ -22,6 +22,7 @@ use hypsicare_app::services::recorder::{FakeRecorder, RecorderStatus};
 use hypsicare_app::services::testctl::DemoTests;
 use hypsicare_app::state::Settings;
 use hypsicare_app::theme::{ThemePreference, UiScale};
+use hypsicare_app::widgets::WidthClass;
 use std::sync::Arc;
 use view_sweep_support::{H, defects, defects_of, resize, widgets};
 
@@ -41,6 +42,8 @@ fn cases() -> Vec<((f32, f32), u16, ThemePreference)> {
     v.push(((1280.0, 800.0), 150, ThemePreference::Dark));
     v.push(((1280.0, 800.0), 200, ThemePreference::Dark));
     v.push(((800.0, 600.0), 100, ThemePreference::Light));
+    v.push(((480.0, 480.0), 100, ThemePreference::Black));
+    v.push(((1280.0, 800.0), 100, ThemePreference::Black));
     v
 }
 
@@ -281,12 +284,49 @@ fn a_limited_size_is_written_out_beside_the_control_in_the_menu() {
     let window = h.ctx.content_rect();
     let said = h.get_by_label_contains("too small for 300 %; it is drawn at 150 %").rect();
     assert!(window.contains_rect(said), "{said:?} in {window:?}");
-    for name in ["Smaller interface", "Larger interface", "Theme: dark"] {
+    for name in ["Smaller interface", "Larger interface"].into_iter().chain(THEME_BUTTONS) {
         let r = h.get_by_role_and_label(Role::Button, name).rect();
         assert!(window.contains_rect(r) && r.min.y >= said.max.y - 0.5, "{name}: {r:?} under {said:?}");
     }
     let d = defects(&h);
     assert!(d.is_empty(), "{d:?}");
+}
+
+const THEME_BUTTONS: [&str; 4] = ["Theme: system", "Theme: light", "Theme: dark", "Theme: black"];
+
+/// The four theme buttons are whole and apart: at the foot of the menu in the smallest window, and in the status
+/// bar at the narrowest width that has them there.
+#[test]
+fn every_theme_button_is_on_screen() {
+    let home = Home::new(true);
+    let (init, _) = demo_init(&home);
+    let mut h = settled(init);
+    let check = |h: &H, what: &str| {
+        let window = h.ctx.content_rect();
+        let rects: Vec<_> = THEME_BUTTONS.map(|n| h.get_by_role_and_label(Role::Button, n).rect()).into();
+        for (i, r) in rects.iter().enumerate() {
+            assert!(window.contains_rect(*r), "{what}: {} at {r:?} in {window:?}", THEME_BUTTONS[i]);
+            assert!(i == 0 || r.min.x >= rects[i - 1].max.x, "{what}: {} overlaps", THEME_BUTTONS[i]);
+        }
+    };
+    let mut width = 480.0;
+    while WidthClass::of(width).is_compact() {
+        width += 1.0;
+    }
+    // twice the threshold for 200 %, so that the bar keeps the buttons at both sizes
+    for (size, percent) in [((width, 600.0), 100), ((2.0 * width, 800.0), 200)] {
+        resize(&mut h, size, percent, ThemePreference::Black);
+        assert!(!WidthClass::of(h.ctx.content_rect().width()).is_compact(), "{percent} %: compact");
+        check(&h, &format!("status bar, {percent} %"));
+    }
+    for percent in [100, 200] {
+        resize(&mut h, (480.0, 480.0), percent, ThemePreference::Black);
+        h.get_by_role_and_label(Role::Button, "Menu").click();
+        h.run_steps(8);
+        check(&h, &format!("menu, {percent} %"));
+        h.get_by_role_and_label(Role::Button, "Close menu").click();
+        h.run_steps(4);
+    }
 }
 
 #[test]
@@ -449,6 +489,32 @@ fn scale_and_theme_choices_persist_and_reload() {
     assert_eq!(app_state(&mut h).ui_percent, 110);
     assert!((h.ctx.zoom_factor() - 1.1).abs() < 0.001);
     assert_eq!(app_state(&mut h).theme.kind, hypsicare_app::theme::ThemeKind::Light);
+}
+
+/// Black is written as `black`, comes back at the next start, and `darker` is read as the same theme.
+#[test]
+fn the_black_theme_persists_and_reloads() {
+    let home = Home::new(true);
+    let mut h = settled(common::realistic_init(&home, "proc"));
+    h.get_by_role_and_label(Role::Button, "Theme: black").click();
+    for _ in 0..200 {
+        h.run_steps(2);
+        if Settings::load(&home.paths).settings.theme == ThemePreference::Black {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(h);
+    let file = home.paths.config_file();
+    let text = std::fs::read_to_string(&file).expect("config");
+    assert!(text.contains("theme = \"black\""), "{text}");
+    for written in [text.clone(), text.replace("\"black\"", "\"darker\"")] {
+        std::fs::write(&file, written).expect("write");
+        let mut h = settled(common::realistic_init(&home, "proc"));
+        h.run_steps(4);
+        assert_eq!(app_state(&mut h).theme_preference(), ThemePreference::Black);
+        assert_eq!(app_state(&mut h).theme.kind, hypsicare_app::theme::ThemeKind::Black);
+    }
 }
 
 #[test]

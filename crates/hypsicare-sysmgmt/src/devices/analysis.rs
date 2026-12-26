@@ -4,6 +4,7 @@ use super::updates::{PackageManager, PackageUpdateInfo, UpdateStatus};
 use super::{DeviceRecord, DeviceSnapshot, DriverBinding, ModuleCandidate};
 use crate::common::ProposedChange;
 use crate::events::{EventClass, classes_of};
+use crate::stability::analysis::counted;
 use hypsicare_core::{
     Confidence, Event, EventOrigin, Evidence, Finding, Missing, Novelty, Reading, Severity, Unavailable,
 };
@@ -398,7 +399,10 @@ pub fn analyze_devices(snap: &DeviceSnapshot, events: &[Event], updates: &[Packa
                 format!("Kernel module {module} failed to load"),
                 confidence,
                 severity,
-                format!("{} log line(s) report a failed load of {module}. Last: {last:?}. {tail}", evs.len()),
+                format!(
+                    "{} a failed load of {module}. Last: {last:?}. {tail}",
+                    counted(evs.len(), "log line reports", "log lines report")
+                ),
                 vec![ev(format!("Module load failure lines for {module}"), cap_origins(&evs, 20))],
             ),
             proposed: Vec::new(),
@@ -440,8 +444,8 @@ pub fn analyze_devices(snap: &DeviceSnapshot, events: &[Event], updates: &[Packa
             confidence,
             severity,
             format!(
-                "{} firmware load failure line(s); files: {}.{}{}",
-                fails.len(),
+                "{}; files: {}.{}{}",
+                counted(fails.len(), "firmware load failure line", "firmware load failure lines"),
                 if files.is_empty() {
                     "not named".to_string()
                 } else {
@@ -582,7 +586,7 @@ pub fn analyze_devices(snap: &DeviceSnapshot, events: &[Event], updates: &[Packa
                 format!("Competing drivers for {}", devs.join(", ")),
                 Confidence::Suspected,
                 Severity::Warning,
-                format!("More than one module claims these device(s) and the device has no bound driver: {}. A blacklisted module that is loaded anyway (for example from the initramfs) or two live candidates can prevent either from binding.", desc.join("; ")),
+                format!("More than one module claims {}: {}. A blacklisted module that is loaded anyway (for example from the initramfs) or two live candidates can prevent either from binding.", if devs.len() == 1 { "this device and the device has no bound driver" } else { "these devices, which have no bound driver" }, desc.join("; ")),
                 vec![ev(format!("candidate modules: {}", desc.join("; ")), Vec::new()), ev("events mentioning the device", cap_origins(&evs, 20))],
             ),
             proposed: Vec::new(),
@@ -610,7 +614,7 @@ pub fn analyze_devices(snap: &DeviceSnapshot, events: &[Event], updates: &[Packa
                 format!("Blacklisted driver loaded next to the bound one for {}", devs.join(", ")),
                 Confidence::Suspected,
                 Severity::Notice,
-                format!("The device(s) are bound to {bound_name}, but {} also claim(s) them and are loaded although a blacklist rule blocks them (for example from the initramfs). Both drivers may probe the hardware, which can cause resets or a lost device.", desc.join("; ")),
+                format!("{} bound to {bound_name}, but {} also {} and {} loaded although a blacklist rule blocks {} (for example from the initramfs). Both drivers may probe the hardware, which can cause resets or a lost device.", if devs.len() == 1 { "The device is" } else { "The devices are" }, desc.join("; "), match (desc.len() == 1, devs.len() == 1) { (true, true) => "claims it", (true, false) => "claims them", (false, true) => "claim it", (false, false) => "claim them" }, if desc.len() == 1 { "is" } else { "are" }, if desc.len() == 1 { "it" } else { "them" }),
                 vec![ev(format!("bound module {bound_name}; also loaded: {}", desc.join("; ")), Vec::new()), ev("events mentioning the device", cap_origins(&evs, 20))],
             ),
             proposed: Vec::new(),
@@ -777,8 +781,10 @@ fn no_driver_finding(
                 Confidence::Suspected,
                 if important { Severity::Warning } else { Severity::Notice },
                 format!(
-                    "Module(s) {} are loaded but did not bind to this device; probing may have failed or another driver claimed it first.",
-                    loaded.iter().map(|c| c.module.as_str()).collect::<Vec<_>>().join(", ")
+                    "{} {} {} loaded but did not bind to this device; probing may have failed or another driver claimed it first.",
+                    if loaded.len() == 1 { "Module" } else { "Modules" },
+                    loaded.iter().map(|c| c.module.as_str()).collect::<Vec<_>>().join(", "),
+                    if loaded.len() == 1 { "is" } else { "are" }
                 ),
             )
         } else {
@@ -1035,13 +1041,7 @@ mod tests {
         let r = ScriptedCommandRunner::new();
         let f = "/lib/modules/6.8.0/extra/nvidia.ko.xz";
         r.ok("rpm", &["-qf", "--queryformat", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n", "--", f], "kmod-nvidia\t565-1\n");
-        r.exit(
-            "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia"],
-            100,
-            "kmod-nvidia.x86_64 570-1 rpmfusion\n",
-            "",
-        );
+        r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 100, "kmod-nvidia.x86_64 570-1 rpmfusion\n", "");
         let up = check_package_update(&r, "nvidia", f);
         let r2 = ScriptedCommandRunner::new();
         for p in ["rpm", "dpkg", "pacman"] {
@@ -1127,7 +1127,7 @@ mod tests {
         let c = a.findings.iter().find(|f| f.kind == DeviceIssueKind::SuspectedConflict).expect("conflict");
         assert_eq!(c.finding.confidence, Confidence::Suspected);
         assert!(c.finding.summary.contains("nvidia") && c.finding.summary.contains("nouveau"));
-        assert!(c.finding.summary.contains("loaded although a blacklist rule blocks them"));
+        assert!(c.finding.summary.contains("is loaded although a blacklist rule blocks it"));
         assert!(c.subject.contains("nouveau"));
         // Without the loaded rival there is nothing to report.
         std::fs::remove_dir_all(fx.root.path("/sys/module/nouveau")).expect("rm");

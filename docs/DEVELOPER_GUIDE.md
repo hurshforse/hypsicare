@@ -663,8 +663,8 @@ Rules for UI tests (ARCHITECTURE.md section 9):
 The `hypsicare` binary has these flags, from `crates/hypsicare-app/src/cli.rs`:
 
 ```
-hypsicare [--demo] [--home DIR] [--session ID] [--view VIEW] [--theme system|dark|light] [--scale PERCENT|auto]
-hypsicare --screenshot VIEW OUT.png WxH [--demo] [--theme system|dark|light] [--scale PERCENT|auto]
+hypsicare [--demo] [--home DIR] [--session ID] [--view VIEW] [--theme system|dark|light|black] [--scale PERCENT|auto]
+hypsicare --screenshot VIEW OUT.png WxH [--demo] [--theme system|dark|light|black] [--scale PERCENT|auto]
 hypsicare --version | --help
 ```
 
@@ -676,7 +676,8 @@ hypsicare --version | --help
   `os_stability`, `network`, `timeline`, `previous_run`, `incident`, `ai_access`, `export`
   and `settings`. Titles such as `Hypsi Bench` (and the old `Moose Bench`) are also accepted. Case is ignored, and `-`,
   `_` and space are treated alike.
-- `--theme` sets the theme. In screenshot and demo mode `system` is dark and the desktop is not asked.
+- `--theme` sets the theme: `system`, `dark`, `light` or `black` (`darker` is also accepted for black). In screenshot and
+  demo mode `system` is dark and the desktop is not asked.
 - `--scale` sets the interface scale (50 to 300 percent, or `auto`). A screenshot without it is drawn at 100 %;
   `WxH` is always the size of the picture in pixels.
 - `--screenshot VIEW OUT.png WxH` renders one view offscreen to a PNG and exits. The size
@@ -684,7 +685,7 @@ hypsicare --version | --help
   The screenshot never writes the user's configuration.
 
 `cargo xtask shots` writes one screenshot per view with `--demo --screenshot`
-into `target/evidence/shots`. Add `--all-themes` for both themes.
+into `target/evidence/shots`. Add `--all-themes` for all three themes (dark, light and black).
 
 ## 11. The MCP server
 
@@ -880,8 +881,8 @@ Differences between this guide, the code and the older design documents. The cod
 - `packaging/BUILD.txt` and the header of `xtask/src/main.rs` say there is no cargo alias. There is one.
 - `paths.rs` defines `app.log`, and no code writes it.
 - The workspace `repository` URL (and the same URL in the spec, the PKGBUILD and the metainfo) is a placeholder.
-- `docs/evidence/KNOWN_LIMITATIONS.md` item 63 says the top-bar search works in Processes only. The code
-  makes it work in Devices, Events, Processes, Results and Services.
+- `docs/evidence/KNOWN_LIMITATIONS.md` item 63 describes the top-bar search of 0.1.0. That box is gone: each
+  view that filters by text has its own field.
 - The GUI's `--demo` and `--screenshot` flags are documented from `cli.rs`. Screenshots are rendered on a
   software adapter and the host evidence shows 19 views. That evidence covers no windowed launch; later
   runs used private KWin (Wayland) virtual desktops only.

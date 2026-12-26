@@ -6,8 +6,8 @@
   "files": [
     {
       "path": "index.md",
-      "bytes": 7019,
-      "sha256": "1f330f1d338986fb4265dafae2ae45e548230df763dcca3d5187c35343de3ded"
+      "bytes": 6964,
+      "sha256": "45210b551cb2131fc26b1944c493ce2bbe868e2c28423a4cc7a9688e106323a4"
     },
     {
       "path": "sessions/20251009T085321Z-00000001/events-001.md",
@@ -16,28 +16,28 @@
     },
     {
       "path": "sessions/20251009T085321Z-00000001/incident.md",
-      "bytes": 7374,
-      "sha256": "ce91ef4c3279057a53d1b5580ace28fa75aa278f04861d1e24c638a59b1a7a41"
+      "bytes": 7348,
+      "sha256": "e30bebcf08c3834413630e6380e0dd2e02cfc08f5e94cfc0d4dfc5c96753cd91"
     },
     {
       "path": "sessions/20251009T085321Z-00000001/inventory.md",
-      "bytes": 1306,
-      "sha256": "0d725041a76f89cce796043ea2a44745312a3b39309dab8df284d733f0c56953"
+      "bytes": 1303,
+      "sha256": "fdb709435e246e7843b3f4a9c3f52c98934c2834871d4e74197ae330ab5e5108"
     },
     {
       "path": "sessions/20251009T085321Z-00000001/metrics-001.md",
-      "bytes": 18914,
-      "sha256": "ddcd684bd380c39ed87d91d610c4e0d11e69d9f4e0440cacada9440fb2e113c8"
+      "bytes": 18820,
+      "sha256": "c8de72121107c5d3c8930718e4400f896c5c34a70fd57d9406119993603f26b0"
     },
     {
       "path": "sessions/20251009T085321Z-00000001/summary.md",
-      "bytes": 2255,
-      "sha256": "efc6f6d9ebb3de025fd9127232649b1c4b15a5d9a624cf3894aaa9bdebfd4eea"
+      "bytes": 2235,
+      "sha256": "1346f8fda1d337a9d5e8de9fc21fae5873849b48ad8eaee2f8644a77e1db27d7"
     },
     {
       "path": "sessions/20251009T085321Z-00000001/tests.md",
-      "bytes": 3546,
-      "sha256": "b79a1036750d95ffb0f32afd3cbcdb17ae15e5fe8f30220348f7ad037faeef23"
+      "bytes": 3534,
+      "sha256": "ebb0e95a90936735cf21c0a16ace5704ed9b99f65ac11f83c1f672274e339be3"
     },
     {
       "path": "sessions/20251009T085322Z-00000002/events-001.md",
@@ -46,13 +46,13 @@
     },
     {
       "path": "sessions/20251009T085322Z-00000002/incident.md",
-      "bytes": 2731,
-      "sha256": "777f207ba74d1e646b05ba82e70680e1dffd389976de7a8a97394c7988ff405c"
+      "bytes": 2720,
+      "sha256": "2b0a0482b3ecaaa761b46f13ec3b26d2a127b7af5f9217ecdddf9f57655ce588"
     },
     {
       "path": "sessions/20251009T085322Z-00000002/metrics-001.md",
-      "bytes": 9750,
-      "sha256": "4039aff80b82c14b9a37d127b74d7a055f7fc4e7c6ab63bb0379adfe3e1aec54"
+      "bytes": 9683,
+      "sha256": "e0d47bce66de8cf864eadb524d85e3a5cf1b7ca06aa61d8a337f6c7cd425658a"
     },
     {
       "path": "sessions/20251009T085322Z-00000002/previous-run.md",
@@ -61,8 +61,8 @@
     },
     {
       "path": "sessions/20251009T085322Z-00000002/summary.md",
-      "bytes": 1832,
-      "sha256": "b76cfaff776f64bf7480f28cfdf5cb6a037edb7f010ffe6b29588409fff69164"
+      "bytes": 1814,
+      "sha256": "8a013284d1f0687d5d05afc678f90a6774de752b767f6c634337942d928d4f43"
     }
   ]
 }

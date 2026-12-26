@@ -1,4 +1,4 @@
-//! Regression tests for the first independent GUI review: the top-bar search, the Overview evidence link and
+//! Regression tests for the first independent GUI review: the search shortcut, the Overview evidence link and
 //! the recorder pill's honesty about an unknown session size.
 
 mod common;
@@ -58,9 +58,9 @@ fn ctrl_f_focuses_the_search_field_of_the_view_that_has_one() {
 fn show_on_timeline_names_the_metric_of_the_expanded_card() {
     let (mut h, _home) = open(ViewId::Overview);
     // expand the Network card, brush a selection, follow the link
-    h.get_by_role_and_label(Role::Button, "Network card").scroll_to_me();
+    h.get_by_role_and_label(Role::Button, "Network card, download").scroll_to_me();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Network card").click();
+    h.get_by_role_and_label(Role::Button, "Network card, download").click();
     h.run_steps(4);
     h.state_mut().app.as_mut().expect("app").state.live_brush =
         Some(hypsicare_core::TimeRange::new(NOW_MS - 120_000, NOW_MS - 60_000));

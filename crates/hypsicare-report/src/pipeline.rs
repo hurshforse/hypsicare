@@ -7,7 +7,7 @@
 
 use crate::analysis::{self, CHANGE_COLS, EvRef, GAP_COLS, Links, NARROW, SERVICE_COLS, TestView};
 use crate::error::{ReportError, Result};
-use crate::fmt::{NA, duration_ms, format_number, iso, severity_label, unavailable_label, uptime};
+use crate::fmt::{NA, counted, duration_ms, format_number, iso, severity_label, unavailable_label, uptime};
 use crate::md::{heading, split_body, table, table_head, table_row};
 use crate::model::{
     ExportCounts, ExportFile, ExportOptions, ExportRequest, LayoutUsed, MissingItem, MissingKind, Phase, Progress,
@@ -344,7 +344,8 @@ pub(crate) fn run(
     if analysed_from > 0 && (run.opts.include_incident_report || run.opts.include_previous_run) {
         run.warnings.push(format!(
             "Incident reports and previous-run analyses are produced for the newest {MAX_ANALYSED_SESSIONS} \
-             sessions only; {analysed_from} older session(s) have none."
+             sessions only; {analysed_from} older {} none.",
+            if analysed_from == 1 { "session has" } else { "sessions have" }
         ));
     }
     for (i, s) in sessions.iter().enumerate() {
@@ -530,8 +531,9 @@ impl Run<'_> {
                 Some(&s.id),
                 MissingKind::DamagedRecording,
                 &format!(
-                    "recovery found {} torn byte(s) and {} damaged or undecodable frame(s); some records may be missing",
-                    rec.torn_bytes, rec.skipped_frames
+                    "recovery found {} and {}; some records may be missing",
+                    counted(rec.torn_bytes, "torn byte", "torn bytes"),
+                    counted(rec.skipped_frames, "damaged or undecodable frame", "damaged or undecodable frames")
                 ),
             );
         }
@@ -772,7 +774,10 @@ impl Run<'_> {
             self.miss(
                 Some(&id),
                 MissingKind::DamagedRecording,
-                &format!("{skipped} damaged frame(s) were skipped while reading events"),
+                &format!(
+                    "{} skipped while reading events",
+                    counted(skipped, "damaged frame was", "damaged frames were")
+                ),
             );
         }
         if cut {
@@ -792,7 +797,7 @@ impl Run<'_> {
             let first = pager.title_for(1);
             let n_parts = pager.seq;
             parts.list.push((
-                format!("events ({written} rows in {n_parts} file(s))"),
+                format!("events ({} in {})", counted(written, "row", "rows"), counted(n_parts, "file", "files")),
                 pager.path_for(1),
                 first,
                 written,
@@ -911,7 +916,7 @@ impl Run<'_> {
             links.metrics = None;
         } else {
             parts.list.push((
-                format!("metrics ({n} series in {} file(s))", pager.seq),
+                format!("metrics ({n} series in {})", counted(pager.seq, "file", "files")),
                 pager.path_for(1),
                 pager.title_for(1),
                 n,
@@ -941,13 +946,13 @@ impl Run<'_> {
             let mut p = Vec::new();
             if unavailable > 0 {
                 let rs = reasons.iter().map(|(k, v)| format!("{k} \u{d7}{v}")).collect::<Vec<_>>().join(", ");
-                p.push(format!("{unavailable} unavailable bucket(s) ({rs})"));
+                p.push(format!("{} ({rs})", counted(unavailable, "unavailable bucket", "unavailable buckets")));
             }
             if gap > 0 {
-                p.push(format!("{gap} bucket(s) inside a recorded gap"));
+                p.push(format!("{} inside a recorded gap", counted(gap, "bucket", "buckets")));
             }
             if none > 0 {
-                p.push(format!("{none} bucket(s) without samples"));
+                p.push(format!("{} without samples", counted(none, "bucket", "buckets")));
             }
             p.join("; ")
         };
@@ -961,14 +966,27 @@ impl Run<'_> {
             self.miss(
                 Some(session),
                 MissingKind::PartialMetric,
-                &format!("metric {}: {} of {total} bucket(s) have no value; {why}", r.metric, r.missing_buckets),
+                &format!(
+                    "metric {}: {} of {total} {} no value; {why}",
+                    r.metric,
+                    r.missing_buckets,
+                    match (total == 1, r.missing_buckets == 1) {
+                        (true, _) => "bucket has",
+                        (false, true) => "buckets has",
+                        (false, false) => "buckets have",
+                    }
+                ),
             );
         }
         if r.series.skipped_frames > 0 {
             self.miss(
                 Some(session),
                 MissingKind::DamagedRecording,
-                &format!("metric {}: {} damaged frame(s) skipped", r.metric, r.series.skipped_frames),
+                &format!(
+                    "metric {}: {} skipped",
+                    r.metric,
+                    counted(r.series.skipped_frames, "damaged frame", "damaged frames")
+                ),
             );
         }
     }
@@ -1008,27 +1026,27 @@ impl Run<'_> {
             format!("{:?} ({})", r.unit, r.unit.symbol())
         };
         o.push_str(&format!(
-            "- Metric: {} \u{2014} {}\n- Unit: {unit}\n- Source: {}\n- Range: {} to {} (bucket width {}); {} sample(s) in range; {} of {} bucket(s) without a value{}\n",
+            "- Metric: {} \u{2014} {}\n- Unit: {unit}\n- Source: {}\n- Range: {} to {} (bucket width {}); {} in range; {} of {} without a value{}\n",
             s.code(r.metric.as_str()),
             s.plain(&r.label),
             s.code(&r.source),
             iso(r.range.start_ms),
             iso(r.range.end_ms),
             duration_ms(r.series.bucket_ms),
-            r.series.samples,
+            counted(r.series.samples, "sample", "samples"),
             r.missing_buckets,
-            r.series.buckets.len(),
+            counted(r.series.buckets.len(), "bucket", "buckets"),
             if r.clamped { "; the scope shortened the range" } else { "" },
         ));
         match &r.stats {
             Some(st) => o.push_str(&format!(
-                "- Stats over values only: current {} \u{b7} min {} \u{b7} avg {} \u{b7} max {} \u{b7} n {} \u{b7} {} sample(s) unavailable and not counted\n\n",
+                "- Stats over values only: current {} \u{b7} min {} \u{b7} avg {} \u{b7} max {} \u{b7} n {} \u{b7} {} unavailable and not counted\n\n",
                 format_number(st.current),
                 format_number(st.min),
                 format_number(st.avg),
                 format_number(st.max),
                 st.n,
-                st.missing
+                counted(st.missing, "sample", "samples")
             )),
             None => o.push_str(
                 "- Stats: none. No value exists in this range (every sample was unavailable, or none was recorded). Nothing is shown as zero.\n\n",
@@ -1042,7 +1060,7 @@ impl Run<'_> {
             let st = b[i].status();
             if let Some(d) = &b[i].stats {
                 let state = if b[i].missing > 0 {
-                    format!("value, {} sample(s) unavailable", b[i].missing)
+                    format!("value, {} unavailable", counted(b[i].missing, "sample", "samples"))
                 } else {
                     "value".to_string()
                 };
@@ -1067,8 +1085,9 @@ impl Run<'_> {
                     BucketStatus::Gap => "gap (recorded gap, no samples)".to_string(),
                     BucketStatus::NoSamples => "no samples".to_string(),
                     BucketStatus::Unavailable => format!(
-                        "unavailable: {} ({samples} sample(s))",
-                        b[i].unavailable.map_or("unknown reason", unavailable_label)
+                        "unavailable: {} ({})",
+                        b[i].unavailable.map_or("unknown reason", unavailable_label),
+                        counted(samples, "sample", "samples")
                     ),
                     _ => "no value".to_string(),
                 };
@@ -1111,8 +1130,8 @@ impl Run<'_> {
                 Some(&id),
                 MissingKind::DamagedRecording,
                 &format!(
-                    "{} damaged frame(s) skipped while reading tests; a finished test may be shown as unfinished",
-                    res.skipped_frames
+                    "{} skipped while reading tests; a finished test may be shown as unfinished",
+                    counted(res.skipped_frames, "damaged frame", "damaged frames")
                 ),
             );
         }
@@ -1120,7 +1139,14 @@ impl Run<'_> {
             self.miss(
                 Some(&id),
                 MissingKind::Withheld,
-                &format!("{} test run(s) straddle the edge of the view and are withheld", res.withheld),
+                &format!(
+                    "{} withheld",
+                    counted(
+                        res.withheld,
+                        "test run straddles the edge of the view and is",
+                        "test runs straddle the edge of the view and are"
+                    )
+                ),
             );
         }
         let mut selected = Vec::new();
@@ -1143,7 +1169,10 @@ impl Run<'_> {
             self.miss(
                 Some(&id),
                 MissingKind::Truncated,
-                &format!("{cut} further test run(s) are not written (limit of {MAX_TESTS_PER_SESSION} per session)"),
+                &format!(
+                    "{} not written (limit of {MAX_TESTS_PER_SESSION} per session)",
+                    counted(cut, "further test run is", "further test runs are")
+                ),
             );
         }
         let mut body = String::from(
@@ -1212,14 +1241,24 @@ impl Run<'_> {
             self.miss(
                 Some(&id),
                 MissingKind::Withheld,
-                &format!("{} inventory snapshot(s) cannot be placed inside the view and are withheld", list.withheld),
+                &format!(
+                    "{} withheld",
+                    counted(
+                        list.withheld,
+                        "inventory snapshot cannot be placed inside the view and is",
+                        "inventory snapshots cannot be placed inside the view and are"
+                    )
+                ),
             );
         }
         if list.skipped_frames > 0 {
             self.miss(
                 Some(&id),
                 MissingKind::DamagedRecording,
-                &format!("{} damaged frame(s) skipped while reading inventory", list.skipped_frames),
+                &format!(
+                    "{} skipped while reading inventory",
+                    counted(list.skipped_frames, "damaged frame", "damaged frames")
+                ),
             );
         }
         if list.entries.is_empty() {
@@ -1268,7 +1307,8 @@ impl Run<'_> {
             }
             body.push_str(&table(&["Path", "Value"], &rows));
             if total > MAX_INVENTORY_ROWS {
-                body.push_str(&format!("{} more value(s) are not shown.\n\n", total - MAX_INVENTORY_ROWS));
+                let left = counted(total - MAX_INVENTORY_ROWS, "more value is", "more values are");
+                body.push_str(&format!("{left} not shown.\n\n"));
                 self.miss(
                     Some(&id),
                     MissingKind::Truncated,
@@ -1286,14 +1326,13 @@ impl Run<'_> {
                 body.push_str("No difference (volatile fields are ignored).\n\n");
             } else {
                 let notable = changes.iter().filter(|c| c.notable).count();
-                body.push_str(&format!("{} change(s), {notable} notable.\n\n", changes.len()));
+                let all = counted(changes.len(), "change", "changes");
+                body.push_str(&format!("{all}, {notable} notable.\n\n"));
                 let rows = analysis::change_rows(&self.scrub, &changes[..changes.len().min(MAX_INVENTORY_CHANGES)]);
                 body.push_str(&table(&CHANGE_COLS, &rows));
                 if changes.len() > MAX_INVENTORY_CHANGES {
-                    body.push_str(&format!(
-                        "{} more change(s) are not shown.\n\n",
-                        changes.len() - MAX_INVENTORY_CHANGES
-                    ));
+                    let left = counted(changes.len() - MAX_INVENTORY_CHANGES, "more change is", "more changes are");
+                    body.push_str(&format!("{left} not shown.\n\n"));
                 }
             }
         }
@@ -1342,8 +1381,10 @@ impl Run<'_> {
                 o.push_str("- Recording integrity: no torn tail and no damaged frames were found\n");
             }
             Some(r) => o.push_str(&format!(
-                "- Recording integrity: {} torn byte(s) at the end, {} damaged region(s), {} undecodable frame(s). Data around them may be missing.\n",
-                r.torn_bytes, r.corrupt_regions, r.undecodable_frames
+                "- Recording integrity: {} at the end, {}, {}. Data around them may be missing.\n",
+                counted(r.torn_bytes, "torn byte", "torn bytes"),
+                counted(r.corrupt_regions, "damaged region", "damaged regions"),
+                counted(r.undecodable_frames, "undecodable frame", "undecodable frames")
             )),
             None => {}
         }
@@ -1352,8 +1393,8 @@ impl Run<'_> {
             && r.unsynced_tail_bytes > 0
         {
             o.push_str(&format!(
-                "- {} byte(s) were written after the last checkpoint and may not have reached the disk if the machine lost power.\n",
-                r.unsynced_tail_bytes
+                "- {} written after the last checkpoint and may not have reached the disk if the machine lost power.\n",
+                counted(r.unsynced_tail_bytes, "byte was", "bytes were")
             ));
         }
         if s.state == Some(SessionState::Unterminated) {
@@ -1430,7 +1471,10 @@ impl Run<'_> {
                     self.miss(
                         Some(id),
                         MissingKind::DamagedRecording,
-                        &format!("{} damaged gap record(s); a gap may be missing from the list", g.skipped_frames),
+                        &format!(
+                            "{}; a gap may be missing from the list",
+                            counted(g.skipped_frames, "damaged gap record", "damaged gap records")
+                        ),
                     );
                 }
                 gap_list = g.gaps;
@@ -1456,8 +1500,8 @@ impl Run<'_> {
         } else {
             let total_ms: i64 = gap_list.iter().map(|g| g.duration_ms).sum();
             tail.push_str(&format!(
-                "{} gap(s), {} in total. Data is missing for these periods; it is not zero.\n\n",
-                gap_list.len(),
+                "{}, {} in total. Data is missing for these periods; it is not zero.\n\n",
+                counted(gap_list.len(), "gap", "gaps"),
                 duration_ms(total_ms)
             ));
             tail.push_str(&table(
@@ -1465,7 +1509,8 @@ impl Run<'_> {
                 &analysis::gap_rows(&self.scrub, &gap_list[..gap_list.len().min(MAX_LIST_ROWS)]),
             ));
             if gap_list.len() > MAX_LIST_ROWS {
-                tail.push_str(&format!("{} more gap(s) are not listed.\n\n", gap_list.len() - MAX_LIST_ROWS));
+                let left = counted(gap_list.len() - MAX_LIST_ROWS, "more gap is", "more gaps are");
+                tail.push_str(&format!("{left} not listed.\n\n"));
             }
             for g in gap_list.iter().take(20) {
                 let m = format!(
@@ -1481,7 +1526,10 @@ impl Run<'_> {
                 self.miss(
                     Some(id),
                     MissingKind::Gap,
-                    &format!("{} more recorded gap(s); see the gap table of this session", gap_list.len() - 20),
+                    &format!(
+                        "{}; see the gap table of this session",
+                        counted(gap_list.len() - 20, "more recorded gap", "more recorded gaps")
+                    ),
                 );
             }
         }
@@ -1494,7 +1542,8 @@ impl Run<'_> {
                 &analysis::service_rows(&self.scrub, &service_list[..service_list.len().min(MAX_LIST_ROWS)]),
             ));
             if service_list.len() > MAX_LIST_ROWS {
-                tail.push_str(&format!("{} more change(s) are not listed.\n\n", service_list.len() - MAX_LIST_ROWS));
+                let left = counted(service_list.len() - MAX_LIST_ROWS, "more change is", "more changes are");
+                tail.push_str(&format!("{left} not listed.\n\n"));
             }
         }
 
@@ -1503,7 +1552,7 @@ impl Run<'_> {
             o.push_str("This session contributes no further file: it has no events, metrics, tests or inventory in this scope.\n\n");
         } else {
             for (what, path, title, rows) in &parts.list {
-                let count = if *rows > 0 { format!(" ({rows} item(s))") } else { String::new() };
+                let count = if *rows > 0 { format!(" ({})", counted(*rows, "item", "items")) } else { String::new() };
                 o.push_str(&format!("- {}{count}\n", part_link(&escape_inline(what), path, title)));
             }
             o.push('\n');
@@ -1535,19 +1584,22 @@ impl Run<'_> {
         if let Some(sel) = &self.sel_events {
             let n = sel.difference(&self.matched_events).count();
             if n > 0 {
-                notes.push(format!("{n} selected event(s) are not in the scope and were not exported"));
+                let left = counted(n, "selected event is", "selected events are");
+                notes.push(format!("{left} not in the scope and {} not exported", if n == 1 { "was" } else { "were" }));
             }
         }
         if let Some(sel) = &self.sel_metrics {
             let n = sel.difference(&self.matched_metrics).count();
             if n > 0 {
-                notes.push(format!("{n} selected metric(s) are not in the scope and were not exported"));
+                let left = counted(n, "selected metric is", "selected metrics are");
+                notes.push(format!("{left} not in the scope and {} not exported", if n == 1 { "was" } else { "were" }));
             }
         }
         if let Some(sel) = &self.sel_tests {
             let n = sel.difference(&self.matched_tests).count();
             if n > 0 {
-                notes.push(format!("{n} selected test run(s) are not in the scope and were not exported"));
+                let left = counted(n, "selected test run is", "selected test runs are");
+                notes.push(format!("{left} not in the scope and {} not exported", if n == 1 { "was" } else { "were" }));
             }
         }
         for n in notes {
@@ -1559,15 +1611,18 @@ impl Run<'_> {
     fn scope_sentence(&self) -> String {
         let s = &self.scrub;
         let mut out = match &self.scope {
-            Scope::All => format!("Everything retained: {} session(s)", self.counts.sessions),
+            Scope::All => {
+                let n = self.counts.sessions;
+                format!("Everything retained: {n} session{}", if n == 1 { "" } else { "s" })
+            }
             Scope::Session { id } => format!("Session {id}: the whole recording"),
             Scope::CurrentView(v) => {
                 let mut t = format!(
-                    "A view of session {} from {} to {} showing {} metric(s)",
+                    "A view of session {} from {} to {} showing {}",
                     v.session,
                     iso(v.range.start_ms),
                     iso(v.range.end_ms),
-                    v.metrics.len()
+                    counted(v.metrics.len(), "metric", "metrics")
                 );
                 let f = &v.filter;
                 let mut parts = Vec::new();
@@ -1606,13 +1661,13 @@ impl Run<'_> {
         if let Some(sel) = self.selection {
             let mut p = Vec::new();
             if let Some(e) = &sel.events {
-                p.push(format!("{} selected event(s)", e.len()));
+                p.push(counted(e.len(), "selected event", "selected events"));
             }
             if let Some(m) = &sel.metrics {
-                p.push(format!("{} selected metric(s)", m.len()));
+                p.push(counted(m.len(), "selected metric", "selected metrics"));
             }
             if let Some(t) = &sel.tests {
-                p.push(format!("{} selected test run(s)", t.len()));
+                p.push(counted(t.len(), "selected test run", "selected test runs"));
             }
             out.push_str(&format!(", narrowed to {}", p.join(", ")));
         }
@@ -1679,10 +1734,10 @@ impl Run<'_> {
                 o.push_str(&format!("\n**Session S{}**\n\n", t.rank.0 + 1));
             }
             o.push_str(&format!(
-                "- {} \u{2014} {}, {} item(s)\n",
+                "- {} \u{2014} {}, {}\n",
                 part_link(&t.title, &t.path, &t.title),
                 t.section.label(),
-                t.rows
+                counted(t.rows, "item", "items")
             ));
         }
         o.push('\n');
@@ -1736,7 +1791,8 @@ impl Run<'_> {
                 o.push_str(&format!("- **{}**: {sess}{n}\n", m.kind.label()));
             }
             if self.missing_overflow > 0 {
-                o.push_str(&format!("- {} further item(s) are not listed.\n", self.missing_overflow));
+                let left = counted(self.missing_overflow, "further item is", "further items are");
+                o.push_str(&format!("- {left} not listed.\n"));
             }
             o.push('\n');
         }

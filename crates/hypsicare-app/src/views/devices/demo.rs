@@ -109,6 +109,7 @@ impl DevicesProvider for EmptyDevices {
             analysis: DeviceAnalysis::default(),
             updates: Vec::new(),
             events: Vec::new(),
+            log_gap: None,
         })
     }
     fn apply_blocker(&self) -> Option<String> {
@@ -558,7 +559,7 @@ pub(crate) fn data(now_ms: i64) -> DevicesData {
                 &["Wi-Fi throughput test (after the firmware package is updated)"],
             ),
             proposed: vec![ProposedChange::new(
-                "Reload the module after the firmware package is updated (run it yourself if you decide to).",
+                "Unload the module, so that it reads its firmware again when it is loaded next. Do this after the firmware package is updated.",
                 ["modprobe", "-r", "rtw89_8852be"],
                 true,
             )],
@@ -750,5 +751,5 @@ pub(crate) fn data(now_ms: i64) -> DevicesData {
         },
     ];
 
-    DevicesData { snapshot, analysis, updates, events }
+    DevicesData { snapshot, analysis, updates, events, log_gap: None }
 }

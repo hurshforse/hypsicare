@@ -17,7 +17,7 @@ use hypsicare_analyze::compare::{
 use hypsicare_analyze::query::{TestEntry, TestState};
 use hypsicare_analyze::{AnalyzeError, Query, Scope};
 use hypsicare_core::{CancelToken, MetricId, Missing, Paths, Reading, TimeRange, Unavailable, Unit};
-use hypsicare_store::Store;
+use hypsicare_store::{Bucket, BucketStatus, Store};
 
 /// Buckets per graph side: enough for a smooth line, few enough to stay cheap.
 const GRAPH_BUCKETS: usize = 48;
@@ -83,6 +83,8 @@ pub struct GraphPair {
     pub unit: Unit,
     /// The series on it.
     pub series: Vec<PairSeries>,
+    /// A longer stretch without a sample than this is a gap, in milliseconds.
+    pub gap_ms: f64,
 }
 
 /// A comparison with everything the view draws.
@@ -319,13 +321,17 @@ fn load_labelled(store: &Store, cancel: &CancelToken, label: &str) -> Result<Res
             Ok(r) => {
                 if r.skipped_frames > 0 {
                     data.notes.push(format!(
-                        "Recording {}: {} damaged frame(s) were skipped; a damaged result can make a finished run look unfinished.",
-                        s.id, r.skipped_frames
+                        "Recording {}: {} skipped; a damaged result can make a finished run look unfinished.",
+                        s.id,
+                        crate::widgets::chips::count(r.skipped_frames, "damaged frame was", "damaged frames were")
                     ));
                 }
                 if r.withheld > 0 {
-                    data.notes
-                        .push(format!("Recording {}: {} run(s) are withheld by the sharing scope.", s.id, r.withheld));
+                    data.notes.push(format!(
+                        "Recording {}: {} withheld by the sharing scope.",
+                        s.id,
+                        crate::widgets::chips::count(r.withheld, "run is", "runs are")
+                    ));
                 }
                 data.rows.extend(
                     r.tests
@@ -528,31 +534,43 @@ fn points_of(q: &Query, key: &RunKey, id: &str, span: TimeRange) -> Reading<Vec<
         Ok(r) => r,
         Err(e) => return Reading::Unavailable(analyze_missing(&e)),
     };
-    let mut points = Vec::with_capacity(res.series.buckets.len());
-    let mut any = false;
-    let mut why = None;
-    for b in &res.series.buckets {
-        let t = ((b.start_ms + b.end_ms) / 2 - span.start_ms) as f64;
-        match &b.stats {
-            Some(s) if s.avg.is_finite() => {
-                any = true;
-                points.push(GraphPoint::value(t, s.avg));
-            }
-            _ => {
-                let u = b.unavailable.unwrap_or(Unavailable::NotSampled);
-                why.get_or_insert(u);
-                points.push(GraphPoint::missing(t, u));
-            }
-        }
-    }
-    if any {
+    let points = bucket_points(&res.series.buckets, span.start_ms);
+    if points.iter().any(|p| p.v.is_some()) {
         Reading::new(points)
     } else {
         Reading::Unavailable(Missing::with_detail(
-            why.unwrap_or(Unavailable::NotSampled),
+            points.iter().find_map(|p| p.why).unwrap_or(Unavailable::NotSampled),
             "no value was recorded while this run was going",
         ))
     }
+}
+
+/// The points of a series, from the start of the run. A bucket is missing when the recording says so (an
+/// unreadable value, a recorded gap). One that simply lies between two samples, as in a run shorter than
+/// the buckets are many, is no point at all; a long stretch of them is a gap by [`gap_threshold`].
+fn bucket_points(buckets: &[Bucket], start_ms: i64) -> Vec<GraphPoint> {
+    let point = |b: &Bucket| {
+        let t = ((b.start_ms + b.end_ms) / 2 - start_ms) as f64;
+        match (&b.stats, b.status()) {
+            (Some(s), _) if s.avg.is_finite() => Some(GraphPoint::value(t, s.avg)),
+            (None, BucketStatus::NoSamples) => None,
+            _ => Some(GraphPoint::missing(t, b.unavailable.unwrap_or(Unavailable::NotSampled))),
+        }
+    };
+    buckets.iter().filter_map(point).collect()
+}
+
+/// How far apart the values of these series may lie before the space between them is a gap: two and a half
+/// times the usual distance (the median) of the series sampled least often.
+fn gap_threshold(series: &[PairSeries]) -> f64 {
+    let sides = series.iter().flat_map(|s| [&s.baseline, &s.candidate]).filter_map(Reading::value);
+    let usual = sides.filter_map(|points| {
+        let times: Vec<f64> = points.iter().filter(|p| p.v.is_some()).map(|p| p.t).collect();
+        let mut apart: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        apart.sort_by(f64::total_cmp);
+        apart.get(apart.len() / 2).copied()
+    });
+    (2.5 * usual.fold(0.0, f64::max)).max(1000.0)
 }
 
 fn graphs_for(
@@ -589,7 +607,8 @@ fn graphs_for(
                 candidate: side(&cids, candidate, cspan),
             });
         }
-        out.push(GraphPair { title: g.title, unit: g.unit, series });
+        let gap_ms = gap_threshold(&series);
+        out.push(GraphPair { title: g.title, unit: g.unit, series, gap_ms });
     }
     out
 }
@@ -624,5 +643,60 @@ mod tests {
     #[test]
     fn tags_name_the_label_or_just_the_baseline() {
         assert_eq!(tag_of(&[]), None);
+    }
+
+    /// Buckets over a run of `len_ms` with a sample every `step_ms`, as the store builds them.
+    fn buckets(len_ms: i64, step_ms: i64, lost: impl Fn(i64) -> bool) -> Vec<Bucket> {
+        let n = GRAPH_BUCKETS as i64;
+        let width = (len_ms + n - 1) / n;
+        (0..n)
+            .map(|i| {
+                let (start_ms, end_ms) = (i * width, (i + 1) * width);
+                let count = (start_ms..end_ms).filter(|t| t % step_ms == 0 && !lost(*t)).count() as u64;
+                Bucket {
+                    start_ms,
+                    end_ms,
+                    stats: (count > 0).then_some(hypsicare_store::BucketStats {
+                        min: 1.0,
+                        max: 1.0,
+                        avg: 1.0,
+                        n: count,
+                    }),
+                    missing: 0,
+                    unavailable: None,
+                    in_gap: false,
+                }
+            })
+            .collect()
+    }
+
+    fn gaps_in(points: Vec<GraphPoint>) -> usize {
+        let pair = PairSeries {
+            label: "x",
+            kind: SeriesKind::Cpu,
+            baseline: Reading::Value(points.clone()),
+            candidate: Reading::Unavailable(Missing::not_present("x")),
+        };
+        crate::widgets::graph::segment(&points, gap_threshold(&[pair])).gaps.len()
+    }
+
+    /// Fewer samples than buckets left every other bucket empty, and the line fell apart into dots.
+    #[test]
+    fn a_short_run_draws_one_line_and_a_real_hole_stays_a_gap() {
+        for (len, step) in [(120_000, 5_000), (30_000, 5_000), (30_000, 1_000), (300_000, 5_000), (3_600_000, 1_000)] {
+            let whole = bucket_points(&buckets(len, step, |_| false), 0);
+            assert!(whole.iter().all(|p| p.v.is_some()), "{len} ms every {step} ms: {whole:?}");
+            assert_eq!(gaps_in(whole), 0, "{len} ms every {step} ms");
+        }
+        let hole = |t: i64| (40_000..75_000).contains(&t);
+        assert_eq!(gaps_in(bucket_points(&buckets(120_000, 5_000, hole), 0)), 1, "nothing was sampled for 35 s");
+        // the recording says why a value is missing: that is shown, however short it is
+        let mut b = buckets(300_000, 5_000, |_| false);
+        (b[10].stats, b[10].missing, b[10].unavailable) = (None, 1, Some(Unavailable::PermissionDenied));
+        (b[20].stats, b[20].in_gap) = (None, true);
+        let points = bucket_points(&b, 0);
+        let why: Vec<_> = points.iter().filter_map(|p| p.why).collect();
+        assert_eq!(why, [Unavailable::PermissionDenied, Unavailable::NotSampled]);
+        assert_eq!(gaps_in(points), 2);
     }
 }

@@ -709,7 +709,7 @@ fn a_kernel_ring_overrun_is_written_as_a_counted_event_and_shown_in_status() {
     let store = env.store();
     let recs = all_records(&open(&store, &newest_session(&store).id));
     assert!(
-        events_of(&recs).iter().any(|e| e.message.contains("494 kernel event(s) were not recorded")),
+        events_of(&recs).iter().any(|e| e.message.contains("494 kernel events were not recorded")),
         "the recording itself says kernel lines are missing"
     );
 }

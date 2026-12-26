@@ -17,9 +17,9 @@ pub use analysis::{
     annotate_device_novelty, decide_novelty,
 };
 pub use boot::{
-    BlameEntry, BootAnalysis, BootTiming, ChainEntry, TimingSource, fetch_boot_analysis, fetch_boot_timing_dbus,
-    parse_analyze_blame, parse_analyze_time, parse_busctl_timestamps, parse_critical_chain, parse_timespan,
-    timing_from_timestamps,
+    BlameEntry, BootAnalysis, BootMemory, BootTiming, ChainEntry, TimingSource, fetch_boot_analysis,
+    fetch_boot_timing_dbus, parse_analyze_blame, parse_analyze_time, parse_busctl_timestamps, parse_critical_chain,
+    parse_timespan, timing_from_timestamps,
 };
 pub use pressure::{PressureSnapshot, PsiLine, ResourcePressure, parse_psi, read_pressure};
 pub use probe::{LatencyStats, ResponsivenessConfig, ResponsivenessProbe, percentile_sorted};

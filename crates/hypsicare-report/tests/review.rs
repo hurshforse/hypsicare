@@ -168,7 +168,7 @@ fn zero_width_and_control_characters_cannot_split_a_secret() {
     }
     // The removed characters are named, and a line without a secret keeps them visible in place.
     let out = s.plain("token ghp_0123456789abcd\u{200b}efghijklmnopqrstuvwxyzAB");
-    assert!(out.contains("hidden character(s) removed") && out.contains("U+200B"), "{out}");
+    assert!(out.contains("1 hidden character removed") && out.contains("U+200B"), "{out}");
     assert_eq!(s.plain("a\u{202e}b"), "a\u{27e8}U+202E\u{27e9}b");
     // One redaction pass per field: the counts equal what was written.
     let s = Scrub::new(Redactor::new(), true);

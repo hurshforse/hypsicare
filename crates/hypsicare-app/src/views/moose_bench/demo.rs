@@ -331,6 +331,9 @@ impl DiagnosticTest for DemoBench {
     }
 }
 
+/// Run id of [`example_result`], which no store holds.
+pub const EXAMPLE_RUN: &str = "demo-example";
+
 /// The result the idle screen of `--demo` shows before anything was run: a finished, clean *Yearling*
 /// benchmark of the synthetic GPU.
 #[must_use]
@@ -343,7 +346,7 @@ pub fn example_result(now_ms: i64) -> TestResult {
     let mut spec = TestSpec::new(TestKind::GpuMooseBench, "Hypsi Bench: 1080p");
     spec.params = serde_json::json!({ "preset": "Yearling" });
     let mut r =
-        TestResult::with_verdict(TestRunId("demo-example".into()), spec, started, ended, Verdict::CompletedNoErrors);
+        TestResult::with_verdict(TestRunId(EXAMPLE_RUN.into()), spec, started, ended, Verdict::CompletedNoErrors);
     r.scores = scores_from(&times);
     r.scores.push(score("Integrity pass mismatching pixels", 0.0, "pixels", false));
     r.notes.push(format!("Adapter: {DEMO_ADAPTER} - synthetic result for the demo, not a measurement."));

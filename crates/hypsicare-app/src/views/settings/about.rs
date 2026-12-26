@@ -14,6 +14,9 @@ pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The licence notice (GPL section "How to Apply These Terms").
 pub(super) const LICENCE_NOTICE: &str = "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.\n\nThis program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.";
 
+/// Where the licence can be read.
+const LICENCE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
+
 /// Shown when no notices file is bundled.
 pub(super) const NO_NOTICES: &str = "No third-party notices file is bundled with this build. Packaged builds ship THIRD-PARTY-NOTICES.md next to the program or in /usr/share/doc/hypsicare/, and its text appears here.";
 
@@ -45,7 +48,7 @@ impl SettingsView {
                     ui.label(RichText::new("Hypsicare").heading());
                     ui.label(RichText::new(format!("Version {VERSION}")).monospace());
                     ui.label("Monitoring, recording, stress tests and a GPU benchmark (Hypsi Bench) for Linux.");
-                    ui.label(RichText::new("Licence: GPL-3.0-or-later").color(t.accent_2));
+                    ui.label("Licence: GPL-3.0-or-later");
                 });
             });
             ui.add_space(6.0);
@@ -77,10 +80,11 @@ impl SettingsView {
             section_heading(ui, "Licence");
             ui.add(egui::Label::new(LICENCE_NOTICE).wrap());
             ui.add_space(4.0);
-            caption(
-                ui,
-                "The full text is in the LICENSE file of the source and at https://www.gnu.org/licenses/gpl-3.0.html.",
-            );
+            caption(ui, format!("The full text is in the LICENSE file of the source and at {LICENCE_URL}."));
+            if ui.button("Copy address").clicked() {
+                ui.ctx().copy_text(LICENCE_URL.to_string());
+                ctx.toast_ok("Address copied");
+            }
         });
         ui.add_space(8.0);
         card(ui, t, |ui| {
@@ -95,17 +99,14 @@ impl SettingsView {
             section_heading(ui, "Third-party notices");
             match self.notices.value() {
                 Some(Some(text)) => {
-                    egui::ScrollArea::vertical().id_salt("notices").max_height(220.0).auto_shrink([false, true]).show(
-                        ui,
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(text).monospace().size(crate::theme::SIZE_CAPTION + 0.5),
-                                )
+                    let bar = egui::scroll_area::ScrollBarVisibility::AlwaysVisible;
+                    let notices = egui::ScrollArea::vertical().id_salt("notices").scroll_bar_visibility(bar);
+                    notices.max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(text).monospace().size(crate::theme::SIZE_CAPTION + 0.5))
                                 .wrap(),
-                            );
-                        },
-                    );
+                        );
+                    });
                 }
                 Some(None) => {
                     ui.add(egui::Label::new(RichText::new(NO_NOTICES).color(t.text_dim)).wrap());

@@ -147,9 +147,11 @@ impl SettingsView {
             names.apply(&mut policy);
             ui.add_space(4.0);
             let dirty = policy != self.privacy_saved;
+            // what is shown is not what the file holds, also when the user has edited nothing
+            let unsaved = dirty || self.privacy_problem.is_some();
             let writable = Self::privacy_can_write(ctx);
             ui.horizontal_wrapped(|ui| {
-                let can = dirty && writable && !self.privacy_save.is_loading();
+                let can = unsaved && writable && !self.privacy_save.is_loading();
                 let save = if can {
                     primary_button(ui, t, "Save policy")
                 } else {
@@ -185,10 +187,8 @@ impl SettingsView {
             if let Some((ok, text)) = &self.privacy_note {
                 note_line(ui, t, *ok, text);
             }
-            for n in &self.config_notes {
-                if n.contains("[privacy]") {
-                    note_line(ui, t, false, n);
-                }
+            if let Some(n) = &self.privacy_problem {
+                note_line(ui, t, false, n);
             }
         });
         self.privacy = policy;
@@ -246,7 +246,7 @@ impl SettingsView {
                             ui.set_min_width(ui.available_width());
                             egui::ScrollArea::both()
                                 .id_salt("settings-after")
-                                .max_height(150.0)
+                                .max_height(400.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -266,9 +266,12 @@ impl SettingsView {
                     caption(ui, "Nothing in this text needed to be replaced.");
                 } else {
                     ui.horizontal_wrapped(|ui| {
+                        // lines of text, not rows of controls
+                        ui.spacing_mut().interact_size.y = 0.0;
                         ui.label(RichText::new(format!("{} replacements:", p.total)).color(t.text_dim));
                         for (label, n, u) in &p.rows {
-                            ui.label(format!("{label} {n} ({u} distinct)"));
+                            // one piece: a line breaks between two categories, not inside one
+                            ui.add(egui::Label::new(format!("{label} {n} ({u} distinct)")).extend());
                         }
                     });
                 }

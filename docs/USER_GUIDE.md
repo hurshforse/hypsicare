@@ -103,7 +103,7 @@ The install script names these same optional tools.
 ### Command-line options of `hypsicare`
 
 ```text
-hypsicare [--demo] [--home DIR] [--session ID] [--view NAME] [--theme system|dark|light] [--scale PERCENT|auto]
+hypsicare [--demo] [--home DIR] [--session ID] [--view NAME] [--theme system|dark|light|black] [--scale PERCENT|auto]
 hypsicare --version | --help
 ```
 
@@ -114,8 +114,8 @@ hypsicare --version | --help
   `stability`, `moose_bench`, `results`, `storage`, `board`, `devices`, `services`, `events`, `os_stability`,
   `network`, `timeline`, `previous_run`, `incident`, `ai_access`, `export`, `settings`. The title also works
   (case and spaces ignored).
-- `--theme system|dark|light`: override the theme for this run only. It is not saved. `system` follows the
-  desktop's colour scheme; in demo and screenshot mode it is dark.
+- `--theme system|dark|light|black`: override the theme for this run only. It is not saved. `system` follows the
+  desktop's colour scheme; in demo and screenshot mode it is dark. `black` (or `darker`) is Deep night.
 - `--scale PERCENT|auto`: override the interface size (50 to 300 %, or automatic) for this run only.
 - `--screenshot VIEW OUT.png WxH` renders one view to a file. It is a development aid.
 
@@ -149,20 +149,21 @@ you pick a view, press `Esc` or click beside it. Its foot holds the size and the
 - Stability shows **Set up** and **Live run** as two pages.
 - Pages scroll up and down, each on its own. `Tab` scrolls the page to the control it moves to, and the arrow keys in a
   table take the page along with the row.
-- The top bar shortens its texts and may put search and the time range on a second row. **Stop all** stays visible while
+- The top bar shortens its texts and may put the time range on a second row. **Stop all** stays visible while
   tests run. The previous-run banner becomes one line in a small or low window; point at it for the whole sentence.
 
 **First window.** It opens at 1280 x 800. On a screen that has no room for that with a title bar and a panel (1366 x 768,
 or a Full HD screen scaled to 125 % or more) it opens maximised.
 
 **Theme and size.** The buttons at the right of the status bar (in a small window: at the foot of the menu) choose
-System, Light or Dark and make the interface larger or smaller. Settings > Interface has the same choices with
+System, Light, Dark or Black and make the interface larger or smaller. Black (Deep night) is darker than Dark, with a
+true black window; System never picks it. Settings > Interface has the same choices with
 explanations. A small window cannot be enlarged without limit (in a 480 x 480 window the most is 150 %); your choice is
 kept and applies again when the window is larger.
 
-- **Top bar**: the recorder pill, the running-tests chip with **Stop all**, the search box, and the time range selector (shown on Overview, Board and Stability, the screens that follow it). In a narrow window, a screen with a search field of its own leaves the top-bar box out.
-  The search box appears only in views with a text filter (Devices, Events, Processes, Results and Services); AI access
-  has its own search field.
+- **Top bar**: the recorder pill, the running-tests chip with **Stop all**, and the time range selector (shown on
+  Overview, Board and Stability, the screens that follow it). A view with a text filter (Devices, Events, Processes,
+  Results, Services and AI access) has its own search field, and `Ctrl+F` goes to that field.
 - **Recorder pill**: `Not recording`, `Recording HH:MM:SS · size · saved N s ago`, or `Recorder unreachable`.
   The pill has a **Start recording** button when recording is off. While tests are starting, the chip reads
   `starting tests...` and still offers **Stop all**.
@@ -171,7 +172,9 @@ kept and applies again when the window is larger.
   The banner never says that Linux crashed.
 - **Rail**: 19 views in 8 groups. Badges show problems: a red dot for verified errors, an amber mark for suspected
   findings, or a count.
-- **Status bar**: sampling interval, frame rate and recorder overhead, then the size and theme controls.
+- **Status bar**: sampling interval, frame rate and recorder overhead, then the size and theme controls. The frame
+  rate reads `UI 30 fps` once it is measured. `UI idle` means the window has been drawn only now and then, because
+  nothing has changed; hover over it for the explanation.
 
 Keyboard shortcuts (from the code):
 
@@ -179,12 +182,13 @@ Keyboard shortcuts (from the code):
 |---|---|
 | `Ctrl+1` to `Ctrl+8` | go to a rail group; press again to step through its views |
 | `Ctrl+R` | start or stop recording |
-| `Ctrl+F` | search: the top-bar box, or the view's own search field |
+| `Ctrl+F` | search: the search field of the view on screen |
 | `Tab`, then arrows and `Enter` | a table is one `Tab` stop: `Up`, `Down`, `Page Up`, `Page Down`, `Home` and `End` move the row, `Enter` picks or opens it; `Left` and `Right` close and open a branch in the process tree |
 | `Ctrl++` / `Ctrl+-` | make the interface larger or smaller |
 | `Ctrl+0` | automatic interface size |
 | `Ctrl+.` | stop all running tests, and cancel tests that are still starting |
-| `Esc` | close a dialog (answers "no") or the menu, or go back to a list |
+| `Esc` | close a dialog (answers "no") or the menu, or go back to a list; in Hypsi Bench, one step back |
+| `F11` | Hypsi Bench: full screen on and off |
 | `Tab` / `Shift+Tab` | move to the next or previous control |
 
 ### Data states
@@ -432,6 +436,7 @@ Nothing is started at login in this mode. Add the command to your session startu
 Six live cards: **CPU**, **GPU**, **Memory**, **VRAM**, **Disk**, **Network**. Each card shows the current value, a
 sparkline over the selected range, and minimum, average and maximum. Secondary readings depend on the device
 (for example CPU frequency, temperature, power and throttle count; GPU temperature, clock, power and fan).
+Beside the big figure, Memory and VRAM say *used*, Disk says *busy time* and Network says *download*.
 
 - Click a card to open a full-width detail graph, with per-core or per-device series toggles.
 - **Time range** presets: 1 min, 5 min, 15 min, 1 h, 6 h, 24 h. The window keeps raw samples for about 50 minutes at a
@@ -450,7 +455,9 @@ sparkline over the selected range, and minimum, average and maximum. Secondary r
 
 A searchable table of processes:
 
-- Columns: name, PID, user, CPU %, memory, GPU %, VRAM, disk I/O, network, service or unit, cgroup.
+- Columns: name, PID, user, CPU %, memory, GPU %, VRAM, disk I/O, network, service or unit, cgroup. A column for which
+  this computer has no source (for example GPU or network) is left out. When the window is narrow, the note above the
+  table names the columns it hides.
 - **Tree** or **flat** view. In tree view, sorting orders the children of each parent only.
 - Click a header to sort. Clicking cycles big-first, small-first, and off. Unavailable values sort last.
 - Options: **Hide kernel threads** (on by default), **Pause**, **Expand all**, **Collapse all**, and **GPU users only**
@@ -474,7 +481,9 @@ A read-only inventory, as collapsible sections:
   package that owns its source). **Last driver reset** is always `unsupported`, because the kernel exposes no such
   value. Vulkan identity comes from `vulkaninfo`, NVIDIA data from `nvidia-smi` and NVML, and fwupd is asked only
   while it runs; memory timings exist only for DDR4.
-- **PCIe devices** show the current and the maximum link speed and width. A degraded link is flagged.
+- **PCIe devices** show the current and the maximum link speed and width, with one word for the link: `full link` when
+  it runs as fast as the device can; `slot limit` when the port offers less than the device could use (nothing is
+  wrong); `degraded`, flagged as a warning, when it runs below what the device and slot support. Hover for the reason.
 
 Snapshots and compare:
 
@@ -590,6 +599,12 @@ labelled **VIEW MOVED**, the result notes how many frames were drawn from a move
 run's frame rates or frame times, and **Save as baseline** is off. **Reset view** restores the picture, not the run's
 comparability. An untouched run draws exactly the benchmark camera.
 
+**Expand and full screen.** **Expand** fills the program window with the picture and a slim control strip under it.
+**Full screen** (the button, or `F11`) fills the monitor. `Esc` goes back one step: out of full screen to the view it
+was entered from, or from the expanded picture to the page. Going to another screen leaves the big view. In Expand the
+strip stays. In full screen with no run, the strip hides after 3 seconds without pointer or keyboard input and comes
+back on input. During a run it stays, so **Stop** is always in reach.
+
 **Modes:**
 
 - **Benchmark**: renders a fixed number of frames offscreen at the preset resolution, independent of window size and
@@ -628,10 +643,10 @@ The Vulkan API version is not shown, because the graphics library used does not 
 **Limits and verification status**
 
 - The live preview runs on the window's GPU device. On a discrete graphics card it is drawn at 1280×720, 1920×1080 or
-  2560×1440, depending on how large the picture is; on any other adapter, or when the page is first opened during a run,
-  at 640×360. While it turns it is drawn at most once every 12 ms, so at the screen's rate on a 60 Hz screen. Without a
-  graphics window (headless and screenshot runs) the view shows an embedded still instead, and the adapter line says
-  `unsupported`.
+  2560×1440, depending on how large the picture is; on any other adapter, or when the page is first opened during a
+  run, at 640×360. While it turns it is drawn at most 60 times a second on the stage, at the repaint cap of the
+  settings on the page, and 10 times a second when the window is not focused. Without a graphics window (headless and
+  screenshot runs) the view shows an embedded still instead, and the adapter line says `unsupported`.
 - Real-card runs were made on one NVIDIA RTX 3080 Ti: frame timings of all four presets, full-length offscreen runs of
   the 1080p, 1440p and 4K presets with matching integrity passes, and, in windows on private KWin (Wayland) virtual
   desktops, the live preview and a 1080p stress run. **Not yet verified**: a full-length 720p run, the Extreme density,
@@ -728,7 +743,9 @@ Limits: findings are always `new`, because no baseline is used yet. There is no 
 ### Devices
 
 A table of devices: device, class, bus address, driver, module, firmware, version and state. Filter chips:
-**No driver bound**, **Load failures**, **Suspected conflicts**, **Updates available**. The rail badge counts problem findings.
+**No driver bound**, **Load failures**, **Suspected conflicts**, **Updates available**. The rail badge counts problem
+findings; if the kernel log cannot be read, it shows no count rather than zero, because failed loads are seen only
+there.
 
 The detail panel lists proposed changes first, each with its exact command and a Copy button, then findings and related
 events with evidence links.
@@ -774,7 +791,8 @@ among the loaded events. Columns have fixed widths.
 
 Findings from the journal and kernel log, grouped as **New near an incident**, **Repeated**, **Routine background**
 (collapsed by default) and **No history to compare**. Each finding has a category, a confidence chip, the quoted events,
-evidence links, and what is missing or what to test next.
+evidence links, and what is missing or what to test next. If **Refresh** fails, the earlier result stays on screen,
+with a notice that says so and why.
 
 Event kinds the analysis recognises include OOM kills, GPU resets, storage timeouts and I/O errors, thermal events, machine
 checks, PCIe AER, EDAC errors, lockups, kernel warnings and oopses, crashes, failed units, network link changes, driver
@@ -840,8 +858,9 @@ annotations, selected metric graphs and boot boundaries (labelled with the boot 
 
 - Zoom with **Zoom in**, **Zoom out**, **Earlier**, **Later**, **Fit**, Ctrl+scroll, horizontal scroll, right-drag to pan, and
   double-click to reset.
-- Brush-select a range to get **Export selection**, **Share selection** and **Create incident report**, plus **Clear selection**.
-- Click an item for a detail card with links.
+- Brush-select a range. The strip above the lanes then offers **Export selection**, **Share selection**, **Create
+  incident report** and **Clear selection**; **Zoom to selection** is in the zoom bar.
+- Click an item to see its details and a link in the strip above the lanes.
 - The session picker lists the live session and every stored session, newest first.
 - A metric picker chooses which metric graphs are shown.
 
@@ -852,11 +871,13 @@ The same view works for the live session and for any stored session.
 Opens at the last saved sample of the newest session that did not end with a clean stop (or a session you choose).
 
 - **Headline facts**: the last saved sample time, how the recording ended, when the next boot started, and the time gap.
-- **How the recording ended**: a headline, assessment chips, reasons, evidence links, and `Not known` where the data is
-  missing. The headline is one of: `Evidence of a crash` (only for verified fatal evidence), `Possible crash, not
-  established`, `Clean shutdown seen`, `Power loss or hard reset suspected`, `Only the recorder stopped` and `Cause of the
-  stop unknown`. Hypotheses are capped at Suspected. A routine verified kernel report never drives the headline.
-- **Final minutes**: the timeline cropped to the last 10 minutes.
+- **How the recording ended**: a headline, assessment chips, reasons, evidence links, and `Not known` where the data
+  is missing. The headline is one of: `Evidence of a crash` (only for verified fatal evidence), `Possible crash, not
+  established`, `Clean shutdown seen`, `Power loss or hard reset`, `Only the recorder stopped` and `Cause of the stop
+  unknown`. How sure the analysis is stands in a separate chip beside the headline. Hypotheses are capped at
+  Suspected. A routine verified kernel report never drives the headline.
+- **Final minutes**: the timeline cropped to the last 10 minutes by default; the **Final minutes** control sets
+  another length.
 - **Unfinished tests**: tests that were running when the recording ended, shown as `Interrupted — recording ended while test was running`.
 - **Previous-boot logs**: aligned with the recording where the journal provides them. Otherwise the view says exactly why they are unavailable.
 - **Missing samples**: gaps in the recording.
@@ -959,9 +980,9 @@ Settings are grouped in sections.
   - Buttons: **Save**, **Save and apply now**, **Revert**, **Defaults**. Inline errors use the recorder's own limits.
   - Network monitor and event severity changes need a recorder restart. The view says so.
   - **Start on login** shows the unit and the exact command `systemctl --user enable|disable hypsicared.service` in a confirmation.
-- **Interface**: theme (System, Light or Dark; dark is the default), size (Automatic or a percentage from 75 to 200),
-  repaint cap, and units (°C or °F). System follows the desktop's colour scheme; if the desktop does not report one,
-  Hypsicare uses dark and says so here.
+- **Interface**: theme (System, Light, Dark or Black; dark is the default), size (Automatic or a percentage from 75 to
+  200), repaint cap, and units (°C or °F). System follows the desktop's colour scheme; if the desktop does not report
+  one, Hypsicare uses dark and says so here.
 - **Tests**: default worker count (automatic, or a fixed value from 1 to 4096) and the memory safety margin, a percentage of
   installed memory that the view accepts from 5 to 50 (default 15).
 - **Privacy**: the redaction policy for addresses (mask every address except loopback, the default; or keep private and
@@ -1054,8 +1075,8 @@ The complete, grouped list is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIM
 
 - Overview ranges beyond the window's own data come from the active recording; there is no live timeline without one.
 - Staleness uses one rule for every metric (`max(3 x interval, 3 s)`), so a slower collector can read `waiting`.
-- The rail badges for Devices and OS stability refresh at most every 5 minutes and Services every minute, and only while the
-  view is not open. Nothing runs while the application is closed.
+- The rail badges refresh at most every minute (Services), every 5 minutes (Devices) and every 15 minutes (OS
+  stability), and only while the view is not open. Nothing runs while the application is closed.
 - Export has no native folder dialog, only the in-app chooser.
 - In a low window the rail scrolls. Characters that no bundled font has (for example CJK) render as a boxed placeholder.
   In narrow windows table cells and long values are cut with an ellipsis; point at one, or open the row's details, for

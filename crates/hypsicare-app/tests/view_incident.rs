@@ -43,7 +43,7 @@ fn renders_the_four_questions_and_the_confidence_summary_in_demo_mode() {
         "Verified",
         "Suspected",
         "Uncertain",
-        "New near the incident",
+        "Near the incident",
         "Routine background",
     ] {
         assert!(has(&h, t), "{t:?} missing in {:?}", texts(&h));
@@ -55,9 +55,9 @@ fn renders_the_four_questions_and_the_confidence_summary_in_demo_mode() {
 #[test]
 fn what_changed_lists_inventory_services_measurements_and_says_what_is_not_evidence() {
     let (_home, h) = demo(|_| {});
-    assert!(has_part(&h, "kernel.release: 6.12.4-demo to 6.12.9-demo"));
+    assert!(has_part(&h, "Kernel version: 6.12.4-demo to 6.12.9-demo"));
     assert!(has_part(&h, "demo-daemon.service went from running to failed"));
-    assert!(has_part(&h, "gpu.0.temp: median 83.5 °C against 70.0 °C"));
+    assert!(has_part(&h, "GPU temperature: median 83.5 °C against 70.0 °C"));
     assert!(has_part(&h, "Not used as evidence: clock and power moves alone are not evidence"));
 }
 
@@ -72,7 +72,7 @@ fn missing_data_is_listed_not_hidden() {
 #[test]
 fn evidence_chips_open_the_source() {
     let (_home, mut h) = demo(|_| {});
-    let first_event = h.query_all_by_label("Event 1").next().expect("an event chip");
+    let first_event = h.query_all_by_label("Event 1 (evidence link)").next().expect("an event chip");
     first_event.click();
     steps(&mut h, 2);
     {
@@ -81,7 +81,7 @@ fn evidence_chips_open_the_source() {
         assert!(matches!(&s.focus, Some(EvidenceTarget::Event(o)) if o.locator == "demo-xid-79"), "{:?}", s.focus);
     }
     let (_home, mut h) = demo(|_| {});
-    h.query_all_by_label("gpu.0.temp graph").next().expect("a metric chip").click();
+    h.query_all_by_label("GPU temperature graph (evidence link)").next().expect("a metric chip").click();
     steps(&mut h, 2);
     let s = &h.state().state;
     assert_eq!(s.pending_view(), Some(ViewId::Timeline));
@@ -178,6 +178,16 @@ fn the_selection_from_the_timeline_is_what_is_analysed() {
     assert!(has(&h, "Use the last saved data instead"));
 }
 
+#[test]
+fn a_range_that_belongs_to_no_recording_is_said_to_be_unused() {
+    let (_home, h) = demo(|r| {
+        r.state.selected_session = None;
+        r.state.time_selection = Some(TimeRange::new(NOW_MS - 30 * MIN, NOW_MS - 20 * MIN));
+    });
+    assert!(has_part(&h, "was not taken from the recording shown here"), "{:?}", texts(&h));
+    assert!(!has(&h, "Use the last saved data instead"));
+}
+
 // ---- stored recordings, read by the real analysis layer ----
 
 fn stored() -> (Home, H) {
@@ -196,7 +206,7 @@ fn a_stored_recording_gets_a_real_report_with_the_gpu_fault_as_verified_evidence
     assert!(has(&h, "Fault report found"), "{:?}", texts(&h));
     assert!(has_part(&h, "fallen off the bus"));
     assert!(has(&h, "Verified"));
-    assert!(h.query_all_by_label("Event 1").next().is_some());
+    assert!(h.query_all_by_label("Event 1 (evidence link)").next().is_some());
     // the real analysis names a targeted test and nothing starts without the user
     let setups: Vec<_> = h
         .query_all_by_role(Role::Button)

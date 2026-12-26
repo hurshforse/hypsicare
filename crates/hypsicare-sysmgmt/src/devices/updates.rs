@@ -3,8 +3,9 @@
 //! Everything is read-only and goes through a `CommandRunner` with strict argv: the owning package is found
 //! with `rpm -qf`, `dpkg -S` or `pacman -Qo`; updates are checked from *locally cached* repository metadata
 //! (`dnf --cacheonly check-update`, `apt-cache policy`, `pacman -Qu`), so nothing touches the network and
-//! nothing needs privileges. Because the cache can be stale, a positive answer is reported with that caveat
-//! and anything uncertain is `Unavailable`, never a guess.
+//! nothing needs privileges. `dnf` and `pacman` are asked for the whole list, which answers for every package:
+//! run them through [`super::PackageAnswers`] to ask only once. Because the cache can be stale, a positive answer
+//! is reported with that caveat and anything uncertain is `Unavailable`, never a guess.
 
 use crate::common::{valid_abs_path, valid_package_name};
 use hypsicare_core::{CommandOutput, CommandRunner, CommandSpec, Missing, Reading, Unavailable};
@@ -274,31 +275,17 @@ pub fn check_package_update(runner: &dyn CommandRunner, module: &str, file: &str
     info
 }
 
+/// Update state of `pkg` from the whole list of available updates: the question names no package, so its answer
+/// serves every package and has to be asked once only (see [`super::PackageAnswers`]).
 fn dnf_update(runner: &dyn CommandRunner, pkg: &str) -> Reading<UpdateStatus> {
     // Exit codes of `dnf check-update`: 0 nothing, 100 updates available, 1 error.
-    match run(runner, "dnf", &["--quiet", "--cacheonly", "check-update", "--", pkg], 30) {
+    match run(runner, "dnf", &["--quiet", "--cacheonly", "check-update"], 30) {
+        Ok(o) if o.stdout_truncated || o.output_incomplete => {
+            Reading::missing_with(Unavailable::Error, "the dnf update list was cut short; not guessing")
+        }
         Ok(o) => match o.exit.code {
             Some(0) => Reading::Value(UpdateStatus::UpToDate),
-            Some(100) => {
-                let text = o.stdout_lossy();
-                for l in text.lines() {
-                    let mut it = l.split_whitespace();
-                    if let (Some(name_arch), Some(ver)) = (it.next(), it.next()) {
-                        let name = name_arch.rsplit_once('.').map_or(name_arch, |(n, _)| n);
-                        if name == pkg
-                            && ver.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b':' | b'~' | b'^')
-                            })
-                        {
-                            return Reading::Value(UpdateStatus::Available { version: ver.to_string() });
-                        }
-                    }
-                }
-                Reading::missing_with(
-                    Unavailable::Error,
-                    "dnf reported updates but none for this package; not guessing",
-                )
-            }
+            Some(100) => dnf_listed(&o.stdout_lossy(), pkg),
             _ => Reading::missing_with(
                 Unavailable::Error,
                 format!(
@@ -308,6 +295,50 @@ fn dnf_update(runner: &dyn CommandRunner, pkg: &str) -> Reading<UpdateStatus> {
             ),
         },
         Err(m) => Reading::Unavailable(m),
+    }
+}
+
+/// `pkg` in the output of `dnf check-update`: `name.arch  version  repository` lines, then possibly a section of
+/// obsoleted packages, which are not updates. A package that is not listed is up to date, but only when the list
+/// was understood and names the package nowhere else.
+fn dnf_listed(text: &str, pkg: &str) -> Reading<UpdateStatus> {
+    let name = |t: &str| t.rsplit_once('.').map(|(n, _arch)| n.to_string());
+    let version = |v: &str| {
+        v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b':' | b'~' | b'^'))
+    };
+    let mut understood = false;
+    // dnf 4 puts a long name on a line of its own and the rest on the next one
+    let mut wrapped: Option<String> = None;
+    for l in text.lines() {
+        if l.trim_start().to_ascii_lowercase().starts_with("obsoleting") {
+            understood = true;
+            break;
+        }
+        let tokens: Vec<&str> = l.split_whitespace().collect();
+        let row = match (tokens.as_slice(), wrapped.take()) {
+            ([ver, _repo], Some(n)) => Some((n, *ver)),
+            ([name_arch, ver, _repo], _) => name(name_arch).map(|n| (n, *ver)),
+            ([name_arch], _) => {
+                wrapped = name(name_arch);
+                None
+            }
+            _ => None,
+        };
+        let Some((n, ver)) = row.filter(|(_, v)| version(v)) else { continue };
+        understood = true;
+        if n == pkg {
+            return Reading::Value(UpdateStatus::Available { version: ver.to_string() });
+        }
+    }
+    if !understood {
+        Reading::missing_with(
+            Unavailable::Error,
+            "dnf reported updates in a form that was not recognised; not guessing",
+        )
+    } else if text.split_whitespace().filter_map(name).any(|n| n == pkg) {
+        Reading::missing_with(Unavailable::Error, "dnf names this package, but not as an update; not guessing")
+    } else {
+        Reading::Value(UpdateStatus::UpToDate)
     }
 }
 
@@ -359,19 +390,27 @@ fn dpkg_is_newer(runner: &dyn CommandRunner, candidate: &str, installed: &str) -
     }
 }
 
+/// As [`dnf_update`]: the whole list of upgradable packages, `name old -> new` per line.
 fn pacman_update(runner: &dyn CommandRunner, pkg: &str) -> Reading<UpdateStatus> {
-    match run(runner, "pacman", &["-Qu", "--", pkg], 15) {
-        Ok(o) if o.exit.success() => {
-            let l = first_line(&o.stdout_lossy()).to_string();
-            let parts: Vec<&str> = l.split_whitespace().collect();
-            if parts.len() >= 4 && parts[0] == pkg && parts[2] == "->" {
-                Reading::Value(UpdateStatus::Available { version: parts[3].to_string() })
-            } else {
-                Reading::missing_with(Unavailable::Error, "unexpected pacman -Qu output")
-            }
+    match run(runner, "pacman", &["-Qu"], 15) {
+        Ok(o) if o.stdout_truncated || o.output_incomplete => {
+            Reading::missing_with(Unavailable::Error, "the pacman update list was cut short; not guessing")
         }
-        // `pacman -Qu <pkg>` exits 1 with no output when the package is not upgradable and prints an
-        // error when it is unknown; only the silent case is an "up to date".
+        Ok(o) if o.exit.success() => {
+            let text = o.stdout_lossy();
+            for l in text.lines().filter(|l| !l.trim().is_empty()) {
+                match l.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [name, _old, "->", new, ..] if *name == pkg => {
+                        return Reading::Value(UpdateStatus::Available { version: (*new).to_string() });
+                    }
+                    [_, _, "->", _, ..] => {}
+                    _ => return Reading::missing_with(Unavailable::Error, "unexpected pacman -Qu output"),
+                }
+            }
+            Reading::Value(UpdateStatus::UpToDate)
+        }
+        // `pacman -Qu` exits 1 with no output when nothing is upgradable, and with a message when it could not
+        // tell; only the silent case is an "up to date".
         Ok(o) if o.exit.code == Some(1) && o.stderr.is_empty() && o.stdout.is_empty() => {
             Reading::Value(UpdateStatus::UpToDate)
         }
@@ -401,7 +440,7 @@ mod tests {
         rpm_owner(&r);
         r.exit(
             "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia-6.8.0"],
+            &["--quiet", "--cacheonly", "check-update"],
             100,
             "\nkmod-nvidia-6.8.0.x86_64   570.86.16-1.fc40   rpmfusion-nonfree-updates\n",
             "",
@@ -418,14 +457,14 @@ mod tests {
     fn rpm_up_to_date_and_failures_are_distinct() {
         let r = ScriptedCommandRunner::new();
         rpm_owner(&r);
-        r.exit("dnf", &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia-6.8.0"], 0, "", "");
+        r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 0, "", "");
         assert_eq!(check_package_update(&r, "nvidia", F).update.value(), Some(&UpdateStatus::UpToDate));
 
         let r = ScriptedCommandRunner::new();
         rpm_owner(&r);
         r.exit(
             "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia-6.8.0"],
+            &["--quiet", "--cacheonly", "check-update"],
             1,
             "",
             "Cache-only enabled but no cache for 'updates'\n",
@@ -433,18 +472,6 @@ mod tests {
         let i = check_package_update(&r, "nvidia", F);
         assert_eq!(i.update.missing_reason().map(|m| m.kind), Some(Unavailable::Error));
         assert!(i.update.missing_reason().is_some_and(|m| m.detail.contains("cache")));
-
-        // 100 but nothing for this package: uncertain, not "available".
-        let r = ScriptedCommandRunner::new();
-        rpm_owner(&r);
-        r.exit(
-            "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "kmod-nvidia-6.8.0"],
-            100,
-            "other.x86_64 1.0 repo\n",
-            "",
-        );
-        assert!(check_package_update(&r, "nvidia", F).update.is_unavailable());
 
         let r = ScriptedCommandRunner::new();
         rpm_owner(&r);
@@ -456,6 +483,66 @@ mod tests {
     }
 
     #[test]
+    fn a_package_missing_from_the_dnf_list_is_up_to_date_only_if_the_list_was_understood() {
+        let listed = |text: &str, pkg: &str| dnf_listed(text, pkg);
+        let newer = |v: &str| Some(UpdateStatus::Available { version: v.into() });
+        // dnf 5: a heading, the rows, then what the updates would replace
+        let five = "Upgrades\nbrowser.x86_64  1.101.68-1  browser-repo\nkmod-x.x86_64  3:2.0~rc1-1.fc44  updates\n\n\
+                    Obsoleting packages\nkernel-headers.x86_64  7.3.8-201.fc44  mainline\n    old-headers.x86_64  7.3.8-1  mainline\n";
+        assert_eq!(listed(five, "kmod-x").into_value(), newer("3:2.0~rc1-1.fc44"));
+        assert_eq!(listed(five, "kernel-modules").into_value(), Some(UpdateStatus::UpToDate));
+        assert_eq!(listed(five, "kmod").into_value(), Some(UpdateStatus::UpToDate), "a name is compared whole");
+        for named_elsewhere in ["kernel-headers", "old-headers"] {
+            assert!(listed(five, named_elsewhere).is_unavailable(), "{named_elsewhere} is replaced, not updated");
+        }
+        // dnf 4: a blank first line, a long name on its own line, a remark at the end
+        let four = "\nxorg-x11-drv-nvidia-kmodsrc-long.x86_64\n                 3:580.1-1.fc40   nonfree\nb.noarch  1-1  updates\n\
+                    Security: kernel-core-6.8.5-300.fc40.x86_64 is an installed security update\n";
+        assert_eq!(listed(four, "xorg-x11-drv-nvidia-kmodsrc-long").into_value(), newer("3:580.1-1.fc40"));
+        assert_eq!(listed(four, "b").into_value(), newer("1-1"));
+        assert_eq!(listed(four, "kernel-core").into_value(), Some(UpdateStatus::UpToDate));
+        // only replacements: understood, and nothing newer for the package asked about
+        assert_eq!(listed("Obsoleting Packages\na.x86_64 1 r\n", "b").into_value(), Some(UpdateStatus::UpToDate));
+        // exit 100 says there are updates: a list without a readable row says nothing about any package
+        for junk in ["", "\n\n", "something went wrong\n", "Upgrades\n", "a.x86_64 $(id) repo\n", "a.x86_64\n"] {
+            assert!(listed(junk, "a").is_unavailable() && listed(junk, "b").is_unavailable(), "{junk:?}");
+        }
+        assert!(listed("a.x86_64 1;2 repo\nb.x86_64 1 repo\n", "a").is_unavailable(), "an odd version is no answer");
+    }
+
+    #[test]
+    fn an_update_list_that_was_cut_short_is_no_answer() {
+        for (program, args, text) in [
+            ("dnf", &["--quiet", "--cacheonly", "check-update"][..], "other.x86_64 1.0 repo\n"),
+            ("pacman", &["-Qu"][..], "other 1 -> 2\n"),
+        ] {
+            for incomplete in [false, true] {
+                let r = ScriptedCommandRunner::new();
+                r.script(
+                    program,
+                    args,
+                    hypsicare_core::ScriptedResponse::Output(CommandOutput {
+                        exit: hypsicare_core::ExitInfo {
+                            code: Some(if program == "dnf" { 100 } else { 0 }),
+                            signal: None,
+                        },
+                        stdout: text.into(),
+                        stderr: Vec::new(),
+                        stdout_truncated: !incomplete,
+                        stderr_truncated: false,
+                        output_incomplete: incomplete,
+                        timed_out: false,
+                        cancelled: false,
+                        duration: Duration::ZERO,
+                    }),
+                );
+                let u = if program == "dnf" { dnf_update(&r, "kmod-x") } else { pacman_update(&r, "kmod-x") };
+                assert!(u.is_unavailable(), "{program}, incomplete {incomplete}: {u:?}");
+            }
+        }
+    }
+
+    #[test]
     fn kernel_packages_are_flagged() {
         let r = ScriptedCommandRunner::new();
         r.ok(
@@ -463,7 +550,7 @@ mod tests {
             &["-qf", "--queryformat", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n", "--", F],
             "kernel-modules-core\t6.8.0-1.fc40\n",
         );
-        r.exit("dnf", &["--quiet", "--cacheonly", "check-update", "--", "kernel-modules-core"], 0, "", "");
+        r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 0, "", "");
         assert!(check_package_update(&r, "x", F).is_kernel_package);
     }
 
@@ -525,7 +612,7 @@ mod tests {
             r.absent("dpkg");
             r.ok("pacman", &["-Qo", "-q", "--", F], "nvidia-dkms\n");
             r.ok("pacman", &["-Q", "--", "nvidia-dkms"], "nvidia-dkms 565.57.01-2\n");
-            r.exit("pacman", &["-Qu", "--", "nvidia-dkms"], qu.0, qu.1, qu.2);
+            r.exit("pacman", &["-Qu"], qu.0, qu.1, qu.2);
             check_package_update(&r, "nvidia", F)
         };
         assert_eq!(
@@ -533,7 +620,9 @@ mod tests {
             Some(&UpdateStatus::Available { version: "570.86.16-1".into() })
         );
         assert_eq!(mk((1, "", "")).update.value(), Some(&UpdateStatus::UpToDate));
-        assert!(mk((1, "", "error: package 'x' was not found\n")).update.is_unavailable());
+        assert_eq!(mk((0, "other 1-1 -> 2-1 [ignored]\n", "")).update.value(), Some(&UpdateStatus::UpToDate));
+        assert!(mk((1, "", "warning: database file for 'core' does not exist\n")).update.is_unavailable());
+        assert!(mk((0, "something else\n", "")).update.is_unavailable());
         assert_eq!(mk((1, "", "")).installed.value().map(String::as_str), Some("565.57.01-2"));
     }
 
@@ -581,7 +670,7 @@ mod tests {
         r.ok("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "akmod-nvidia"], "580.76.05-1.fc44\n");
         r.exit(
             "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "akmod-nvidia"],
+            &["--quiet", "--cacheonly", "check-update"],
             100,
             "akmod-nvidia.x86_64   3:580.82.09-1.fc44   rpmfusion-nonfree-updates\n",
             "",
@@ -604,7 +693,7 @@ mod tests {
         // Arch: pacman -Q and -Qu against the local sync database
         let r = ScriptedCommandRunner::new();
         r.ok("pacman", &["-Q", "--", "nvidia-open"], "nvidia-open 575.57.08-4\n");
-        r.exit("pacman", &["-Qu", "--", "nvidia-open"], 0, "nvidia-open 575.57.08-4 -> 580.76.05-1\n", "");
+        r.exit("pacman", &["-Qu"], 0, "nvidia-open 575.57.08-4 -> 580.76.05-1\n", "");
         let v = package_versions(&r, PackageManager::Pacman, "nvidia-open");
         assert_eq!(v.installed.value().map(String::as_str), Some("575.57.08-4"));
         assert_eq!(v.update.value(), Some(&UpdateStatus::Available { version: "580.76.05-1".into() }));
@@ -618,13 +707,7 @@ mod tests {
         assert!(r.calls().is_empty());
         let r = ScriptedCommandRunner::new();
         r.ok("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}\\n", "--", "kmod-x"], "1-1\n");
-        r.exit(
-            "dnf",
-            &["--quiet", "--cacheonly", "check-update", "--", "kmod-x"],
-            1,
-            "",
-            "Cache-only enabled but no cache\n",
-        );
+        r.exit("dnf", &["--quiet", "--cacheonly", "check-update"], 1, "", "Cache-only enabled but no cache\n");
         let v = package_versions(&r, PackageManager::Rpm, "kmod-x");
         assert!(v.update.missing_reason().is_some_and(|m| m.detail.contains("cache")), "{:?}", v.update);
     }

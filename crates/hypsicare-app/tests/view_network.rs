@@ -179,6 +179,29 @@ fn the_whole_application_shows_the_network_view_with_every_data_state_in_demo_mo
 }
 
 #[test]
+fn nothing_reaches_past_the_smallest_window_at_the_largest_size() {
+    let (mut h, _home) = full_app_network();
+    let state = &mut h.state_mut().app.as_mut().expect("app").state;
+    state.scale_override = Some(hypsicare_app::theme::UiScale::Percent(200));
+    h.run_steps(2);
+    hypsicare_app::headless::set_window_size(&mut h, (480.0, 480.0));
+    h.run_steps(8);
+    let width = h.ctx.content_rect().width();
+    assert!((width - 320.0).abs() < 1.0, "the window is {width} points wide");
+    // the rectangles of the accessibility tree are in pixels
+    let edge = f64::from(width * h.ctx.pixels_per_point()) + 0.5;
+    let over: Vec<String> = h
+        .query_all(By::new())
+        .filter_map(|n| {
+            let node = n.accesskit_node();
+            let end = node.bounding_box().filter(|b| b.x1 > edge)?.x1;
+            Some(format!("{:?} ends at {end}", node.label().or_else(|| node.value())?))
+        })
+        .collect();
+    assert!(over.is_empty(), "{over:#?}");
+}
+
+#[test]
 fn unavailable_readings_are_never_drawn_as_zero() {
     let (h, _home) = full_app_network();
     let all = all_texts(&h);
@@ -194,7 +217,8 @@ fn the_conclusion_carries_confidence_verdict_and_evidence_links() {
     assert!(joined.contains("Loss starts at the gateway"), "{joined}");
     assert!(joined.contains("Evidence"));
     assert!(joined.contains("Guided test details"));
-    assert!(joined.contains("Metric net.guided.gateway.rtt"));
+    assert!(joined.contains("Gateway latency (evidence link)"), "{joined}");
+    assert!(!joined.contains("net.guided."), "a link has a name, not an id: {joined}");
 }
 
 #[test]
@@ -228,6 +252,47 @@ fn the_route_filter_narrows_the_table() {
     assert!(has(&r.h, "198.51.100.0/24"));
     r.type_into("Filter", "wlp3s0");
     assert!(!has(&r.h, "198.51.100.0/24"), "{:?}", texts(&r.h));
+    assert!(!has(&r.h, "Nothing matches this filter."));
+    // a filter that leaves nothing says so instead of leaving an empty box
+    r.type_into("Filter", "zzz");
+    assert!(has(&r.h, "Nothing matches this filter."), "{:?}", texts(&r.h));
+}
+
+/// Both tables are as tall as whole rows, so that the last one is neither cut through nor followed by a gap.
+#[test]
+fn the_tables_end_with_a_whole_row() {
+    // the narrow one leaves columns out and says so on a line above the header
+    for (width, line) in [(1280.0, false), (440.0, true)] {
+        let mut r = rig_with(NetworkView::demo(NOW_MS), (width, 5000.0));
+        r.ready();
+        assert_eq!(has(&r.h, "Hidden at this width"), line, "{width}");
+        // each filter field stands beside its name, on one line with it
+        for field in r.h.query_all_by_role_and_label(Role::TextInput, "Filter") {
+            let field = field.rect();
+            let beside = r.h.query_all_by_role_and_label(Role::Label, "Filter").any(|l| {
+                let l = l.rect();
+                l.right() <= field.left()
+                    && field.left() - l.right() < 16.0
+                    && (l.center().y - field.center().y).abs() < 2.5
+            });
+            assert!(beside, "{width}: no name beside the field at {field}");
+        }
+        let place = |r: &Rig, text: &str| {
+            let node = r.h.query_all_by_label_contains(text).last();
+            node.unwrap_or_else(|| panic!("{text}: {:?}", texts(&r.h))).rect()
+        };
+        let rows = |r: &Rig| place(r, "Local connections").min.y - place(r, "Gateway MAC").min.y;
+        let all = rows(&r);
+        // the last row is inside the card, which ends 13 points below the table
+        let last = place(&r, "198.51.100.0/24").max.y;
+        let gap = place(&r, "Local connections").min.y - last;
+        assert!((20.0..60.0).contains(&gap), "{width}: {gap} between the last route and the next heading");
+        r.type_into("Filter", "198.51.100.0/24");
+        let one = rows(&r);
+        // the pitch of the rows is 24 points
+        let gone = (all - one) / 24.0;
+        assert!(gone >= 1.0 && (gone - gone.round()).abs() < 0.05, "{width}: {all} with every route, {one} with one");
+    }
 }
 
 #[test]
@@ -336,7 +401,7 @@ fn records_the_recorder_refused_are_reported_not_hidden() {
         hypsicare_app::services::recorder::ForwardStats { queued: 3, sent: 1, failed: 2, dropped: 0 },
         Some("the recorder refused the request: not recording".into()),
     );
-    r.until("the refusal", |h| has(h, "The recorder refused 2 test record(s)"));
+    r.until("the refusal", |h| has(h, "The recorder refused 2 test records:"));
 }
 
 #[test]

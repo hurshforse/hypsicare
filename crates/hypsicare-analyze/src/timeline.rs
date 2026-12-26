@@ -284,8 +284,8 @@ pub fn build_timeline(q: &Query, req: &TimelineRequest) -> Result<Timeline> {
     skipped += tests.skipped_frames;
     if tests.skipped_frames > 0 {
         missing.push(format!(
-            "{} damaged frame(s) in the test records: a finished test may be shown as unfinished",
-            tests.skipped_frames
+            "{} in the test records: a finished test may be shown as unfinished",
+            crate::counted(tests.skipped_frames, "damaged frame", "damaged frames")
         ));
     }
     let tests: Vec<TestBar> = tests
@@ -359,8 +359,8 @@ pub fn build_timeline(q: &Query, req: &TimelineRequest) -> Result<Timeline> {
     let gaps = sq.gaps(Some(range))?;
     skipped += gaps.skipped_frames;
     if gaps.skipped_frames > 0 {
-        missing
-            .push(format!("{} damaged gap record(s): some unrecorded intervals may not be shown", gaps.skipped_frames));
+        let damaged = crate::counted(gaps.skipped_frames, "damaged gap record", "damaged gap records");
+        missing.push(format!("{damaged}: some unrecorded intervals may not be shown"));
     }
     let recording = recording_lane(&sq, range, &gaps.gaps);
 

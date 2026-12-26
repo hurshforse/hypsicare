@@ -10,7 +10,7 @@ use crate::services::demo::Clock;
 use crate::services::jobs::Job;
 use crate::services::system_theme::{DesktopTheme, SystemThemeWatcher};
 use crate::services::{ServiceParts, Services};
-use crate::state::{AppAction, AppState, Settings, shortcut_action};
+use crate::state::{AppAction, AppState, BenchStage, Settings, shortcut_action, take_press};
 use crate::theme::{ThemeKind, ThemePreference, UiScale, limit_percent};
 use crate::views::{View, ViewCtx, all_views};
 use crate::widgets::WidthClass;
@@ -101,8 +101,10 @@ pub struct HypsicareApp {
     /// errors, amber for detected problems.
     unseen: Option<Badge>,
     stability_badge: Option<Badge>,
-    search: SearchSync,
     surface_retry: SurfaceRetry,
+    full_screen: FullScreen,
+    /// The size of the window and since when it has it.
+    window_size: (egui::Vec2, f64),
 }
 
 /// Fits the new window to its screen, once the screen's size is known and has stopped changing (the scale
@@ -163,22 +165,75 @@ impl FirstWindow {
     }
 }
 
-/// How long the top-bar search box must rest before its text is sent to the view (a view re-filters, and
-/// the Events view reads again, per change).
-pub const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// Keeps the top-bar search box and the search text of the view on screen in step. `sent` is the text both
-/// sides agree on; a difference on the box side is an edit that is still being typed or waiting out the
-/// pause, a difference on the view side is an edit made inside the view.
-#[derive(Debug, Default)]
-struct SearchSync {
-    /// The text last agreed with the view.
-    sent: String,
-    /// The box text at the last frame, to notice a change.
-    seen: String,
-    /// When the box text last changed (the pause is counted from here).
-    changed_at: Option<std::time::Instant>,
+/// What [`FullScreen::step`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FullScreenStep {
+    /// Nothing to do.
+    Rest,
+    /// The window was asked and has not answered yet: look again soon.
+    Wait,
+    /// Ask the window for this.
+    Ask(bool),
+    /// The window system ended full screen by itself.
+    Ended,
+    /// The window system does not make this window full screen.
+    Refused,
 }
+
+/// Keeps the window's full screen in step with the stage of Hypsi Bench, without arguing with a window system
+/// that ends full screen by itself.
+#[derive(Debug, Default)]
+struct FullScreen {
+    /// What the window was last asked for.
+    asked: bool,
+    /// When that was, until the window is seen to have done it.
+    asked_at: Option<f64>,
+    /// It was full screen before the stage wanted it, by the user's own doing: it is not asked for anything, and
+    /// stays full screen after the stage.
+    already: bool,
+}
+
+impl FullScreen {
+    /// For so long after a request the window's reports are not believed: they may be from before it.
+    const SETTLE: f64 = 0.3;
+    /// A request not granted after this long never will be.
+    const PATIENCE: f64 = 2.0;
+
+    /// Takes what the stage wants and what the window reports (`None`: it does not say).
+    fn step(&mut self, wanted: bool, reported: Option<bool>, now: f64) -> FullScreenStep {
+        if wanted != self.asked {
+            self.asked = wanted;
+            // while an earlier request is open, the report may be from before it and says nothing about the user
+            let own = if wanted { self.asked_at.is_none() && reported == Some(true) } else { self.already };
+            self.already = own && wanted;
+            if own {
+                return FullScreenStep::Rest;
+            }
+            self.asked_at = Some(now);
+            return FullScreenStep::Ask(wanted);
+        }
+        let Some(is_full) = reported else { return FullScreenStep::Rest };
+        let waited = self.asked_at.map(|t| now - t);
+        if waited.is_some_and(|w| w < Self::SETTLE || (is_full != self.asked && w < Self::PATIENCE)) {
+            return FullScreenStep::Wait;
+        }
+        self.asked_at = None;
+        // a window that is full screen without being asked is the user's own doing
+        if is_full || !self.asked {
+            return FullScreenStep::Rest;
+        }
+        (self.asked, self.already) = (false, false);
+        if waited.is_some() { FullScreenStep::Refused } else { FullScreenStep::Ended }
+    }
+
+    /// The window was asked to leave full screen and reports that it has not yet.
+    fn leaving(&self, reported: Option<bool>) -> bool {
+        !self.asked && self.asked_at.is_some() && reported == Some(true)
+    }
+}
+
+/// How often a hidden window takes its samples: well before their queue is full, also with the fastest sampling.
+const HIDDEN_BEAT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The notice for a finished test: its name and its verdict, coloured by what was found.
 fn finished_toast(name: &str, verdict: &hypsicare_core::Verdict) -> (ToastLevel, String) {
@@ -239,6 +294,7 @@ impl HypsicareApp {
         state.scale_override = init.scale;
         // one source of truth for zooming: the app's own shortcuts, which save the choice
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        crate::theme::install_fonts(ctx);
         let mut first_zoom = 1.0;
         if let UiScale::Percent(p) = state.ui_scale() {
             state.ui_percent = p;
@@ -282,63 +338,10 @@ impl HypsicareApp {
             is_root: running_as_root(),
             unseen: None,
             stability_badge: None,
-            search: SearchSync::default(),
             surface_retry: SurfaceRetry::default(),
+            full_screen: FullScreen::default(),
+            window_size: (egui::Vec2::ZERO, 0.0),
         }
-    }
-
-    /// Sends the top-bar text to the view on screen once it has rested for [`SEARCH_DEBOUNCE`]. Does nothing
-    /// for a view that has no text filter.
-    fn forward_search(&mut self, id: ViewId, ctx: &egui::Context) {
-        let Some(i) = self.view_index(id) else { return };
-        if !self.views[i].accepts_global_search() {
-            return;
-        }
-        if self.state.search != self.search.seen {
-            self.search.seen.clone_from(&self.state.search);
-            self.search.changed_at = Some(std::time::Instant::now());
-        }
-        if self.state.search == self.search.sent {
-            self.search.changed_at = None;
-            return;
-        }
-        let waited = self.search.changed_at.map_or(SEARCH_DEBOUNCE, |t| t.elapsed());
-        if waited < SEARCH_DEBOUNCE {
-            ctx.request_repaint_after(SEARCH_DEBOUNCE - waited);
-            return;
-        }
-        self.search.changed_at = None;
-        self.search.sent.clone_from(&self.state.search);
-        let q = self.search.sent.clone();
-        let mut c = ViewCtx::new(&mut self.state, &mut self.services);
-        self.views[i].set_global_search(&q, &mut c);
-    }
-
-    /// Shows in the box what a search field inside the view holds, when it was edited there.
-    fn mirror_search(&mut self, id: ViewId) {
-        let Some(i) = self.view_index(id) else { return };
-        if !self.views[i].accepts_global_search() || self.state.search != self.search.sent {
-            // not a search view, or the box has an edit that has not been sent yet: the box wins
-            return;
-        }
-        if let Some(t) = self.views[i].global_search_text()
-            && t != self.search.sent
-        {
-            self.search.sent.clone_from(&t);
-            self.search.seen.clone_from(&t);
-            self.state.search = t;
-        }
-    }
-
-    /// The box starts with the search text of the view just shown, or empty when it has none.
-    fn seed_search(&mut self, id: ViewId) {
-        let text = self
-            .view_index(id)
-            .filter(|i| self.views[*i].accepts_global_search())
-            .and_then(|i| self.views[i].global_search_text())
-            .unwrap_or_default();
-        self.search = SearchSync { sent: text.clone(), seen: text.clone(), changed_at: None };
-        self.state.search = text;
     }
 
     /// Installs the theme into `ctx` when it changed. Returns `true` if it did.
@@ -378,11 +381,12 @@ impl HypsicareApp {
             self.state.settings_dirty = true;
         }
         self.shown = Some(id);
+        // the stage belongs to the view it was opened on
+        self.state.bench_stage = BenchStage::Page;
         if let Some(new) = self.view_index(id) {
             let mut c = ViewCtx::new(&mut self.state, &mut self.services);
             self.views[new].on_show(&mut c);
         }
-        self.seed_search(id);
     }
 
     fn handle_action(&mut self, a: AppAction) {
@@ -438,6 +442,11 @@ impl HypsicareApp {
         }
     }
 
+    /// Whether any test runs or starts.
+    fn testing(&self) -> bool {
+        !self.services.tests.running().is_empty() || self.services.tests.starting()
+    }
+
     /// Settings go to disk only for a real, persisting run whose config file is not protected.
     fn settings_writable(&self) -> bool {
         self.state.persist_settings && !self.state.synthetic && !self.state.settings.file_protected
@@ -474,6 +483,45 @@ impl HypsicareApp {
         }
     }
 
+    /// The keys of the stage of Hypsi Bench: `F11` to and from full screen, `Esc` one step back. A dialog or
+    /// menu has the first claim on `Esc`; a focused button does not.
+    fn stage_keys(&mut self, ctx: &egui::Context) {
+        if self.state.current != ViewId::MooseBench {
+            return;
+        }
+        if ctx.input_mut(|i| take_press(i, egui::Key::F11)) {
+            self.state.bench_stage = self.state.bench_stage.toggle_full_screen();
+        }
+        if self.state.stage().on()
+            && !crate::widgets::layout::dialog_or_menu_was_open(ctx)
+            && ctx.input_mut(|i| take_press(i, egui::Key::Escape))
+        {
+            self.state.bench_stage = self.state.bench_stage.back();
+        }
+    }
+
+    /// Makes the window full screen, or not, as the stage has it, and follows the window system when that ends
+    /// full screen by itself.
+    fn follow_full_screen(&mut self, ctx: &egui::Context, now: f64) {
+        let reported = ctx.input(|i| i.viewport().fullscreen);
+        match self.full_screen.step(self.state.stage().full_screen(), reported, now) {
+            FullScreenStep::Rest => {}
+            FullScreenStep::Wait => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            FullScreenStep::Ask(on) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+                ctx.request_repaint();
+            }
+            FullScreenStep::Ended => {
+                self.state.bench_stage = self.state.bench_stage.back();
+                ctx.request_repaint();
+            }
+            FullScreenStep::Refused => {
+                self.state.bench_stage = BenchStage::Expanded;
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Asks the desktop for its colour scheme when that is due, and takes its answer.
     fn follow_desktop(&mut self, ctx: &egui::Context, now: f64) {
         let answer = self.system_theme.tick(
@@ -488,6 +536,38 @@ impl HypsicareApp {
         if let Some(a) = answer {
             self.state.desktop_theme = a;
             self.state.resolve_theme();
+        }
+    }
+
+    /// Takes over what the background work has brought since the last call: samples, answers, finished tests.
+    fn take_news(&mut self) {
+        let report = self.services.pump();
+        for (level, text) in report.toasts {
+            self.state.toasts.push(level, text);
+        }
+        for r in &report.finished_tests {
+            self.unseen = finished_badge(&r.verdict, self.unseen);
+            let (level, text) = finished_toast(&r.spec.name, &r.verdict);
+            self.state.toasts.push(level, text);
+        }
+        if let Some(n) = report.previous_run {
+            // a different earlier session than the one the user dismissed is news again
+            if self.state.previous_run.notice.as_ref().map(|p| &p.session) != n.as_ref().map(|p| &p.session) {
+                self.state.previous_run.dismissed = false;
+            }
+            self.state.previous_run.notice = n;
+        }
+    }
+
+    /// A hidden window draws no frames, and the frames empty the sampler's queue. Without this the graphs would
+    /// have a hole afterwards, and a test that finished meanwhile would not be saved.
+    ///
+    /// Wayland does not say whether a window can be seen, it only stops asking for its frames. There this runs
+    /// before every frame too, and asks for nothing that the frame does not ask for sooner.
+    pub fn while_hidden(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().visible()) != Some(true) {
+            self.take_news();
+            ctx.request_repaint_after(HIDDEN_BEAT);
         }
     }
 
@@ -514,22 +594,7 @@ impl HypsicareApp {
             self.last_interaction = now;
         }
 
-        let report = self.services.pump();
-        for (level, text) in report.toasts {
-            self.state.toasts.push(level, text);
-        }
-        for r in &report.finished_tests {
-            self.unseen = finished_badge(&r.verdict, self.unseen);
-            let (level, text) = finished_toast(&r.spec.name, &r.verdict);
-            self.state.toasts.push(level, text);
-        }
-        if let Some(n) = report.previous_run {
-            // a different earlier session than the one the user dismissed is news again
-            if self.state.previous_run.notice.as_ref().map(|p| &p.session) != n.as_ref().map(|p| &p.session) {
-                self.state.previous_run.dismissed = false;
-            }
-            self.state.previous_run.notice = n;
-        }
+        self.take_news();
         self.update_badges();
 
         // Keyboard shortcuts.
@@ -547,13 +612,19 @@ impl HypsicareApp {
                     self.state.confirm.cancel();
                     self.state.note_draft = None;
                 }
-                S::FocusSearch => self.state.focus_search = true,
+                S::FocusSearch => {
+                    self.state.focus_search = true;
+                    crate::widgets::layout::follow_search(&ctx);
+                }
                 S::StopAllTests => self.state.request(AppAction::StopAllTests),
                 S::ZoomIn => self.state.step_ui_scale(true),
                 S::ZoomOut => self.state.step_ui_scale(false),
                 S::ZoomReset => self.state.set_ui_scale(UiScale::Auto),
             }
         }
+
+        self.stage_keys(&ctx);
+        self.state.leaving_full_screen = self.full_screen.leaving(ctx.input(|i| i.viewport().fullscreen));
 
         // The initial view needs its on_show.
         if self.shown.is_none() {
@@ -574,29 +645,28 @@ impl HypsicareApp {
         let width = ctx.content_rect().width();
         let class = WidthClass::of(width);
         let wide = width >= frame::RAIL_FROM_WIDTH;
-        if wide {
+        // Hypsi Bench can take the whole window: then there are no bars and no margins
+        let stage = self.state.stage().on();
+        if wide || stage {
             self.state.drawer_open = false;
         }
 
         let logo = self.logo.clone();
-        let search = self.view_index(self.state.current).is_some_and(|i| self.views[i].accepts_global_search());
-        let search_takes_focus = !self.state.current.has_own_search_field();
         let range = self.state.current.follows_range();
-        egui::Panel::top("top-bar").frame(Frame::new().fill(t.bg_panel)).show(ui, |ui| {
-            frame::top_bar(
-                ui,
-                &mut self.state,
-                &mut self.services,
-                &TopBarInfo { logo: logo.as_ref(), search, search_takes_focus, range },
-            );
-            frame::previous_run_banner(ui, &mut self.state);
-            frame::stalled_banner(ui, &self.state, self.services.sampler_stalled_ms());
-        });
-        egui::Panel::bottom("status-bar").frame(Frame::new().fill(t.bg_panel)).show(ui, |ui| {
-            frame::status_bar(ui, &mut self.state, &facts);
-        });
+        if !stage {
+            egui::Panel::top("top-bar").frame(Frame::new().fill(t.bg_panel)).show(ui, |ui| {
+                // the bar and the banners bring their own margins
+                ui.spacing_mut().item_spacing.y = 0.0;
+                frame::top_bar(ui, &mut self.state, &mut self.services, &TopBarInfo { logo: logo.as_ref(), range });
+                frame::previous_run_banner(ui, &mut self.state);
+                frame::stalled_banner(ui, &self.state, self.services.sampler_stalled_ms());
+            });
+            egui::Panel::bottom("status-bar").frame(Frame::new().fill(t.bg_panel)).show(ui, |ui| {
+                frame::status_bar(ui, &mut self.state, &facts);
+            });
+        }
         let mut clicked = None;
-        if wide && !self.state.settings.rail_hidden {
+        if wide && !stage && !self.state.settings.rail_hidden {
             egui::Panel::left("rail")
                 .exact_size(frame::RAIL_WIDTH)
                 .resizable(false)
@@ -607,7 +677,7 @@ impl HypsicareApp {
         }
         // before the view, so that `Esc` closes the menu first
         if self.state.drawer_open {
-            let tests = !self.services.tests.running().is_empty() || self.services.tests.starting();
+            let tests = self.testing();
             clicked = frame::drawer(&ctx, &mut self.state, tests).or(clicked);
         }
         if let Some(v) = clicked {
@@ -623,20 +693,19 @@ impl HypsicareApp {
                 self.views[i].background_tick(&mut c);
             }
         }
-        self.forward_search(cur, &ctx);
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(t.bg_window).inner_margin({
-                let side = if class == WidthClass::Compact { 8 } else { 16 };
-                Margin { left: side, right: side, top: 4, bottom: 0 }
-            }))
-            .show(ui, |ui| {
-                if let Some(i) = self.view_index(cur) {
-                    let mut c = ViewCtx::new(&mut self.state, &mut self.services);
-                    self.views[i].ui(ui, &mut c);
-                }
-            });
-        self.mirror_search(cur);
-        // Ctrl+F was offered to the top-bar box and to the view's own search field; whoever there is has taken it
+        let area = if stage {
+            Frame::new().fill(crate::theme::BENCH_STUDIO)
+        } else {
+            let side = if class == WidthClass::Compact { 8 } else { 16 };
+            Frame::new().fill(t.bg_window).inner_margin(Margin { left: side, right: side, top: 4, bottom: 0 })
+        };
+        egui::CentralPanel::default().frame(area).show(ui, |ui| {
+            if let Some(i) = self.view_index(cur) {
+                let mut c = ViewCtx::new(&mut self.state, &mut self.services);
+                self.views[i].ui(ui, &mut c);
+            }
+        });
+        // Ctrl+F was offered to the view's search field; a view without one ignores it
         self.state.focus_search = false;
 
         confirm_dialog(&ctx, &mut self.state.confirm);
@@ -650,6 +719,7 @@ impl HypsicareApp {
             self.switch_to(v);
             ctx.request_repaint();
         }
+        self.follow_full_screen(&ctx, now);
         self.save_settings_if_needed();
         crate::widgets::layout::note_escape_owner(&ctx);
 
@@ -657,15 +727,23 @@ impl HypsicareApp {
             focused: ctx.input(|i| i.focused),
             interacting: now - self.last_interaction < INTERACTION_GRACE.as_secs_f64(),
             cpu_ram_test_running: self.services.tests.cpu_or_ram_running(),
+            test_active: self.testing(),
+            sampling: self.state.interval,
         };
         self.policy = RepaintPolicy::with_cap(self.state.settings.repaint_cap_hz);
-        let next = self.policy.interval(inputs);
-        self.services.set_repaint_interval(next);
-        ctx.request_repaint_after(next);
+        self.services.set_repaint_interval(self.policy.wake_delay(inputs));
+        ctx.request_repaint_after(self.policy.next_frame(inputs));
     }
 
     /// Stops background work and writes pending settings (called when the window closes).
     pub fn shutdown(&mut self) {
+        // A copy that is being written must not land after the one below. One that failed or still waits for a free
+        // worker does not count as saved: dropping its job cancels it.
+        if let Some(job) = self.save_job.take()
+            && !matches!(job.wait(crate::services::SAVE_WAIT), Some(Ok(())))
+        {
+            self.state.settings_dirty = true;
+        }
         if self.state.settings_dirty
             && self.settings_writable()
             && let Err(e) = self.state.settings.save(&self.state.paths)
@@ -760,11 +838,15 @@ impl SurfaceRetry {
 }
 
 impl eframe::App for HypsicareApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.while_hidden(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // A size change while a run fills the queue can fail; the surface then keeps its old size for good.
         if let Some(mut c) = frame.wgpu_surface_config() {
             let stale = SURFACE_STALE.swap(false, std::sync::atomic::Ordering::AcqRel);
-            let testing = !self.services.tests.running().is_empty() || self.services.tests.starting();
+            let testing = self.testing();
             let now = ui.input(|i| i.time);
             let latency = c.desired_maximum_frame_latency;
             let next = surface_frame(&mut self.surface_retry, &SURFACE_GATE, stale, testing, latency, now);
@@ -777,6 +859,15 @@ impl eframe::App for HypsicareApp {
                 ui.ctx().request_repaint();
             } else if self.surface_retry.pending() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SURFACE_RETRY));
+            }
+            // A configure can also fail while this frame is painted: the run is then held until the next one, which
+            // must not be a heartbeat away.
+            let size = ui.ctx().content_rect().size() * ui.ctx().pixels_per_point();
+            if (size - self.window_size.0).length() > 0.5 {
+                self.window_size = (size, now);
+            }
+            if testing && now - self.window_size.1 < 1.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
         }
         self.show(ui);
@@ -811,6 +902,87 @@ mod tests {
         assert_eq!(finished_badge(&probs, Some(Badge::Errors)), Some(Badge::Errors), "red beats amber");
         assert_eq!(finished_badge(&Verdict::CompletedNoErrors, Some(Badge::Errors)), Some(Badge::Errors));
         assert_eq!(finished_badge(&Verdict::CompletedNoErrors, None), None);
+    }
+}
+
+#[cfg(test)]
+mod full_screen_tests {
+    use super::FullScreen;
+    use super::FullScreenStep::{Ask, Ended, Refused, Rest, Wait};
+
+    #[test]
+    fn a_request_is_made_once_and_the_frames_before_it_takes_effect_are_not_taken_for_an_exit() {
+        let mut f = FullScreen::default();
+        assert_eq!(f.step(false, Some(false), 0.0), Rest);
+        assert_eq!(f.step(true, Some(false), 1.0), Ask(true));
+        assert_eq!(f.step(true, Some(false), 1.1), Wait);
+        assert_eq!(f.step(true, Some(false), 1.9), Wait, "a slow window manager");
+        assert_eq!(f.step(true, Some(true), 2.0), Rest);
+        assert_eq!(f.step(true, Some(true), 60.0), Rest);
+        assert_eq!(f.step(false, Some(true), 61.0), Ask(false));
+        assert_eq!(f.step(false, Some(true), 61.1), Wait);
+        assert_eq!(f.step(false, Some(false), 61.5), Rest);
+    }
+
+    #[test]
+    fn an_exit_by_the_window_system_is_followed_and_not_fought() {
+        let mut f = FullScreen::default();
+        f.step(true, Some(false), 0.0);
+        assert_eq!(f.step(true, Some(true), 0.5), Rest);
+        assert_eq!(f.step(true, Some(false), 9.0), Ended);
+        // the stage has followed: no request goes out
+        assert_eq!(f.step(false, Some(false), 9.1), Rest);
+    }
+
+    #[test]
+    fn full_screen_again_right_after_leaving_it_does_not_believe_the_old_report() {
+        let mut f = FullScreen::default();
+        f.step(true, Some(false), 0.0);
+        f.step(true, Some(true), 1.0);
+        assert_eq!(f.step(false, Some(true), 2.0), Ask(false));
+        assert_eq!(f.step(true, Some(true), 2.05), Ask(true));
+        // the exit takes effect first, then the entry
+        assert_eq!(f.step(true, Some(true), 2.07), Wait);
+        assert_eq!(f.step(true, Some(false), 2.1), Wait);
+        assert_eq!(f.step(true, Some(true), 2.5), Rest);
+    }
+
+    #[test]
+    fn a_window_system_without_full_screen_leaves_the_stage_in_the_window() {
+        let mut f = FullScreen::default();
+        f.step(true, Some(false), 0.0);
+        assert_eq!(f.step(true, Some(false), 1.0), Wait);
+        assert_eq!(f.step(true, Some(false), 2.5), Refused);
+        assert_eq!(f.step(false, Some(false), 2.6), Rest);
+    }
+
+    #[test]
+    fn a_window_that_was_full_screen_before_is_not_asked_and_its_exit_is_followed() {
+        let mut f = FullScreen::default();
+        assert_eq!(f.step(false, Some(true), 0.0), Rest);
+        assert_eq!(f.step(true, Some(true), 1.0), Rest, "it is already");
+        assert_eq!(f.step(true, Some(true), 5.0), Rest);
+        assert_eq!(f.step(false, Some(true), 6.0), Rest, "and stays so");
+        // the user ends it while the stage is on: from then on it is an ordinary window
+        assert_eq!(f.step(true, Some(true), 7.0), Rest);
+        assert_eq!(f.step(true, Some(false), 8.0), Ended);
+        assert_eq!(f.step(false, Some(false), 8.1), Rest);
+        assert_eq!(f.step(true, Some(false), 9.0), Ask(true));
+        assert_eq!(f.step(true, Some(true), 9.5), Rest);
+        assert_eq!(f.step(false, Some(true), 10.0), Ask(false));
+    }
+
+    #[test]
+    fn a_window_the_user_made_full_screen_is_left_alone_and_no_report_is_no_exit() {
+        let mut f = FullScreen::default();
+        for k in 0..10 {
+            assert_eq!(f.step(false, Some(true), f64::from(k)), Rest);
+        }
+        let mut f = FullScreen::default();
+        assert_eq!(f.step(true, None, 0.0), Ask(true));
+        for k in 1..10 {
+            assert_eq!(f.step(true, None, f64::from(k)), Rest);
+        }
     }
 }
 
@@ -877,7 +1049,11 @@ mod surface_retry_tests {
         let before = gate.waited().0;
         std::thread::scope(|s| {
             let t = s.spawn(|| gate.pass(|| ()));
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            // a hold ends by itself after its limit; an open gate lets even a thread that starts late through
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !t.is_finished() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let held = !t.is_finished();
             gate.release();
             held || gate.waited().0 > before

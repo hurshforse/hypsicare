@@ -973,8 +973,10 @@ fn cap_per_kind(items: &[Found]) -> (Vec<&Found>, Vec<(CrashEvidenceKind, usize)
 fn note_omitted(omitted: &[(CrashEvidenceKind, usize)], reasons: &mut Vec<String>) {
     for (k, n) in omitted {
         reasons.push(format!(
-            "{n} more report(s) of the same kind ({}) between the ones listed are not itemised",
-            k.describe()
+            "{} of the same kind ({}) between the ones listed {} not itemised",
+            crate::counted(*n, "more report", "more reports"),
+            k.describe(),
+            if *n == 1 { "is" } else { "are" }
         ));
     }
 }

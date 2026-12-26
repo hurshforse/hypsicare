@@ -10,25 +10,29 @@
 //! * **metrics**: one graph per selected metric (gaps are breaks, never zero),
 //! * boot boundaries are rules through every lane, labelled with the last characters of the boot id.
 //!
+//! No rule is drawn through a text: each one stops above it and goes on below.
+//!
 //! Gestures: primary drag brushes a range, `Ctrl`+scroll zooms around the pointer, horizontal scroll or a
 //! secondary drag pans, a double click resets, a click picks the item under the pointer.
 
 use crate::theme::{self, Theme, Tokens};
 use crate::units::{UnitPrefs, format_utc_clock, format_utc_datetime, format_value};
-use crate::widgets::chips::stat_text;
-use crate::widgets::chips::{severity_color, verdict_style, verdict_text};
+use crate::widgets::chips::{count, severity_color, stat_text, verdict_style, verdict_text};
 use crate::widgets::graph::{GraphPoint, GraphSeries, TimeGraph, XLabels, YAxis, hatch_lines, time_tick_step_ms};
 use crate::widgets::reading::DataState;
 use crate::widgets::reading::describe_state;
 use crate::widgets::{StateHints, describe_missing, sanitize_inline, state_label};
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Galley, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use hypsicare_analyze::query::TestState;
 use hypsicare_analyze::timeline::{
-    AnnotationMark, BootMark, EventLaneMode, EventTick, MetricLane, RecordingState, ServiceMark, TestBar, Timeline,
+    AnnotationMark, BootMark, EventLaneMode, EventTick, MetricLane, RecordingSpan, RecordingState, ServiceMark,
+    TestBar, Timeline,
 };
 use hypsicare_core::{EventOrigin, Missing, Reading, Severity, TimeRange, Unavailable, Unit};
-use hypsicare_store::BucketStatus;
+use hypsicare_store::{Bucket, BucketStatus};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Width of the label column left of the plot.
 pub(crate) const LABEL_W: f32 = 118.0;
@@ -44,6 +48,9 @@ const REC_H: f32 = 20.0;
 const TEST_ROW_H: f32 = 18.0;
 const EVENTS_H: f32 = 40.0;
 const SMALL_H: f32 = 20.0;
+/// Height of a metric lane without a value: two lines of its name, or one line when the name is above it.
+const EMPTY_H: f32 = 40.0;
+const EMPTY_STACKED_H: f32 = 24.0;
 const PICK_TOLERANCE_PX: f64 = 6.0;
 /// Under this width the lane names sit above their lanes instead of in a column left of them.
 const STACKED_BELOW: f32 = 560.0;
@@ -137,7 +144,7 @@ pub(crate) struct LaneOutput {
     pub view_changed: bool,
     /// The view was reset by a double click.
     pub reset: bool,
-    /// Something was picked this frame.
+    /// Another item was picked this frame, or none any more.
     pub picked: bool,
 }
 
@@ -249,19 +256,49 @@ struct Layout {
     rows: Vec<(Row, f32, f32)>,
     total: f32,
     test_rows: Vec<usize>,
+    /// Which metric lanes have something to draw.
+    drawn: Vec<bool>,
+}
+
+/// The most lines of tests; what would go below shares the last one.
+const TEST_LINES: usize = 8;
+
+impl Layout {
+    /// The tests on the line at `dy` from the top of the stack.
+    fn tests_at<'a>(&self, tl: &'a Timeline, dy: f32) -> Vec<&'a TestBar> {
+        let top = self.rows.iter().find(|r| r.0 == Row::Tests).map_or(0.0, |r| r.1 + 3.0);
+        let line = ((dy - top) / TEST_ROW_H).max(0.0) as usize;
+        let on_line = |r: &usize| (*r).min(TEST_LINES - 1) == line;
+        tl.lanes.tests.iter().zip(&self.test_rows).filter(|(_, r)| on_line(r)).map(|(b, _)| b).collect()
+    }
+}
+
+/// `true` when a metric lane holds a value to draw.
+fn has_values(lane: &MetricLane) -> bool {
+    lane.series
+        .value()
+        .is_some_and(|s| s.series.buckets.iter().any(|b| b.stats.as_ref().is_some_and(|st| st.avg.is_finite())))
+}
+
+/// The height of a graph when the graphs of `tl` share the `room` that its lanes without a value leave.
+pub(crate) fn graph_height(tl: &Timeline, room: f32) -> f32 {
+    let drawn = tl.lanes.metrics.iter().filter(|m| has_values(m)).count();
+    let empty = (tl.lanes.metrics.len() - drawn) as f32 * (EMPTY_H + 2.0);
+    ((room - empty) / drawn.max(1) as f32).clamp(88.0, 160.0)
 }
 
 fn layout(tl: &Timeline, graph_h: f32, stacked: bool) -> Layout {
     let bars: Vec<(i64, i64)> = tl.lanes.tests.iter().map(|b| (b.range.start_ms, b.range.end_ms)).collect();
     let test_rows = pack_rows(&bars);
-    let n_test_rows = test_rows.iter().copied().max().map_or(1, |m| m + 1).min(8);
+    let n_test_rows = test_rows.iter().copied().max().map_or(1, |m| m + 1).min(TEST_LINES);
+    let drawn: Vec<bool> = tl.lanes.metrics.iter().map(has_values).collect();
     let mut rows = Vec::new();
     let mut y = 0.0;
     let mut push = |row: Row, h: f32, y: &mut f32| {
         if stacked {
             *y += match row {
                 Row::Axis => 0.0,
-                Row::Metric(_) => GRAPH_STRIP_H,
+                Row::Metric(i) if drawn[i] => GRAPH_STRIP_H,
                 _ => STRIP_H,
             };
         }
@@ -274,15 +311,12 @@ fn layout(tl: &Timeline, graph_h: f32, stacked: bool) -> Layout {
     push(Row::Events, EVENTS_H, &mut y);
     push(Row::Services, SMALL_H, &mut y);
     push(Row::Notes, SMALL_H, &mut y);
-    for i in 0..tl.lanes.metrics.len() {
-        // a lane with nothing to draw stays small, so that tall windows are not filled with empty blocks
-        let drawn = tl.lanes.metrics[i]
-            .series
-            .value()
-            .is_some_and(|s| s.series.buckets.iter().any(|b| b.stats.as_ref().is_some_and(|st| st.avg.is_finite())));
-        push(Row::Metric(i), if drawn { graph_h } else { graph_h.min(88.0) }, &mut y);
+    // a lane with nothing to draw stays small, so that it does not push the graphs off the page
+    let empty_h = if stacked { EMPTY_STACKED_H } else { EMPTY_H };
+    for (i, drawn) in drawn.iter().enumerate() {
+        push(Row::Metric(i), if *drawn { graph_h } else { empty_h }, &mut y);
     }
-    Layout { rows, total: y, test_rows }
+    Layout { rows, total: y, test_rows, drawn }
 }
 
 fn row_name(row: Row) -> &'static str {
@@ -332,7 +366,7 @@ pub(crate) fn metric_at(lane: &MetricLane, t: f64) -> MetricAt {
         },
         BucketStatus::Unavailable => MetricAt::State(
             DataState::from_unavailable(b.unavailable.unwrap_or(Unavailable::NotSampled)),
-            format!("{} sample(s) without a value", b.missing),
+            format!("{} without a value", crate::widgets::chips::count(b.missing, "sample", "samples")),
         ),
         BucketStatus::Gap => MetricAt::State(DataState::Gap, "the recorder wrote a gap here".into()),
         BucketStatus::NoSamples => MetricAt::State(DataState::Waiting, "no sample in this stretch".into()),
@@ -396,39 +430,105 @@ pub(crate) fn series_kind_of(id: &str) -> theme::SeriesKind {
     }
 }
 
-/// The graph series of a metric lane, or `None` when no bucket holds a value.
-fn graph_series(lane: &MetricLane, color: Color32) -> Option<(Vec<GraphSeries>, f64)> {
+/// The colour kind of a metric lane: by its unit where that says what is measured (a drive's temperature need not
+/// have "temp" in its id), else by its id.
+fn lane_kind(lane: &MetricLane) -> theme::SeriesKind {
+    match lane_unit(lane) {
+        Unit::Celsius => theme::SeriesKind::Temperature,
+        Unit::Watts => theme::SeriesKind::Power,
+        Unit::Rpm => theme::SeriesKind::Fan,
+        _ => series_kind_of(lane.metric.as_str()),
+    }
+}
+
+/// The middle of a bucket, where its value is drawn.
+fn bucket_mid(b: &Bucket) -> f64 {
+    (b.start_ms as f64 + b.end_ms.max(b.start_ms) as f64) / 2.0
+}
+
+/// Mean, smallest and largest sample of a bucket with values.
+fn bucket_values(b: &Bucket) -> Option<[f64; 3]> {
+    let st = b.stats.as_ref().filter(|st| st.avg.is_finite())?;
+    let or_mean = |v: f64| if v.is_finite() { v } else { st.avg };
+    Some([st.avg, or_mean(st.min), or_mean(st.max)])
+}
+
+/// When the buckets `run`, which hold no value, begin and end. A recorded gap has its own times, those of the
+/// recording lane, and what follows the `last_sample` begins there; anything else ends with its buckets. Neither end
+/// passes the point of the value beside it.
+fn missing_edges(
+    buckets: &[Bucket],
+    run: &Range<usize>,
+    recording: &[RecordingSpan],
+    last_sample: Option<i64>,
+) -> (f64, f64) {
+    let (first, last) = (&buckets[run.start], &buckets[run.end - 1]);
+    let gaps = |b: &Bucket| {
+        let (from, to) = (b.start_ms, b.end_ms);
+        let gap = b.status() == BucketStatus::Gap;
+        recording
+            .iter()
+            .filter(move |s| gap && matches!(s.state, RecordingState::Gap { .. }))
+            .map(|s| s.range)
+            .filter(move |r| r.start_ms < to && r.end_ms > from)
+    };
+    let ends_in = run.start.checked_sub(1).map(|i| &buckets[i]);
+    let start = last_sample
+        .filter(|at| ends_in.is_some_and(|b| (b.start_ms..=b.end_ms).contains(at)))
+        .or_else(|| gaps(first).map(|r| r.start_ms).min())
+        .unwrap_or(first.start_ms) as f64;
+    let end = gaps(last).map(|r| r.end_ms).max().unwrap_or(last.end_ms) as f64;
+    let before = ends_in.map_or(first.start_ms as f64, bucket_mid);
+    let after = buckets.get(run.end).map_or(last.end_ms as f64, bucket_mid);
+    let start = start.max(before).min(after);
+    (start, end.min(after).max(start))
+}
+
+/// The graph series of a metric lane, or `None` when no bucket holds a value. A value holds to the edge of a missing
+/// stretch, so that the hatch begins and ends where the recording lane shows it.
+fn graph_series(
+    lane: &MetricLane,
+    color: Color32,
+    recording: &[RecordingSpan],
+    last_sample: Option<i64>,
+) -> Option<(Vec<GraphSeries>, f64)> {
     let s = lane.series.value()?;
-    let mut avg = Vec::with_capacity(s.series.buckets.len());
-    let mut lo = Vec::new();
-    let mut hi = Vec::new();
-    let mut any = false;
-    for b in &s.series.buckets {
-        let mid = (b.start_ms as f64 + b.end_ms.max(b.start_ms) as f64) / 2.0;
-        match &b.stats {
-            Some(st) if st.avg.is_finite() => {
-                any = true;
-                avg.push(GraphPoint::value(mid, st.avg));
-                if st.n > 1 && st.min.is_finite() && st.max.is_finite() {
-                    lo.push(GraphPoint::value(mid, st.min));
-                    hi.push(GraphPoint::value(mid, st.max));
-                }
-            }
-            _ => {
-                let why = match b.status() {
-                    BucketStatus::Unavailable => b.unavailable.unwrap_or(Unavailable::NotSampled),
-                    _ => Unavailable::NotSampled,
-                };
-                avg.push(GraphPoint::missing(mid, why));
-            }
+    let buckets = &s.series.buckets;
+    let (first, last) = (buckets.first()?, buckets.last()?);
+    // the mean, the smallest and the largest value
+    let mut lines: [Vec<GraphPoint>; 3] = Default::default();
+    let put = |lines: &mut [Vec<GraphPoint>; 3], t: f64, v: Option<[f64; 3]>| {
+        for (line, v) in lines.iter_mut().zip(v.into_iter().flatten()) {
+            line.push(GraphPoint::value(t, v));
         }
+    };
+    put(&mut lines, first.start_ms as f64, bucket_values(first));
+    let mut before = None;
+    let mut i = 0;
+    while i < buckets.len() {
+        if let Some(v) = bucket_values(&buckets[i]) {
+            put(&mut lines, bucket_mid(&buckets[i]), Some(v));
+            before = Some(v);
+            i += 1;
+            continue;
+        }
+        let len = buckets[i..].iter().take_while(|b| bucket_values(b).is_none()).count();
+        let run = i..i + len;
+        let (start, end) = missing_edges(buckets, &run, recording, last_sample);
+        let why = buckets[run.clone()].iter().find_map(|b| b.unavailable).unwrap_or(Unavailable::NotSampled);
+        put(&mut lines, start, before);
+        for line in &mut lines {
+            line.extend([GraphPoint::missing(start, why), GraphPoint::missing(end, why)]);
+        }
+        i = run.end;
+        put(&mut lines, end, buckets.get(i).and_then(bucket_values));
     }
-    if !any {
-        return None;
-    }
+    before?;
+    put(&mut lines, last.end_ms.max(last.start_ms) as f64, bucket_values(last));
+    let [avg, lo, hi] = lines;
     let faint = Theme::alpha(color, 90);
     let mut out = vec![GraphSeries::new(lane_label(lane), color, s.unit, avg).filled()];
-    if !lo.is_empty() {
+    if buckets.iter().any(|b| b.stats.as_ref().is_some_and(|st| st.n > 1)) {
         out.push(GraphSeries::new(format!("{} min", lane_label(lane)), faint, s.unit, lo));
         out.push(GraphSeries::new(format!("{} max", lane_label(lane)), faint, s.unit, hi));
     }
@@ -475,49 +575,104 @@ impl Mapper {
         self.v.0 + f64::from((x - self.x0) / (self.x1 - self.x0)) * (self.v.1 - self.v.0)
     }
 
+    /// `true` for an x inside the plot.
+    fn shows(&self, x: f32) -> bool {
+        x >= self.x0 && x <= self.x1
+    }
+
+    /// `true` when the time on screen was read, give or take what a live recording grew since: only then can a lane
+    /// without marks say that there are none.
+    fn is_read(&self, read: TimeRange) -> bool {
+        let slack = (self.v.1 - self.v.0) * 0.02;
+        read.start_ms as f64 <= self.v.0 + slack && read.end_ms as f64 >= self.v.1 - slack
+    }
+
     fn ms_per_px(&self) -> f64 {
         (self.v.1 - self.v.0) / f64::from((self.x1 - self.x0).max(1.0))
     }
 }
 
-fn text_trunc(painter: &egui::Painter, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32, max_w: f32) {
+/// `text` on one line, cut with an ellipsis at `max_w`; `None` when there is no room for it.
+fn one_line(p: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> Option<Arc<Galley>> {
     if max_w < 8.0 || text.is_empty() {
-        return;
+        return None;
     }
     let mut job = LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = TextWrapping::truncate_at_width(max_w);
-    let galley = painter.layout_job(job);
-    let rect = align.anchor_size(pos, galley.size());
-    painter.galley(rect.min, galley, color);
+    Some(p.layout_job(job))
 }
 
-/// Paints `text` wrapped to at most `max_rows` rows of width `max_w` and returns the height used.
-fn text_wrapped(
-    painter: &egui::Painter,
-    pos: Pos2,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    max_w: f32,
-    max_rows: usize,
-) -> f32 {
-    if max_w < 8.0 || text.is_empty() {
-        return 0.0;
+fn text_trunc(painter: &egui::Painter, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32, max_w: f32) {
+    if let Some(galley) = one_line(painter, text, font, color, max_w) {
+        painter.galley(align.anchor_size(pos, galley.size()).min, galley, color);
     }
+}
+
+/// `text` wrapped to at most `max_rows` rows of width `max_w`.
+fn wrapped(p: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32, max_rows: usize) -> Arc<Galley> {
     let mut job = LayoutJob::simple(text.to_string(), font, color, max_w);
     job.wrap = TextWrapping { max_width: max_w, max_rows, break_anywhere: false, overflow_character: Some('\u{2026}') };
-    let galley = painter.layout_job(job);
-    let h = galley.size().y;
-    painter.galley(pos, galley, color);
-    h
+    p.layout_job(job)
 }
 
-fn dashed_vline(painter: &egui::Painter, x: f32, y0: f32, y1: f32, stroke: Stroke) {
-    let mut y = y0;
-    while y < y1 {
-        painter.line_segment([pos2(x, y), pos2(x, (y + 4.0).min(y1))], stroke);
-        y += 8.0;
+/// What a lane without marks says, at its left. Returns where it stands, like every text painter of a lane.
+fn lane_note(p: &egui::Painter, lane: Rect, text: &str, th: &Theme) -> Option<Rect> {
+    let color = th.tokens.text_faint;
+    let galley = one_line(p, text, FontId::proportional(theme::SIZE_CAPTION), color, lane.width() - 12.0)?;
+    let rect = Align2::LEFT_CENTER.anchor_size(lane.left_center() + vec2(6.0, 0.0), galley.size());
+    p.galley(rect.min, galley, color);
+    Some(rect)
+}
+
+/// Paints a text on a plate of its own, so that the marks and hatches behind it do not run through the letters.
+fn plate(p: &egui::Painter, rect: Rect, galley: Arc<Galley>, th: &Theme) {
+    p.rect_filled(rect.expand2(vec2(3.0, 0.0)), 3.0, th.tokens.bg_panel);
+    p.galley(rect.min, galley, th.tokens.text_dim);
+}
+
+/// A caption-sized text for a [`plate`].
+fn plate_text(p: &egui::Painter, text: String, th: &Theme) -> Arc<Galley> {
+    p.layout_no_wrap(text, FontId::proportional(theme::SIZE_CAPTION), th.tokens.text_dim)
+}
+
+/// Where a text of `size` stands beside a rule at `x` in `lane`: at its right, or at its left where the right side
+/// has no room or is `taken`; `None` when neither side is free.
+fn beside(x: f32, lane: Rect, size: egui::Vec2, taken: &[Rect]) -> Option<Rect> {
+    let top = lane.center().y - size.y / 2.0;
+    [x + 7.0, x - 7.0 - size.x].into_iter().map(|left| Rect::from_min_size(pos2(left, top), size)).find(|r| {
+        r.left() >= lane.left() + 3.0
+            && r.right() <= lane.right() - 3.0
+            && !taken.iter().any(|t| t.expand2(vec2(6.0, 0.0)).intersects(*r))
+    })
+}
+
+/// A vertical rule at `x` from `y0` to `y1`, left out where it would run through one of `texts`.
+fn rule(p: &egui::Painter, x: f32, (y0, y1): (f32, f32), stroke: Stroke, dashed: bool, texts: &[Rect]) {
+    for (mut y, end) in rule_pieces(x, (y0, y1), texts) {
+        let (dash, step) = if dashed { (4.0, 8.0) } else { (end - y, end - y) };
+        while y < end {
+            p.line_segment([pos2(x, y), pos2(x, (y + dash).min(end))], stroke);
+            y += step;
+        }
     }
+}
+
+/// The pieces of a [`rule`]: what is left of `y0..y1` without the heights of the `texts` at `x`.
+fn rule_pieces(x: f32, (y0, y1): (f32, f32), texts: &[Rect]) -> Vec<(f32, f32)> {
+    let crossed = |r: &&Rect| x >= r.left() - 2.0 && x <= r.right() + 2.0;
+    let mut cuts: Vec<(f32, f32)> = texts.iter().filter(crossed).map(|r| (r.top(), r.bottom())).collect();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cuts.push((y1, y1));
+    let mut out = Vec::new();
+    let mut y = y0;
+    for (top, bottom) in cuts {
+        let end = top.min(y1);
+        if end > y {
+            out.push((y, end));
+        }
+        y = y.max(bottom);
+    }
+    out
 }
 
 /// The row at vertical offset `dy` from the top of the stack.
@@ -525,8 +680,8 @@ fn row_at(l: &Layout, dy: f32) -> Option<Row> {
     l.rows.iter().find(|(_, y, h)| dy >= *y && dy < *y + *h + 2.0).map(|(r, _, _)| *r)
 }
 
-/// What the pointer is over, as lines for a tooltip.
-pub(crate) fn describe_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64, prefs: UnitPrefs) -> Vec<String> {
+/// What the pointer is over, as lines for a tooltip. `tests` are the ones on the line under it.
+fn describe_at(tl: &Timeline, row: Row, tests: &[&TestBar], t: f64, tol_ms: f64, prefs: UnitPrefs) -> Vec<String> {
     let mut out = vec![format!("{} UTC", format_utc_datetime(t as i64))];
     let near = |ms: i64| (ms as f64 - t).abs() <= tol_ms;
     match row {
@@ -544,7 +699,7 @@ pub(crate) fn describe_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64, prefs: U
             }
         }
         Row::Tests => {
-            for b in tl.lanes.tests.iter().filter(|b| b.range.contains(t as i64) || near(b.range.start_ms)) {
+            for b in tests.iter().filter(|b| b.range.contains(t as i64) || near(b.range.start_ms)) {
                 out.push(test_line(b));
             }
         }
@@ -561,8 +716,8 @@ pub(crate) fn describe_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64, prefs: U
                 && b.total > 0
             {
                 out.push(format!(
-                    "{} event(s) in {} to {} UTC",
-                    b.total,
+                    "{} in {} to {} UTC",
+                    crate::widgets::chips::count(b.total, "event", "events"),
                     format_utc_clock(b.range.start_ms),
                     format_utc_clock(b.range.end_ms)
                 ));
@@ -592,9 +747,20 @@ pub(crate) fn describe_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64, prefs: U
         }
     }
     if let Some(b) = tl.lanes.boots.iter().rev().find(|b| b.at.wall_ms as f64 <= t) {
-        out.push(format!("boot ...{}", sanitize_inline(&b.label, 12)));
+        out.push(boot_text(b));
     }
     out
+}
+
+/// A boot boundary by the last characters of its id.
+fn boot_text(b: &BootMark) -> String {
+    format!("boot \u{2026}{}", sanitize_inline(&b.label, 12))
+}
+
+/// `true` for a unit that went into a failed state. It is drawn and picked before the changes around it: a unit that
+/// is started again at once would hide its failure.
+fn is_failure(s: &ServiceMark) -> bool {
+    s.to.to_ascii_lowercase().contains("fail")
 }
 
 fn test_line(b: &TestBar) -> String {
@@ -605,22 +771,21 @@ fn test_line(b: &TestBar) -> String {
         TestState::Unfinished => " (no result was recorded)".to_string(),
     };
     let verdict = if b.state == TestState::Running { "running".to_string() } else { verdict_text(&b.verdict) };
-    format!("{name}: {verdict}{state}, {} error(s)", b.error_count)
+    format!("{name}: {verdict}{state}, {}", crate::widgets::chips::count(b.error_count, "error", "errors"))
 }
 
-/// The item at `t` in `row`, if any is within `tol_ms`.
-pub(crate) fn pick_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64) -> Option<Picked> {
+/// The item at `t` in `row`, if any is within `tol_ms`. `tests` are the ones on the line under the pointer.
+fn pick_at(tl: &Timeline, row: Row, tests: &[&TestBar], t: f64, tol_ms: f64) -> Option<Picked> {
     let near = |ms: i64| (ms as f64 - t).abs() <= tol_ms;
     let nearest = |it: Vec<(i64, Picked)>| {
         it.into_iter().min_by(|a, b| (a.0 as f64 - t).abs().total_cmp(&(b.0 as f64 - t).abs())).map(|p| p.1)
     };
     match row {
-        Row::Tests => tl
-            .lanes
-            .tests
+        Row::Tests => tests
             .iter()
-            .find(|b| b.range.contains(t as i64) || near(b.range.start_ms))
-            .map(|b| Picked::Test(b.clone())),
+            .find(|b| b.range.contains(t as i64))
+            .or_else(|| tests.iter().find(|b| near(b.range.start_ms)))
+            .map(|b| Picked::Test((*b).clone())),
         Row::Events => nearest(
             tl.lanes
                 .events
@@ -630,14 +795,13 @@ pub(crate) fn pick_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64) -> Option<Pi
                 .map(|e| (e.at.wall_ms, Picked::Event(e.clone())))
                 .collect(),
         ),
-        Row::Services => nearest(
-            tl.lanes
-                .services
-                .iter()
-                .filter(|s| near(s.at.wall_ms))
-                .map(|s| (s.at.wall_ms, Picked::Service(s.clone())))
-                .collect(),
-        ),
+        Row::Services => {
+            let around = |failed: bool| {
+                let changes = tl.lanes.services.iter().filter(|s| near(s.at.wall_ms) && is_failure(s) == failed);
+                nearest(changes.map(|s| (s.at.wall_ms, Picked::Service(s.clone()))).collect())
+            };
+            around(true).or_else(|| around(false))
+        }
         Row::Notes => nearest(
             tl.lanes
                 .annotations
@@ -646,7 +810,7 @@ pub(crate) fn pick_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64) -> Option<Pi
                 .map(|n| (n.at.wall_ms, Picked::Note(n.clone())))
                 .collect(),
         ),
-        Row::Axis => nearest(
+        Row::Axis | Row::Recording => nearest(
             tl.lanes
                 .boots
                 .iter()
@@ -654,7 +818,7 @@ pub(crate) fn pick_at(tl: &Timeline, row: Row, t: f64, tol_ms: f64) -> Option<Pi
                 .map(|b| (b.at.wall_ms, Picked::Boot(b.clone())))
                 .collect(),
         ),
-        Row::Recording | Row::Metric(_) => None,
+        Row::Metric(_) => None,
     }
 }
 
@@ -728,10 +892,12 @@ impl LaneState {
                 && p.x >= mapper.x0 - 4.0
                 && p.x <= mapper.x1 + 4.0
             {
-                let row = row_at(&lay, p.y - rect.top());
+                let dy = p.y - rect.top();
                 let tol = PICK_TOLERANCE_PX * mapper.ms_per_px();
-                self.picked = row.and_then(|r| pick_at(tl, r, mapper.tx(p.x), tol));
-                out.picked = self.picked.is_some();
+                let tests = lay.tests_at(tl, dy);
+                let picked = row_at(&lay, dy).and_then(|r| pick_at(tl, r, &tests, mapper.tx(p.x), tol));
+                out.picked = picked != self.picked;
+                self.picked = picked;
             }
         }
 
@@ -758,16 +924,13 @@ impl LaneState {
                 let label_rect = Rect::from_min_max(rr.min, pos2(rr.left() + LABEL_W - 6.0, rr.bottom()));
                 let lp = painter.with_clip_rect(label_rect);
                 let mut used = 0.0;
-                if matches!(row, Row::Metric(_)) {
-                    used = text_wrapped(
-                        &lp,
-                        pos2(label_rect.left(), label_rect.top() + 4.0),
-                        &name,
-                        FontId::proportional(theme::SIZE_BODY),
-                        t.text_dim,
-                        LABEL_W - 8.0,
-                        2,
-                    );
+                if let Row::Metric(i) = row {
+                    let font = FontId::proportional(theme::SIZE_BODY);
+                    let galley = wrapped(&lp, &name, font, t.text_dim, LABEL_W - 8.0, 2);
+                    used = galley.size().y;
+                    // beside a graph at the top, with the statistics below; beside a state on its line
+                    let above = if lay.drawn[*i] { 4.0 } else { (rr.height() - used) / 2.0 };
+                    lp.galley(pos2(label_rect.left(), label_rect.top() + above), galley, t.text_dim);
                 } else {
                     text_trunc(
                         &lp,
@@ -781,14 +944,9 @@ impl LaneState {
                 }
                 if let Row::Metric(i) = row
                     && let Some(lane) = tl.lanes.metrics.get(*i)
+                    && let Some(stats) = lane.series.value().and_then(|s| s.stats.as_ref())
                 {
-                    let stats = lane.series.value().and_then(|s| s.stats.clone());
-                    let unit = lane_unit(lane);
-                    let st = match (lane.series.is_value(), stats.as_ref()) {
-                        (true, Some(_)) => stat_text(stats.as_ref(), unit, opts.prefs),
-                        (true, None) => "no samples in range".to_string(),
-                        _ => String::new(),
-                    };
+                    let st = stat_text(Some(stats), lane_unit(lane), opts.prefs);
                     for (k, line) in st.split(" \u{b7} ").enumerate() {
                         text_trunc(
                             &lp,
@@ -804,110 +962,78 @@ impl LaneState {
             }
         }
         self.paint_axis(&painter, &mapper, rect.left(), row_rect(lay.rows[0].1, lay.rows[0].2), &t);
+        let at = |ms: i64| Some(mapper.sx(ms as f64)).filter(|x| mapper.shows(*x));
+        let lane_at = |y: f32, h: f32| row_rect(y, h).with_min_x(mapper.x0).with_max_x(mapper.x1);
+        let marker = opts.marker.and_then(|(ms, label)| Some((at(ms)?, label)));
+        // everything written in the lanes; no rule is drawn through it
+        let mut texts: Vec<Rect> = Vec::new();
         for (row, y, h) in &lay.rows {
-            let lane_rect = Rect::from_min_max(pos2(mapper.x0, rect.top() + *y), pos2(mapper.x1, rect.top() + *y + *h));
+            let lane_rect = lane_at(*y, *h);
             let clipped = painter.with_clip_rect(lane_rect);
             match row {
                 Row::Axis => {}
-                Row::Recording => paint_recording(&clipped, tl, &mapper, lane_rect, &th),
-                Row::Tests => paint_tests(&clipped, tl, &lay.test_rows, &mapper, lane_rect, &th),
-                Row::Events => paint_events(&clipped, tl, &mapper, lane_rect, &th, opts.events_empty),
-                Row::Services => paint_services(&clipped, tl, &mapper, lane_rect, &th),
-                Row::Notes => paint_notes(&clipped, tl, &mapper, lane_rect, &th),
+                Row::Recording => paint_recording(&clipped, tl, &mapper, lane_rect, &th, marker, &mut texts),
+                Row::Tests => paint_tests(&clipped, tl, &lay.test_rows, &mapper, lane_rect, &th, &mut texts),
+                Row::Events => {
+                    let empty = opts.events_empty;
+                    paint_events(&clipped, tl, &mapper, lane_rect, &th, empty, marker.map(|m| m.0), &mut texts);
+                }
+                Row::Services => paint_services(&clipped, tl, &mapper, lane_rect, &th, &mut texts),
+                Row::Notes => paint_notes(&clipped, tl, &mapper, lane_rect, &th, &mut texts),
                 Row::Metric(i) => {
                     if let Some(lane) = tl.lanes.metrics.get(*i) {
-                        let outer = Rect::from_min_max(
-                            pos2(rect.left() + label_w, lane_rect.top()),
-                            pos2(rect.right(), lane_rect.bottom()),
-                        );
-                        paint_metric(ui, lane, *i, outer, &mapper, opts, &th);
+                        let outer = lane_rect.with_min_x(rect.left() + label_w).with_max_x(rect.right());
+                        texts.extend(paint_metric(ui, tl, lane, *i, outer, &mapper, opts, &th));
                     }
                 }
             }
         }
-        // boot rules, markers, selection and hover cursor go over everything
-        for b in &tl.lanes.boots {
-            let x = mapper.sx(b.at.wall_ms as f64);
-            if x >= mapper.x0 && x <= mapper.x1 {
-                dashed_vline(
-                    &painter,
-                    x,
-                    rect.top() + AXIS_H,
-                    rect.bottom(),
-                    Stroke::new(1.0, Theme::alpha(t.text_dim, 150)),
-                );
-            }
+        // boot rules, markers, selection and hover cursor go over everything but the texts
+        let whole = (rect.top() + AXIS_H, rect.bottom());
+        for x in tl.lanes.boots.iter().filter_map(|b| at(b.at.wall_ms)) {
+            rule(&painter, x, whole, Stroke::new(1.0, Theme::alpha(t.text_dim, 150)), true, &texts);
         }
-        for n in &tl.lanes.annotations {
-            let x = mapper.sx(n.at.wall_ms as f64);
-            if x >= mapper.x0 && x <= mapper.x1 {
-                painter.line_segment(
-                    [pos2(x, rect.top() + AXIS_H), pos2(x, rect.bottom())],
-                    Stroke::new(1.0, Theme::alpha(t.accent, 50)),
-                );
-            }
+        for x in tl.lanes.annotations.iter().filter_map(|n| at(n.at.wall_ms)) {
+            rule(&painter, x, whole, Stroke::new(1.0, Theme::alpha(t.accent, 50)), false, &texts);
         }
-        if let Some((ms, label)) = opts.marker {
-            let x = mapper.sx(ms as f64);
-            if x >= mapper.x0 && x <= mapper.x1 {
-                painter.line_segment(
-                    [pos2(x, rect.top() + AXIS_H - 4.0), pos2(x, rect.bottom())],
-                    Stroke::new(1.5, t.warn),
-                );
-                let (anchor, al) = if x > mapper.x1 - 150.0 {
-                    (pos2(x - 4.0, rect.top() + lay.rows[1].1 + 3.0), Align2::RIGHT_TOP)
-                } else {
-                    (pos2(x + 4.0, rect.top() + lay.rows[1].1 + 3.0), Align2::LEFT_TOP)
-                };
-                painter.text(anchor, al, label, FontId::proportional(theme::SIZE_CAPTION), t.text);
-            }
+        if let Some((x, _)) = marker {
+            rule(&painter, x, (whole.0 - 4.0, whole.1), Stroke::new(1.5, t.warn), false, &texts);
         }
-        let band = |painter: &egui::Painter, a: f64, b: f64, strong: bool| {
+        let band = |a: f64, b: f64, strong: bool| {
             let (xa, xb) = (mapper.sx(a).clamp(mapper.x0, mapper.x1), mapper.sx(b).clamp(mapper.x0, mapper.x1));
             if xb - xa < 0.5 {
                 return;
             }
-            let r = Rect::from_min_max(pos2(xa, rect.top() + AXIS_H), pos2(xb, rect.bottom()));
+            let r = Rect::from_min_max(pos2(xa, whole.0), pos2(xb, whole.1));
             painter.rect_filled(r, 0.0, Theme::alpha(t.accent, if strong { 46 } else { 30 }));
-            painter.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0, t.accent));
-            painter.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, t.accent));
+            for x in [xa, xb] {
+                rule(&painter, x, whole, Stroke::new(1.0, t.accent), false, &texts);
+            }
         };
         if let Some(sel) = opts.selection {
-            band(&painter, sel.start_ms as f64, sel.end_ms as f64, false);
+            band(sel.start_ms as f64, sel.end_ms as f64, false);
         }
         if resp.dragged_by(PointerButton::Primary)
             && let (Some(a), Some(p)) = (self.anchor, resp.interact_pointer_pos())
         {
-            band(&painter, a, mapper.tx(p.x.clamp(mapper.x0, mapper.x1)), true);
+            band(a, mapper.tx(p.x.clamp(mapper.x0, mapper.x1)), true);
         }
-        if let Some(p) = &self.picked {
-            let x = mapper.sx(p.at_ms() as f64);
-            if x >= mapper.x0 && x <= mapper.x1 {
-                painter.line_segment(
-                    [pos2(x, rect.top() + AXIS_H), pos2(x, rect.bottom())],
-                    Stroke::new(1.5, Theme::alpha(t.text, 200)),
-                );
-            }
-        }
-        if stacked {
-            paint_strips(&painter, tl, &lay, rect, opts.prefs, &t);
+        if let Some(x) = self.picked.as_ref().and_then(|p| at(p.at_ms())) {
+            rule(&painter, x, whole, Stroke::new(1.5, Theme::alpha(t.text, 200)), false, &texts);
         }
         if opts.interactive
             && let Some(p) = resp.hover_pos()
-            && p.x >= mapper.x0
-            && p.x <= mapper.x1
+            && mapper.shows(p.x)
         {
-            painter.line_segment(
-                [pos2(p.x, rect.top() + AXIS_H), pos2(p.x, rect.bottom())],
-                Stroke::new(1.0, Theme::alpha(t.text_dim, 140)),
-            );
+            rule(&painter, p.x, whole, Stroke::new(1.0, Theme::alpha(t.text_dim, 140)), false, &texts);
             let row = row_at(&lay, p.y - rect.top());
+            let tests = lay.tests_at(tl, p.y - rect.top());
             let at = mapper.tx(p.x);
             let tol = PICK_TOLERANCE_PX * mapper.ms_per_px();
             let prefs = opts.prefs;
             if let Some(row) = row {
                 resp.clone().on_hover_ui_at_pointer(|ui| {
-                    for (i, line) in describe_at(tl, row, at, tol, prefs).iter().enumerate() {
+                    for (i, line) in describe_at(tl, row, &tests, at, tol, prefs).iter().enumerate() {
                         if i == 0 {
                             ui.label(egui::RichText::new(line).monospace().color(t.text_dim));
                         } else {
@@ -916,6 +1042,13 @@ impl LaneState {
                     }
                 });
             }
+        }
+        if stacked {
+            paint_strips(&painter, tl, &lay, rect, opts.prefs, &t);
+        }
+        if out.brushed.is_some() || out.view_changed || out.picked {
+            // what a view says about them stands above the lanes and is drawn already
+            ui.ctx().request_repaint();
         }
         out
     }
@@ -961,14 +1094,10 @@ fn paint_strips(p: &egui::Painter, tl: &Timeline, lay: &Layout, rect: Rect, pref
             Row::Axis => {}
             Row::Metric(i) => {
                 let Some(lane) = tl.lanes.metrics.get(*i) else { continue };
-                line(y - GRAPH_STRIP_H + 1.0, &lane_label(lane), body.clone(), t.text_dim);
-                if lane.series.is_value() {
-                    let stats = lane.series.value().and_then(|s| s.stats.clone());
-                    let text = if stats.is_some() {
-                        stat_text(stats.as_ref(), lane_unit(lane), prefs)
-                    } else {
-                        "no samples in range".to_string()
-                    };
+                let strip = if lay.drawn[*i] { GRAPH_STRIP_H - 1.0 } else { STRIP_H };
+                line(y - strip, &lane_label(lane), body.clone(), t.text_dim);
+                if let Some(stats) = lane.series.value().and_then(|s| s.stats.as_ref()) {
+                    let text = stat_text(Some(stats), lane_unit(lane), prefs);
                     line(y - 13.0, &text, FontId::proportional(theme::SIZE_CAPTION), t.text_faint);
                 }
             }
@@ -977,54 +1106,69 @@ fn paint_strips(p: &egui::Painter, tl: &Timeline, lay: &Layout, rect: Rect, pref
     }
 }
 
-fn paint_recording(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme) {
+/// The recording lane with its labels: the gaps by name, the `marker`, and every boot beside its rule, where there
+/// is room for it.
+fn paint_recording(
+    p: &egui::Painter,
+    tl: &Timeline,
+    m: &Mapper,
+    lane: Rect,
+    th: &Theme,
+    marker: Option<(f32, &str)>,
+    texts: &mut Vec<Rect>,
+) {
     let t = th.tokens;
     if tl.lanes.recording.is_empty() {
-        p.text(
-            lane.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            "recording state unknown",
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
+        texts.extend(lane_note(p, lane, "recording state unknown", th));
         return;
     }
+    let marker = marker.and_then(|(x, label)| {
+        let galley = plate_text(p, label.to_string(), th);
+        Some((beside(x, lane, galley.size(), &[])?, galley))
+    });
+    let mut taken: Vec<Rect> = marker.iter().map(|(r, _)| *r).collect();
+    let mut gaps: Vec<Rect> = Vec::new();
     for s in &tl.lanes.recording {
         let (xa, xb) = (m.sx(s.range.start_ms as f64).max(m.x0), m.sx(s.range.end_ms as f64).min(m.x1));
         if xb <= xa {
             continue;
         }
         let r = Rect::from_min_max(pos2(xa, lane.top() + 3.0), pos2(xb.max(xa + 1.0), lane.bottom() - 3.0));
-        match &s.state {
+        let (name, color, fill) = match &s.state {
             RecordingState::Recording => {
                 p.rect_filled(r, 2.0, Theme::alpha(t.accent_2, 90));
+                continue;
             }
-            RecordingState::Gap { .. } => {
-                hatched(p, r.expand2(vec2(0.0, 1.0)), t.warn, 40);
-                if r.width() > 40.0 {
-                    p.text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        "gap",
-                        FontId::proportional(theme::SIZE_CAPTION),
-                        t.text_dim,
-                    );
-                }
-            }
-            RecordingState::NotRecorded { .. } => {
-                hatched(p, r.expand2(vec2(0.0, 1.0)), t.text_faint, 30);
-                if r.width() > 80.0 {
-                    p.text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        "not recorded",
-                        FontId::proportional(theme::SIZE_CAPTION),
-                        t.text_dim,
-                    );
-                }
-            }
+            RecordingState::Gap { .. } => ("gap", t.warn, 40),
+            RecordingState::NotRecorded { .. } => ("not recorded", t.text_faint, 30),
+        };
+        hatched(p, r.expand2(vec2(0.0, 1.0)), color, fill);
+        gaps.push(r);
+        let galley = plate_text(p, name.to_string(), th);
+        let at = Align2::CENTER_CENTER.anchor_size(r.center(), galley.size());
+        if r.width() > galley.size().x + 16.0 && !taken.iter().any(|t| t.intersects(at)) {
+            plate(p, at, galley, th);
+            taken.push(at);
         }
     }
+    if let Some((r, galley)) = marker {
+        plate(p, r, galley, th);
+    }
+    let boots: Vec<(f32, &BootMark)> =
+        tl.lanes.boots.iter().map(|b| (m.sx(b.at.wall_ms as f64), b)).filter(|(x, _)| m.shows(*x)).collect();
+    // the label of a boot must not cover a gap or the rule of another boot either
+    let mut blocked = gaps;
+    blocked.extend(&taken);
+    blocked.extend(boots.iter().map(|(x, _)| Rect::from_x_y_ranges(*x..=*x, lane.y_range())));
+    for (x, b) in boots {
+        let galley = plate_text(p, boot_text(b), th);
+        if let Some(r) = beside(x, lane, galley.size(), &blocked) {
+            plate(p, r, galley, th);
+            blocked.push(r);
+            taken.push(r);
+        }
+    }
+    texts.extend(taken);
 }
 
 fn hatched(p: &egui::Painter, r: Rect, color: Color32, fill_alpha: u8) {
@@ -1035,24 +1179,24 @@ fn hatched(p: &egui::Painter, r: Rect, color: Color32, fill_alpha: u8) {
     p.rect_stroke(r, 0.0, Stroke::new(1.0, Theme::alpha(color, 150)), egui::StrokeKind::Inside);
 }
 
-fn paint_tests(p: &egui::Painter, tl: &Timeline, rows: &[usize], m: &Mapper, lane: Rect, th: &Theme) {
+fn paint_tests(
+    p: &egui::Painter,
+    tl: &Timeline,
+    rows: &[usize],
+    m: &Mapper,
+    lane: Rect,
+    th: &Theme,
+    texts: &mut Vec<Rect>,
+) {
     let t = th.tokens;
-    if tl.lanes.tests.is_empty() {
-        p.text(
-            lane.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            "no tests in this range",
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
-        return;
-    }
+    let mut any = false;
     for (b, row) in tl.lanes.tests.iter().zip(rows) {
         let (xa, xb) = (m.sx(b.range.start_ms as f64), m.sx(b.range.end_ms as f64));
         if xb < m.x0 || xa > m.x1 {
             continue;
         }
-        let y = lane.top() + 3.0 + TEST_ROW_H * (*row).min(7) as f32;
+        any = true;
+        let y = lane.top() + 3.0 + TEST_ROW_H * (*row).min(TEST_LINES - 1) as f32;
         let r =
             Rect::from_min_max(pos2(xa.max(m.x0), y), pos2(xb.min(m.x1).max(xa.max(m.x0) + 3.0), y + TEST_ROW_H - 3.0));
         let (color, _) = match b.state {
@@ -1084,18 +1228,22 @@ fn paint_tests(p: &egui::Painter, tl: &Timeline, rows: &[usize], m: &Mapper, lan
         if b.error_count > 0 {
             p.circle_filled(pos2(r.right().min(m.x1 - 4.0) - 5.0, r.center().y), 2.5, t.crit);
         }
-        if r.width() > 36.0 {
-            let name = b.name.as_deref().map_or_else(|| "test".to_string(), |n| sanitize_inline(n, 40));
-            text_trunc(
-                &p.with_clip_rect(r),
-                pos2(r.left() + 5.0, r.center().y),
-                Align2::LEFT_CENTER,
-                &name,
-                FontId::proportional(theme::SIZE_CAPTION),
-                t.text,
-                r.width() - 14.0,
-            );
+        let name = b.name.as_deref().map_or_else(|| "test".to_string(), |n| sanitize_inline(n, 40));
+        let font = FontId::proportional(theme::SIZE_CAPTION);
+        if r.width() > 36.0
+            && let Some(galley) = one_line(p, &name, font, t.text, r.width() - 14.0)
+        {
+            let p = p.with_clip_rect(r);
+            let at = Align2::LEFT_CENTER.anchor_size(pos2(r.left() + 5.0, r.center().y), galley.size());
+            if b.state == TestState::Unfinished {
+                p.rect_filled(at.expand2(vec2(3.0, 0.0)), 3.0, t.bg_panel);
+            }
+            p.galley(at.min, galley, t.text);
+            texts.push(at);
         }
+    }
+    if !any && m.is_read(tl.range) {
+        texts.extend(lane_note(p, lane, "no tests here", th));
     }
 }
 
@@ -1109,21 +1257,31 @@ fn severity_height(s: Severity) -> f32 {
     }
 }
 
-fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme, empty: &str) {
-    let t = th.tokens;
+/// The events lane. Its count stands in the top right corner, clear of the rule at `marker`.
+#[allow(clippy::too_many_arguments)] // one lane with its place, its words and the texts it adds to
+fn paint_events(
+    p: &egui::Painter,
+    tl: &Timeline,
+    m: &Mapper,
+    lane: Rect,
+    th: &Theme,
+    empty: &str,
+    marker: Option<f32>,
+    texts: &mut Vec<Rect>,
+) {
     let ev = &tl.lanes.events;
     let base = lane.bottom() - 4.0;
     let whole = m.v.0 <= tl.range.start_ms as f64 && m.v.1 >= tl.range.end_ms as f64;
-    if ev.total == 0 {
-        p.text(
-            lane.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            empty,
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
-        return;
-    }
+    let mut corner_note = |text: String| {
+        let galley = plate_text(p, text, th);
+        let corner = pos2(m.x1 - 4.0, lane.top() + 2.0);
+        let mut r = Align2::RIGHT_TOP.anchor_size(corner, galley.size());
+        if let Some(x) = marker.filter(|x| *x > r.left() - 6.0) {
+            r = r.translate(vec2(x - 7.0 - r.right(), 0.0));
+        }
+        plate(p, r, galley, th);
+        texts.push(r);
+    };
     if ev.mode == EventLaneMode::Density {
         let max = ev.density.iter().map(|b| b.total).max().unwrap_or(1).max(1) as f32;
         for b in &ev.density {
@@ -1148,7 +1306,7 @@ fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &T
         } else {
             "density view: zoom in for ticks".to_string()
         };
-        corner_note(p, pos2(m.x1 - 4.0, lane.top() + 2.0), text, th);
+        corner_note(text);
     }
     for e in &ev.ticks {
         let x = m.sx(e.at.wall_ms as f64);
@@ -1168,44 +1326,28 @@ fn paint_events(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &T
         } else {
             ev.ticks.iter().filter(|e| (m.v.0..=m.v.1).contains(&(e.at.wall_ms as f64))).count() as u64
         };
-        let noun = if shown == 1 { "event" } else { "events" };
-        let text = if ev.truncated {
-            format!("{shown} {noun} (stopped at the read limit)")
-        } else {
-            format!("{shown} {noun}")
-        };
-        corner_note(p, pos2(m.x1 - 4.0, lane.top() + 2.0), text, th);
-    }
-}
-
-/// A note in the top right corner of a lane, on a plate of its own so that the marks behind it do not run
-/// through the letters.
-fn corner_note(p: &egui::Painter, at: egui::Pos2, text: String, th: &Theme) {
-    let galley = p.layout_no_wrap(text, FontId::proportional(theme::SIZE_CAPTION), th.tokens.text_dim);
-    let rect = Align2::RIGHT_TOP.anchor_size(at, galley.size());
-    p.rect_filled(rect.expand2(vec2(3.0, 0.0)), 3.0, th.tokens.bg_panel);
-    p.galley(rect.min, galley, th.tokens.text_dim);
-}
-
-fn paint_services(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme) {
-    let t = th.tokens;
-    if tl.lanes.services.is_empty() {
-        p.text(
-            lane.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            "no service changes",
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
-        return;
-    }
-    for s in &tl.lanes.services {
-        let x = m.sx(s.at.wall_ms as f64);
-        if x < m.x0 || x > m.x1 {
-            continue;
+        if ev.truncated {
+            corner_note(format!("{} (stopped at the read limit)", count(shown, "event", "events")));
+        } else if shown > 0 {
+            corner_note(count(shown, "event", "events"));
+        } else if m.is_read(tl.range) {
+            texts.extend(lane_note(p, lane, empty, th));
         }
-        let c = lane.center().y;
-        let color = if s.to.to_ascii_lowercase().contains("fail") { t.crit } else { t.info };
+    }
+}
+
+fn paint_services(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme, texts: &mut Vec<Rect>) {
+    let t = th.tokens;
+    let on_screen: Vec<(f32, bool)> =
+        tl.lanes.services.iter().map(|s| (m.sx(s.at.wall_ms as f64), is_failure(s))).filter(|s| m.shows(s.0)).collect();
+    if on_screen.is_empty() && m.is_read(tl.range) {
+        texts.extend(lane_note(p, lane, "no service changes here", th));
+    }
+    let c = lane.center().y;
+    // the failures last, on top of the start that follows them
+    let changes = on_screen.iter().filter(|s| !s.1).chain(on_screen.iter().filter(|s| s.1));
+    for (x, failure) in changes.copied() {
+        let color = if failure { t.crit } else { t.info };
         p.add(Shape::convex_polygon(
             vec![pos2(x, c - 5.0), pos2(x + 4.0, c), pos2(x, c + 5.0), pos2(x - 4.0, c)],
             color,
@@ -1214,53 +1356,48 @@ fn paint_services(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: 
     }
 }
 
-fn paint_notes(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme) {
+fn paint_notes(p: &egui::Painter, tl: &Timeline, m: &Mapper, lane: Rect, th: &Theme, texts: &mut Vec<Rect>) {
     let t = th.tokens;
-    if tl.lanes.annotations.is_empty() {
-        p.text(
-            lane.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            "no notes",
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_faint,
-        );
-        return;
+    let mut notes: Vec<(f32, &AnnotationMark)> =
+        tl.lanes.annotations.iter().map(|n| (m.sx(n.at.wall_ms as f64), n)).filter(|(x, _)| m.shows(*x)).collect();
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if notes.is_empty() && m.is_read(tl.range) {
+        texts.extend(lane_note(p, lane, "no notes here", th));
     }
-    for n in &tl.lanes.annotations {
-        let x = m.sx(n.at.wall_ms as f64);
-        if x < m.x0 || x > m.x1 {
-            continue;
-        }
-        let c = lane.center().y;
+    let c = lane.center().y;
+    for (i, (x, n)) in notes.iter().enumerate() {
+        let x = *x;
         p.add(Shape::convex_polygon(
             vec![pos2(x - 4.5, c - 5.0), pos2(x + 4.5, c - 5.0), pos2(x, c + 5.0)],
             t.accent,
             Stroke::NONE,
         ));
-        text_trunc(
-            p,
-            pos2(x + 7.0, c),
-            Align2::LEFT_CENTER,
-            &sanitize_inline(&n.text, 60),
-            FontId::proportional(theme::SIZE_CAPTION),
-            t.text_dim,
-            (m.x1 - x - 10.0).min(260.0),
-        );
+        // up to the next note, never over it
+        let room = notes.get(i + 1).map_or(m.x1 - 3.0, |(next, _)| next - 6.0) - (x + 7.0);
+        let font = FontId::proportional(theme::SIZE_CAPTION);
+        if let Some(galley) = one_line(p, &sanitize_inline(&n.text, 60), font, t.text_dim, room.min(260.0)) {
+            let at = Align2::LEFT_CENTER.anchor_size(pos2(x + 7.0, c), galley.size());
+            p.galley(at.min, galley, t.text_dim);
+            texts.push(at);
+        }
     }
 }
 
+/// The graph of a metric lane, or its state and the reason on one line (then it returns where that stands).
+#[allow(clippy::too_many_arguments)] // one lane with its place and the look of the whole stack
 fn paint_metric(
     ui: &mut Ui,
+    tl: &Timeline,
     lane: &MetricLane,
     idx: usize,
     outer: Rect,
     m: &Mapper,
     opts: &LaneOptions<'_>,
     th: &Theme,
-) {
+) -> Option<Rect> {
     let t = th.tokens;
-    let color = th.series_color(series_kind_of(lane.metric.as_str()));
-    match graph_series(lane, color) {
+    let color = th.series_color(lane_kind(lane));
+    match graph_series(lane, color, &tl.lanes.recording, opts.marker.map(|m| m.0)) {
         Some((series, gap_ms)) => {
             let unit = lane_unit(lane);
             let mut child =
@@ -1275,23 +1412,24 @@ fn paint_metric(
                 .x_labels(XLabels::Utc)
                 .prefs(opts.prefs)
                 .show(&mut child);
+            None
         }
         None => {
             let miss = lane_missing(lane);
             let st = describe_missing(&miss, &StateHints::thing(&sanitize_inline(lane.metric.as_str(), 60)));
-            let r = Rect::from_min_max(pos2(m.x0, outer.top()), pos2(m.x1, outer.bottom() - 18.0));
-            let mut child = ui.new_child(
-                egui::UiBuilder::new().max_rect(r.shrink(6.0)).layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            child.add_space((r.height() / 2.0 - 16.0).max(0.0));
+            let r = Rect::from_min_max(pos2(m.x0 + 6.0, outer.top()), pos2(m.x1 - 6.0, outer.bottom()));
+            let row = egui::Layout::left_to_right(egui::Align::Center);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(row));
+            // a drag that begins on the words brushes a range, as anywhere else in the lanes
+            child.style_mut().interaction.selectable_labels = false;
             state_label(&mut child, &st);
             if !miss.detail.is_empty() {
-                child.label(
-                    egui::RichText::new(sanitize_inline(&miss.detail, 140))
-                        .size(theme::SIZE_CAPTION)
-                        .color(t.text_faint),
-                );
+                let why = egui::RichText::new(sanitize_inline(&miss.detail, 140));
+                child.add(egui::Label::new(why.size(theme::SIZE_CAPTION).color(t.text_faint)).truncate());
             }
+            // the row is as high as the lane, the words are not
+            let line = child.text_style_height(&egui::TextStyle::Body) / 2.0;
+            Some(Rect::from_x_y_ranges(child.min_rect().x_range(), r.center().y - line..=r.center().y + line))
         }
     }
 }
@@ -1359,5 +1497,146 @@ mod tests {
         assert_eq!(series_kind_of("mem.used"), K::Ram);
         assert_eq!(series_kind_of("net.enp5s0.rx_bps"), K::Network);
         assert_eq!(series_kind_of("disk.nvme0n1.util"), K::Disk);
+    }
+
+    const NOW: i64 = 1_797_735_600_000;
+
+    /// The live recording of the demo data with every metric it has.
+    fn live() -> Timeline {
+        let w = super::super::demo::World::new(NOW);
+        let def = &w.defs()[0];
+        let ids: Vec<_> = w.catalogue(def).into_iter().map(|c| c.id).collect();
+        w.timeline(def, None, Some(Severity::Warning), &ids, 400, 120)
+    }
+
+    fn lane<'a>(tl: &'a Timeline, id: &str) -> &'a MetricLane {
+        tl.lanes.metrics.iter().find(|l| l.metric.as_str() == id).unwrap_or_else(|| panic!("no lane {id}"))
+    }
+
+    #[test]
+    fn the_unit_names_the_colour_before_the_id_does() {
+        let tl = live();
+        let nvme = lane(&tl, "hwmon.nvme.composite");
+        assert_eq!(series_kind_of(nvme.metric.as_str()), theme::SeriesKind::Cpu, "the id alone says nothing");
+        assert_eq!(lane_kind(nvme), theme::SeriesKind::Temperature);
+        assert_eq!(lane_kind(lane(&tl, "cpu.total.util")), theme::SeriesKind::Cpu);
+    }
+
+    #[test]
+    fn a_graph_breaks_where_the_recording_lane_shows_the_gap() {
+        let tl = live();
+        let gap = tl.lanes.recording.iter().find(|s| matches!(s.state, RecordingState::Gap { .. }));
+        let gap = gap.map(|s| s.range).unwrap_or_else(|| panic!("the demo recording has a gap"));
+        let cpu = lane(&tl, "cpu.total.util");
+        let edges = |last_sample| {
+            let Some((lines, _)) = graph_series(cpu, Color32::WHITE, &tl.lanes.recording, last_sample) else {
+                panic!("the lane has values")
+            };
+            assert_eq!(lines.len(), 3, "the mean, the smallest and the largest value");
+            for line in &lines {
+                assert!(line.points.windows(2).all(|p| p[0].t <= p[1].t), "{} goes back in time", line.label);
+            }
+            let missing = lines[0].points.iter().filter(|p| p.v.is_none()).map(|p| p.t);
+            missing.collect::<Vec<f64>>()
+        };
+        assert_eq!(edges(None), [gap.start_ms as f64, gap.end_ms as f64]);
+        let buckets = &cpu.series.value().map(|s| s.series.buckets.clone()).unwrap_or_default();
+        assert!(!buckets.iter().any(|b| b.start_ms == gap.start_ms), "or the test shows nothing");
+    }
+
+    #[test]
+    fn what_follows_the_last_sample_begins_there() {
+        let b = |start_ms: i64, v: Option<f64>| Bucket {
+            start_ms,
+            end_ms: start_ms + 10,
+            stats: v.map(|v| hypsicare_store::BucketStats { min: v, avg: v, max: v, n: 1 }),
+            missing: 0,
+            unavailable: None,
+            in_gap: false,
+        };
+        let buckets = [b(0, Some(1.0)), b(10, Some(2.0)), b(20, None), b(30, None)];
+        assert_eq!(missing_edges(&buckets, &(2..4), &[], None), (20.0, 40.0));
+        assert_eq!(missing_edges(&buckets, &(2..4), &[], Some(17)), (17.0, 40.0));
+        assert_eq!(missing_edges(&buckets, &(2..4), &[], Some(12)), (15.0, 40.0), "not before the value drawn");
+        assert_eq!(missing_edges(&buckets, &(2..4), &[], Some(7)), (20.0, 40.0), "it lies in another bucket");
+    }
+
+    #[test]
+    fn a_lane_without_a_value_is_low_and_leaves_its_room_to_the_graphs() {
+        let tl = live();
+        let lay = layout(&tl, 120.0, false);
+        let height = |id: &str| {
+            let i = tl.lanes.metrics.iter().position(|l| l.metric.as_str() == id);
+            lay.rows.iter().find(|r| i.is_some_and(|i| r.0 == Row::Metric(i))).map(|r| r.2)
+        };
+        assert_eq!(height("cpu.total.util"), Some(120.0));
+        assert_eq!(height("cpu.rapl.package_0.power"), Some(EMPTY_H));
+        assert_eq!(height("gpu.0.fan_rpm"), Some(EMPTY_H));
+        let drawn = lay.drawn.iter().filter(|d| **d).count() as f32;
+        let empty = lay.drawn.len() as f32 - drawn;
+        let room = drawn * 100.0 + empty * (EMPTY_H + 2.0);
+        assert!((graph_height(&tl, room) - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_failure_is_picked_before_the_start_that_follows_it() {
+        let mut tl = live();
+        let Some(mark) = tl.lanes.services.first().cloned() else { panic!("the demo has service changes") };
+        let change = |ms: i64, to: &str| {
+            let mut m = mark.clone();
+            m.at.wall_ms = ms;
+            m.to = to.to_string();
+            m
+        };
+        tl.lanes.services = vec![change(1000, "failed"), change(1500, "active")];
+        let picked = |at: f64, tol: f64| match pick_at(&tl, Row::Services, &[], at, tol) {
+            Some(Picked::Service(s)) => s.to,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(picked(1500.0, 800.0), "failed", "one mark on screen: the failure");
+        assert_eq!(picked(1500.0, 100.0), "active", "zoomed in, each on its own");
+    }
+
+    #[test]
+    fn a_test_is_picked_on_its_own_line() {
+        let mut tl = live();
+        let Some(bar) = tl.lanes.tests.first().cloned() else { panic!("the demo has tests") };
+        let test = |name: &str| {
+            let mut b = bar.clone();
+            b.name = Some(name.to_string());
+            b.range = TimeRange::new(0, 10_000);
+            b
+        };
+        tl.lanes.tests = vec![test("first"), test("second")];
+        let lay = layout(&tl, 100.0, false);
+        let top = lay.rows.iter().find(|r| r.0 == Row::Tests).map_or(0.0, |r| r.1) + 3.0;
+        for (line, name) in [(0.5, "first"), (1.5, "second")] {
+            let tests = lay.tests_at(&tl, top + line * TEST_ROW_H);
+            match pick_at(&tl, Row::Tests, &tests, 5000.0, 10.0) {
+                Some(Picked::Test(b)) => assert_eq!(b.name.as_deref(), Some(name)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_stands_beside_its_rule_where_there_is_room() {
+        let lane = Rect::from_min_max(pos2(100.0, 0.0), pos2(500.0, 20.0));
+        let size = vec2(80.0, 14.0);
+        let at = |x: f32, taken: &[Rect]| beside(x, lane, size, taken).map(|r| r.left());
+        assert_eq!(at(200.0, &[]), Some(207.0), "at the right");
+        assert_eq!(at(480.0, &[]), Some(393.0), "at the left near the end");
+        let gap = Rect::from_min_max(pos2(230.0, 0.0), pos2(260.0, 20.0));
+        assert_eq!(at(200.0, &[gap]), Some(113.0), "at the left of what is written already");
+        assert_eq!(at(180.0, &[gap]), None, "nowhere rather than over it");
+    }
+
+    #[test]
+    fn a_rule_stops_above_a_text_and_goes_on_below() {
+        let text = |x0, x1, y0, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        let texts = [text(0.0, 50.0, 60.0, 70.0), text(0.0, 50.0, 20.0, 30.0), text(80.0, 90.0, 40.0, 50.0)];
+        assert_eq!(rule_pieces(25.0, (0.0, 100.0), &texts), [(0.0, 20.0), (30.0, 60.0), (70.0, 100.0)]);
+        assert_eq!(rule_pieces(65.0, (0.0, 100.0), &texts), [(0.0, 100.0)], "beside them it runs through");
+        assert_eq!(rule_pieces(25.0, (22.0, 28.0), &texts), [], "nothing is left inside a text");
     }
 }

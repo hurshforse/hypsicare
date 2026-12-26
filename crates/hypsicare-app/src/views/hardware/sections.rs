@@ -3,15 +3,17 @@
 //! and is never shown as `0` or blank.
 
 use crate::theme::{self, Tokens};
+use crate::views::services::ui::{command_block, notice};
 use crate::widgets::reading::describe_state;
 use crate::widgets::{
-    DataState, StateHints, caption, card_grid, chip, prose, reading_label, sanitize_inline, state_label,
+    DataState, StateHints, caption, card, card_grid, chip, prose, reading_label, sanitize_inline, state_label,
+    text_width,
 };
-use egui::{CollapsingHeader, Color32, CornerRadius, Frame, Grid, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
-use hypsicare_core::{Reading, Unavailable};
+use egui::{CollapsingHeader, CornerRadius, Frame, Grid, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
+use hypsicare_core::{Missing, Reading, Unavailable};
 use hypsicare_inventory::{
-    CacheKind, Drive, FirmwareDevice, FirmwareMode, Gpu, InventorySnapshot, KernelModule, MemoryModule, NetAdapter,
-    NetKind, NvidiaFlavor, PciDevice, Transport, UsbDevice,
+    CacheKind, DisplayServer, Drive, FirmwareDevice, FirmwareMode, Gpu, InitSystem, InventorySnapshot, KernelModule,
+    MemoryModule, NetAdapter, NetKind, NvidiaFlavor, PciDevice, PciLink, Transport, UsbDevice,
 };
 
 /// What the sections need from the view.
@@ -19,7 +21,7 @@ pub(crate) struct Env<'a> {
     pub(crate) tokens: Tokens,
     /// The exact helper command shown by the unlock block.
     pub(crate) unlock_command: &'a str,
-    /// Whether `Unlock...` can run the helper from this window (the demo's fake can; the live provider cannot yet).
+    /// Whether `Unlock...` can run the helper from this window: only where the helper is installed.
     pub(crate) can_unlock: bool,
     /// Forces every section open or closed for this frame (Expand all / Collapse all).
     pub(crate) open: Option<bool>,
@@ -67,6 +69,13 @@ fn kv_h<T>(
 ) {
     key(ui, env, label);
     rv_h(ui, r, hints, f);
+    ui.end_row();
+}
+
+/// A row whose value could not be read.
+fn kv_state(ui: &mut Ui, env: &Env<'_>, label: &str, m: &Missing, hints: &StateHints<'_>) {
+    key(ui, env, label);
+    state_only(ui, m, hints);
     ui.end_row();
 }
 
@@ -168,11 +177,13 @@ struct Sheet<'a> {
     tooltip: bool,
     /// Where the row's first cell is, for that tooltip.
     first: Option<egui::Rect>,
+    /// The width of the column that takes what is left over ([`Table::stretch`]) in the wide form.
+    stretch: f32,
 }
 
 impl<'a> Sheet<'a> {
     fn new(env: &'a Env<'a>, headers: &'static [&'static str], stacked: bool, hidden: &'static [usize]) -> Self {
-        Self { env, headers, column: 0, stacked, hidden, tooltip: false, first: None }
+        Self { env, headers, column: 0, stacked, hidden, tooltip: false, first: None, stretch: 0.0 }
     }
 
     /// Whether the column in hand is drawn at all.
@@ -205,6 +216,19 @@ impl<'a> Sheet<'a> {
         self.column += 1;
     }
 
+    /// The cell of the column that takes the width left over: `text` is cut only where that is not enough for it,
+    /// and is whole in its tooltip then.
+    fn stretched(&mut self, ui: &mut Ui, text: RichText) {
+        let width = self.stretch;
+        if self.stacked {
+            self.cell(ui, |ui| {
+                ui.label(text);
+            });
+        } else {
+            self.cell(ui, |ui| one_line(ui, text, width, true));
+        }
+    }
+
     /// A column with nothing to say: an empty cell in the wide form, left out of the stacked one.
     fn blank(&mut self, ui: &mut Ui) {
         if !self.stacked && self.drawn() {
@@ -224,21 +248,26 @@ impl<'a> Sheet<'a> {
 /// Lists up to this many items are shown in full; a longer one scrolls in a box of its own, so that it does not
 /// push the sections below out of reach.
 const FULL_LIST: usize = 12;
-/// The most height of such a box.
-const BOX_HEIGHT: f32 = 360.0;
+/// The least height of such a box.
+const BOX_HEIGHT: f32 = 120.0;
 /// The least width of one item of the stacked form.
 const ITEM_WIDTH: f32 = 330.0;
 
 /// What a [`table`] lists.
 struct Table {
     id: &'static str,
-    /// What one item is called, in the plural.
+    /// What one item is called, in the plural; `""` where the line above the table says how many there are.
     noun: &'static str,
     headers: &'static [&'static str],
     /// The columns that may be left out where the table does not fit, the first to go first.
     drop: &'static [usize],
     rows: usize,
+    /// The widest text of the column drawn with [`Sheet::stretched`], which gets the width the others leave.
+    stretch: Option<f32>,
 }
+
+/// The least width of a stretched column.
+const STRETCH_MIN: f32 = 220.0;
 
 /// Draws a box around a long list and says that it scrolls, once it did not fit.
 fn long_list(ui: &mut Ui, env: &Env<'_>, spec: &Table, add: impl FnOnce(&mut Ui, ScrollArea) -> bool) {
@@ -247,10 +276,14 @@ fn long_list(ui: &mut Ui, env: &Env<'_>, spec: &Table, add: impl FnOnce(&mut Ui,
         return;
     }
     // shorter than the page, so that the page can still be scrolled past the box
-    let height = (ui.clip_rect().height() * 0.7).clamp(120.0, BOX_HEIGHT);
+    let height = (ui.clip_rect().height() * 0.7).max(BOX_HEIGHT);
     let flag = ui.make_persistent_id((spec.id, "overflows"));
     if ui.data(|d| d.get_temp::<bool>(flag)) == Some(true) {
-        caption(ui, format!("{} {}: scroll inside the box for more", spec.rows, spec.noun));
+        if spec.noun.is_empty() {
+            caption(ui, "Scroll inside the box for more");
+        } else {
+            caption(ui, format!("{} {}: scroll inside the box for more", spec.rows, spec.noun));
+        }
     }
     Frame::new()
         .stroke(Stroke::new(1.0, env.tokens.line))
@@ -283,6 +316,14 @@ fn table(ui: &mut Ui, env: &Env<'_>, spec: &Table, first: &[usize], row: impl Fn
         return;
     };
     let hidden = &spec.drop[..dropped];
+    // widths are remembered with the stretched column at its least; what is left over goes to it
+    let natural = spec.stretch.unwrap_or(0.0).ceil();
+    let least = natural.min(STRETCH_MIN);
+    let spare = known[dropped].map_or(0.0, |w| (room - w).max(0.0));
+    let stretch = (least + spare).min(natural).floor();
+    // a grid places its columns by the widths of the frame before: one with another stretch cannot be measured
+    let drawn_id = ui.make_persistent_id((spec.id, "stretch", dropped));
+    let steady = ui.data(|d| d.get_temp::<f32>(drawn_id)) == Some(stretch);
     if !hidden.is_empty() {
         let mut names: Vec<usize> = hidden.to_vec();
         names.sort_unstable();
@@ -305,6 +346,7 @@ fn table(ui: &mut Ui, env: &Env<'_>, spec: &Table, first: &[usize], row: impl Fn
                         ui.end_row();
                         for i in 0..spec.rows {
                             let mut sheet = Sheet::new(env, spec.headers, false, hidden);
+                            sheet.stretch = stretch;
                             row(ui, &mut sheet, i);
                             if let Some(rect) = sheet.first {
                                 let id = ui.make_persistent_id((spec.id, "row", i));
@@ -319,11 +361,16 @@ fn table(ui: &mut Ui, env: &Env<'_>, spec: &Table, first: &[usize], row: impl Fn
                 });
             })
         });
-        let width = out.inner.content_size.x;
-        if known[dropped] != Some(width) {
+        if spec.stretch.is_some() && !steady {
+            ui.data_mut(|d| d.insert_temp(drawn_id, stretch));
+            ui.ctx().request_repaint();
+            return out.content_size.y > out.inner_rect.height() + 1.0;
+        }
+        let width = out.inner.content_size.x - (stretch - least);
+        if known[dropped].is_none_or(|w| (w - width).abs() > 0.5) {
             known[dropped] = Some(width);
             ui.data_mut(|d| d.insert_temp(needs, known.clone()));
-            if width > out.inner.inner_rect.width() {
+            if width > out.inner.inner_rect.width() || natural > least {
                 ui.ctx().request_repaint();
             }
         }
@@ -366,6 +413,20 @@ fn plain(ui: &mut Ui, s: &str, max: usize) {
     }
 }
 
+/// `text` on one line of at most `width`: what does not fit ends in an ellipsis and is whole in the tooltip.
+/// `fill` takes that width also for a shorter text.
+fn one_line(ui: &mut Ui, text: RichText, width: f32, fill: bool) {
+    // as high as the text: a grid centres the room asked for, so that a cell of no height would hang below its row
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    ui.allocate_ui_with_layout(vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_max_width(width);
+        if fill {
+            ui.set_min_width(width);
+        }
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
 fn mono(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(nonblank(sanitize_inline(s, 120))).monospace());
 }
@@ -399,7 +460,7 @@ pub(crate) fn show_all(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot, out
 
 fn cpu(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
     let c = &snap.sections.cpu;
-    section(ui, env, "CPU & topology", false, |ui| {
+    section(ui, env, "CPU & topology", true, |ui| {
         grid(ui, "hw-cpu", |ui| {
             kv(ui, env, "Model", &c.model_name, text);
             kv(ui, env, "Vendor", &c.vendor, text);
@@ -449,6 +510,7 @@ fn cpu(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                             headers: &["CPU", "Core", "Package", "Die", "NUMA node", "SMT siblings", "Online"],
                             drop: &[3, 2, 4, 5],
                             rows: threads.len(),
+                            stretch: None,
                         };
                         table(ui, env, &spec, &[], |ui, sheet, i| {
                             let t = &threads[i];
@@ -497,6 +559,7 @@ fn caches(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 headers: &["Cache", "Level", "Type", "Size", "Line", "Ways", "Shared by CPUs"],
                 drop: &[4, 5, 2],
                 rows: list.len(),
+                stretch: None,
             };
             table(ui, env, &spec, &[], |ui, sheet, i| {
                 let c = &list[i];
@@ -545,6 +608,7 @@ fn dimm_rows(ui: &mut Ui, env: &Env<'_>, modules: &[MemoryModule]) {
         headers: &["Slot", "Size", "Type", "Speed (set / rated)", "Voltage", "Maker", "Part number", "Serial", "Rank"],
         drop: &[8, 7, 4, 5],
         rows: modules.len(),
+        stretch: None,
     };
     table(ui, env, &spec, &[], |ui, sheet, i| {
         let m = &modules[i];
@@ -584,57 +648,47 @@ fn dimm_rows(ui: &mut Ui, env: &Env<'_>, modules: &[MemoryModule]) {
     });
 }
 
-/// The block that explains how to unlock root-only DIMM details and shows the exact helper command.
+/// A command that prints the memory modules without the helper.
+const DMIDECODE: &str = "sudo dmidecode -t memory";
+
+/// The block that explains how to see the root-only DIMM details: through the helper, with its exact command, or
+/// where that is not installed with a tool the user runs.
 fn unlock_block(ui: &mut Ui, env: &Env<'_>, out: &mut Vec<Action>) {
     let t = &env.tokens;
-    let tint = Color32::from_rgba_unmultiplied(t.warn.r(), t.warn.g(), t.warn.b(), 22);
-    let line = Color32::from_rgba_unmultiplied(t.warn.r(), t.warn.g(), t.warn.b(), 110);
-    Frame::new()
-        .fill(tint)
-        .stroke(Stroke::new(1.0, line))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Memory module details need permission").strong());
-            ui.add_space(2.0);
+    notice(ui, t.warn, |ui| {
+        ui.label(RichText::new("Memory module details need permission").strong());
+        if !env.can_unlock {
             prose(
                 ui,
                 RichText::new(
-                    "The SMBIOS memory tables (maker, part number, serial, voltage, rated speed) are readable by root only. \
-                     Hypsicare can read them through its small read-only helper. You confirm the exact command first and the \
-                     system asks for your password; Hypsicare never sees it.",
+                    "Slot, speed and part numbers need administrator rights, and the Hypsicare helper that reads them is \
+                     not installed. This command prints them in a terminal:",
                 )
                 .color(t.text_dim),
             );
-            if !env.can_unlock {
-                ui.add_space(2.0);
-                prose(
-                    ui,
-                    RichText::new(
-                        "Running the helper from this window is not connected in this build. Copy the command and run it in a \
-                         terminal; this view does not run anything.",
-                    )
-                    .color(t.text_dim),
-                );
+            command_block(ui, t, DMIDECODE);
+            return;
+        }
+        prose(
+            ui,
+            RichText::new(
+                "The SMBIOS memory tables (maker, part number, serial, voltage, rated speed) are readable by root only. \
+                 Hypsicare can read them through its small read-only helper. You confirm the exact command first and the \
+                 system asks for your password; Hypsicare never sees it.",
+            )
+            .color(t.text_dim),
+        );
+        ui.label(RichText::new("Command that will run").color(t.text_dim).size(theme::SIZE_CAPTION));
+        ui.label(RichText::new(env.unlock_command).monospace());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Unlock\u{2026}").on_hover_text("Shows the command and asks you to confirm").clicked() {
+                out.push(Action::Unlock);
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Command that will run").color(t.text_dim).size(theme::SIZE_CAPTION));
-            ui.label(RichText::new(env.unlock_command).monospace());
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let unlock = ui
-                    .add_enabled(env.can_unlock, egui::Button::new("Unlock\u{2026}"))
-                    .on_hover_text("Shows the command and asks you to confirm")
-                    .on_disabled_hover_text("Not connected in this build: copy the command and run it in a terminal.");
-                if unlock.clicked() {
-                    out.push(Action::Unlock);
-                }
-                if ui.button("Copy command").clicked() {
-                    ui.ctx().copy_text(env.unlock_command.to_string());
-                }
-            });
+            if ui.button("Copy command").clicked() {
+                ui.ctx().copy_text(env.unlock_command.to_string());
+            }
         });
+    });
 }
 
 fn memory(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot, out: &mut Vec<Action>) {
@@ -645,72 +699,62 @@ fn memory(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot, out: &mut Vec<Ac
             kv(ui, env, "Swap", &m.swap_total_bytes, bytes);
             kv(ui, env, "Memory slots", &m.slots_total, number);
             kv(ui, env, "ECC", &m.ecc_type, text);
-        });
-        ui.add_space(6.0);
-        match &m.modules {
-            Reading::Value(list) if list.is_empty() => nothing(ui, "memory module"),
-            Reading::Value(list) => dimm_rows(ui, env, list),
-            Reading::Unavailable(miss) => {
+            // what could not be read is a row like the others; what was read has a table below
+            if let Reading::Unavailable(miss) = &m.modules {
                 let hints = StateHints {
                     thing: Some("memory module details"),
-                    unlock_command: Some(env.unlock_command),
+                    unlock_command: env.can_unlock.then_some(env.unlock_command),
                     ..StateHints::default()
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Memory modules").color(env.tokens.text_dim));
-                    state_only(ui, miss, &hints);
+                kv_state(ui, env, "Memory modules", miss, &hints);
+            }
+            if let Reading::Unavailable(miss) = &m.edac {
+                kv_state(ui, env, "ECC error counters", miss, &StateHints::thing("ECC error counters"));
+            }
+            if let Reading::Unavailable(miss) = &m.spd {
+                kv_state(ui, env, "Module timings (SPD)", miss, &StateHints::thing("module timings"));
+            }
+        });
+        match &m.modules {
+            Reading::Value(list) => {
+                ui.add_space(6.0);
+                if list.is_empty() { nothing(ui, "memory module") } else { dimm_rows(ui, env, list) }
+            }
+            Reading::Unavailable(miss) if miss.kind == Unavailable::PermissionDenied => {
+                ui.add_space(6.0);
+                unlock_block(ui, env, out);
+            }
+            Reading::Unavailable(_) => {}
+        }
+        if let Reading::Value(ctls) = &m.edac {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Error-correction counters (EDAC)").color(env.tokens.text_dim));
+            for c in ctls {
+                grid(ui, ("hw-edac", &c.id), |ui| {
+                    kv(ui, env, &format!("Controller {}", sanitize_inline(&c.id, 20)), &c.mc_name, text);
+                    kv(ui, env, "Corrected errors", &c.ce_count, number);
+                    kv(ui, env, "Uncorrected errors", &c.ue_count, number);
                 });
-                if miss.kind == Unavailable::PermissionDenied {
-                    ui.add_space(4.0);
-                    unlock_block(ui, env, out);
-                }
             }
         }
-        ui.add_space(6.0);
-        match &m.edac {
-            Reading::Value(ctls) => {
-                ui.label(RichText::new("Error-correction counters (EDAC)").color(env.tokens.text_dim));
-                for c in ctls {
-                    grid(ui, ("hw-edac", &c.id), |ui| {
-                        kv(ui, env, &format!("Controller {}", sanitize_inline(&c.id, 20)), &c.mc_name, text);
-                        kv(ui, env, "Corrected errors", &c.ce_count, number);
-                        kv(ui, env, "Uncorrected errors", &c.ue_count, number);
-                    });
-                }
-            }
-            Reading::Unavailable(miss) => {
+        if let Reading::Value(devs) = &m.spd {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Module timings (SPD)").color(env.tokens.text_dim));
+            for d in devs {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("ECC error counters").color(env.tokens.text_dim));
-                    state_only(ui, miss, &StateHints::thing("ECC error counters"));
-                });
-            }
-        }
-        ui.add_space(2.0);
-        match &m.spd {
-            Reading::Value(devs) => {
-                ui.label(RichText::new("Module timings (SPD)").color(env.tokens.text_dim));
-                for d in devs {
-                    ui.horizontal(|ui| {
-                        mono(ui, &d.device);
-                        rv(ui, &d.timings, "module timings", |t| {
-                            let cl: Vec<String> = t.cas_latencies.iter().map(u32::to_string).collect();
-                            format!(
-                                "tCK {} ps, tAA {} ps, tRCD {} ps, tRP {} ps, tRAS {} ps, CL {}",
-                                t.tck_min_ps,
-                                t.taa_min_ps,
-                                t.trcd_min_ps,
-                                t.trp_min_ps,
-                                t.tras_min_ps,
-                                cl.join("/")
-                            )
-                        });
+                    mono(ui, &d.device);
+                    rv(ui, &d.timings, "module timings", |t| {
+                        let cl: Vec<String> = t.cas_latencies.iter().map(u32::to_string).collect();
+                        format!(
+                            "tCK {} ps, tAA {} ps, tRCD {} ps, tRP {} ps, tRAS {} ps, CL {}",
+                            t.tck_min_ps,
+                            t.taa_min_ps,
+                            t.trcd_min_ps,
+                            t.trp_min_ps,
+                            t.tras_min_ps,
+                            cl.join("/")
+                        )
                     });
-                }
-            }
-            Reading::Unavailable(miss) => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Module timings (SPD)").color(env.tokens.text_dim));
-                    state_only(ui, miss, &StateHints::thing("module timings"));
                 });
             }
         }
@@ -719,7 +763,7 @@ fn memory(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot, out: &mut Vec<Ac
 
 // ---- GPU ---------------------------------------------------------------------------------------------------
 
-fn flavour_word(f: &NvidiaFlavor) -> &'static str {
+pub(super) fn flavour_word(f: &NvidiaFlavor) -> &'static str {
     match f {
         NvidiaFlavor::Proprietary => "proprietary",
         NvidiaFlavor::OpenKernelModule => "open kernel module",
@@ -781,77 +825,79 @@ fn gpu_card(ui: &mut Ui, env: &Env<'_>, idx: usize, g: &Gpu) {
         .value()
         .or_else(|| g.device_name.value())
         .map_or_else(|| "Unnamed GPU".to_string(), |s| sanitize_inline(s, 80));
-    Frame::new()
-        .fill(t.bg_raised)
-        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(title).strong().size(theme::SIZE_SECTION - 1.0));
-                if g.boot_vga.value() == Some(&true) {
-                    chip(ui, "primary display", t.accent, true);
-                }
-            });
-            ui.add_space(2.0);
-            let identity = |ui: &mut Ui| {
-                grid(ui, ("hw-gpu", idx), |ui| {
-                    key(ui, env, "PCI address");
-                    mono(ui, &g.pci_address);
-                    ui.end_row();
-                    kv(ui, env, "Vendor", &g.vendor_name, text);
-                    kv(ui, env, "Device", &g.device_name, text);
-                    kv(ui, env, "Board", &g.subsystem_name, text);
-                    kv(ui, env, "Video memory", &g.vram_total_bytes, bytes);
-                    kv(ui, env, "Video BIOS", &g.vbios_version, text);
-                    kv(ui, env, "DRM card", &g.drm_card, text);
-                });
-            };
-            let driver = |ui: &mut Ui| {
-                ui.label(RichText::new("Driver").strong());
-                driver_chips(ui, env, g);
-                let d = &g.driver;
-                grid(ui, ("hw-gpu-driver", idx), |ui| {
-                    kv(ui, env, "Kernel driver", &d.kernel_driver, text);
-                    kv(ui, env, "Module version", &d.module_version, text);
-                    kv(ui, env, "Module source hash", &d.module_srcversion, text);
-                    kv(ui, env, "NVIDIA driver", &d.nvidia_driver_version, text);
-                    kv(ui, env, "NVIDIA library (NVML)", &d.nvml_driver_version, text);
-                    kv(ui, env, "Mesa", &d.mesa_version, text);
-                    kv_h(
-                        ui,
-                        env,
-                        "Vulkan",
-                        &d.vulkan,
-                        &StateHints {
-                            thing: Some("Vulkan driver"),
-                            tool: Some("vulkaninfo"),
-                            package: Some("vulkan-tools"),
-                            ..StateHints::default()
-                        },
-                        vulkan_text,
-                    );
-                    kv(ui, env, "OpenGL renderer", &d.opengl_renderer, text);
-                    kv(ui, env, "Firmware files", &d.firmware_files, |v| list(v, ", "));
-                    kv(ui, env, "Kernel parameters", &d.cmdline_params, |v| list(v, " "));
-                    let facts = (env.driver_facts)(g);
-                    kv(ui, env, "Package", &facts.package, text);
-                    kv(ui, env, "Update available", &facts.update_available, yes_no);
-                    kv(ui, env, "Last driver reset", &facts.last_reset, text);
-                });
-            };
-            // a wide card puts the two blocks side by side instead of leaving most of itself empty
-            if ui.available_width() >= SIDE_BY_SIDE {
-                ui.columns(2, |cols| {
-                    identity(&mut cols[0]);
-                    driver(&mut cols[1]);
-                });
-            } else {
-                identity(ui);
-                ui.add_space(6.0);
-                driver(ui);
+    // the kernel driver decides, not the flavour: the open kernel module comes with the same libraries
+    let on_nvidia = g.driver.kernel_driver.value().is_some_and(|d| d == "nvidia");
+    let nvidia_card = on_nvidia || g.vendor_id.value().is_some_and(|v| v == "10de");
+    card(ui, t, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(title).strong().size(theme::SIZE_SECTION - 1.0));
+            if g.boot_vga.value() == Some(&true) {
+                chip(ui, "primary display", t.accent, true);
             }
         });
+        ui.add_space(2.0);
+        let identity = |ui: &mut Ui| {
+            grid(ui, ("hw-gpu", idx), |ui| {
+                key(ui, env, "PCI address");
+                mono(ui, &g.pci_address);
+                ui.end_row();
+                kv(ui, env, "Vendor", &g.vendor_name, text);
+                kv(ui, env, "Device", &g.device_name, text);
+                kv(ui, env, "Board", &g.subsystem_name, text);
+                kv(ui, env, "Video memory", &g.vram_total_bytes, bytes);
+                kv(ui, env, "Video BIOS", &g.vbios_version, text);
+                kv(ui, env, "DRM card", &g.drm_card, text);
+            });
+        };
+        let driver = |ui: &mut Ui| {
+            ui.label(RichText::new("Driver").strong());
+            driver_chips(ui, env, g);
+            let d = &g.driver;
+            grid(ui, ("hw-gpu-driver", idx), |ui| {
+                kv(ui, env, "Kernel driver", &d.kernel_driver, text);
+                kv(ui, env, "Module version", &d.module_version, text);
+                kv(ui, env, "Module source hash", &d.module_srcversion, text);
+                if nvidia_card {
+                    kv(ui, env, "NVIDIA driver", &d.nvidia_driver_version, text);
+                    kv(ui, env, "NVIDIA library (NVML)", &d.nvml_driver_version, text);
+                }
+                if !on_nvidia {
+                    kv(ui, env, "Mesa", &d.mesa_version, text);
+                }
+                kv_h(
+                    ui,
+                    env,
+                    "Vulkan",
+                    &d.vulkan,
+                    &StateHints {
+                        thing: Some("Vulkan driver"),
+                        tool: Some("vulkaninfo"),
+                        package: Some("vulkan-tools"),
+                        ..StateHints::default()
+                    },
+                    vulkan_text,
+                );
+                kv(ui, env, "OpenGL renderer", &d.opengl_renderer, text);
+                kv(ui, env, "Firmware files", &d.firmware_files, |v| list(v, ", "));
+                kv(ui, env, "Kernel parameters", &d.cmdline_params, |v| list(v, " "));
+                let facts = (env.driver_facts)(g);
+                kv(ui, env, "Package", &facts.package, text);
+                kv(ui, env, "Update available", &facts.update_available, yes_no);
+                kv(ui, env, "Last driver reset", &facts.last_reset, text);
+            });
+        };
+        // a wide card puts the two blocks side by side instead of leaving most of itself empty
+        if ui.available_width() >= SIDE_BY_SIDE {
+            ui.columns(2, |cols| {
+                identity(&mut cols[0]);
+                driver(&mut cols[1]);
+            });
+        } else {
+            identity(ui);
+            ui.add_space(6.0);
+            driver(ui);
+        }
+    });
 }
 
 fn gpus(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
@@ -860,7 +906,6 @@ fn gpus(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
         Reading::Value(list) => {
             card_grid(ui, list.len(), 480.0, list.len().min(2), |ui, i| {
                 gpu_card(ui, env, i, &list[i]);
-                ui.add_space(6.0);
             });
         }
         Reading::Unavailable(m) => state_only(ui, m, &StateHints::thing("GPU information")),
@@ -882,6 +927,84 @@ fn is_degraded(d: &PciDevice) -> bool {
     d.link.value().is_some_and(|l| l.degraded.value() == Some(&true))
 }
 
+/// What the port offers, where the device could do more than it: the link is as fast as it can be in this slot.
+fn slot_limit(l: &PciLink) -> Option<String> {
+    let more =
+        |max: &Reading<u32>, now: &Reading<u32>| matches!((max.value(), now.value()), (Some(m), Some(n)) if m > n);
+    let below = more(&l.max_width, &l.current_width) || more(&l.max_speed_mts, &l.current_speed_mts);
+    if !below || l.degraded.value() != Some(&false) {
+        return None;
+    }
+    link_text(&l.upstream_max_width, &l.upstream_max_speed_mts)
+}
+
+fn link_status(ui: &mut Ui, env: &Env<'_>, l: &PciLink) {
+    match &l.degraded {
+        Reading::Value(true) => {
+            let note = l.note.value().map_or("The link runs below what the device and slot support.", String::as_str);
+            chip(ui, "degraded", env.tokens.warn, false).on_hover_text(sanitize_inline(note, 300));
+        }
+        Reading::Value(false) => {
+            let (word, tip) = match slot_limit(l) {
+                Some(port) => (
+                    "slot limit",
+                    format!("The device could do more, but the port it is on offers at most {port}. Nothing is wrong."),
+                ),
+                None => ("full link", "The link runs as fast as the device can.".to_string()),
+            };
+            ui.label(RichText::new(word).color(env.tokens.text_dim)).on_hover_text(tip);
+        }
+        Reading::Unavailable(m) => state_only(ui, m, &StateHints::thing("link health")),
+    }
+}
+
+/// The most width of a device class: beyond it the class ends in an ellipsis, with the whole in its tooltip.
+const CLASS_WIDTH: f32 = 190.0;
+
+fn pci_row(ui: &mut Ui, sheet: &mut Sheet<'_>, env: &Env<'_>, d: &PciDevice) {
+    let link = d.link.value();
+    sheet.cell(ui, |ui| mono(ui, &d.address));
+    let stacked = sheet.stacked;
+    sheet.cell(ui, |ui| match d.class_name.value() {
+        Some(c) if !stacked => {
+            let c = nonblank(sanitize_inline(c, 200));
+            let width = text_width(ui, &c, &egui::TextStyle::Body).ceil().min(CLASS_WIDTH);
+            one_line(ui, RichText::new(c), width, false);
+        }
+        _ => rv(ui, &d.class_name, "device class", text),
+    });
+    let mut name = RichText::new(pci_name(d));
+    if is_degraded(d) {
+        name = name.color(env.tokens.warn).strong();
+    }
+    sheet.stretched(ui, name);
+    sheet.cell(ui, |ui| rv(ui, &d.driver, "bound driver", text));
+    let Some(l) = link else {
+        if let Reading::Unavailable(m) = &d.link {
+            sheet.cell(ui, |ui| state_only(ui, m, &StateHints::thing("PCIe link")));
+        }
+        sheet.blank(ui);
+        sheet.blank(ui);
+        sheet.end_row(ui);
+        return;
+    };
+    sheet.cell(ui, |ui| match link_text(&l.current_width, &l.current_speed_mts) {
+        Some(s) => mono(ui, &s),
+        None => rv(ui, &l.current_width, "current link", number),
+    });
+    sheet.cell(ui, |ui| match link_text(&l.max_width, &l.max_speed_mts) {
+        Some(s) => mono(ui, &s),
+        None => rv(ui, &l.max_width, "maximum link", number),
+    });
+    sheet.cell(ui, |ui| link_status(ui, env, l));
+    sheet.end_row(ui);
+}
+
+/// What a PCI device is called in the table.
+fn pci_name(d: &PciDevice) -> String {
+    d.device_name.value().map_or_else(|| "unknown device".to_string(), |n| nonblank(sanitize_inline(n, 200)))
+}
+
 fn pci(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
     section(ui, env, "PCIe devices", true, |ui| match &snap.sections.pci_devices {
         Reading::Value(list) if list.is_empty() => nothing(ui, "PCI device"),
@@ -893,108 +1016,24 @@ fn pci(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 format!("{} devices, {} with a degraded link", list.len(), bad.len())
             };
             caption(ui, summary);
+            // measured once for a scan: the list does not change until the next one
+            let id = ui.make_persistent_id(("hw-pci", "widest name", env.scan_ms));
+            let widest = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| {
+                let width = |d: &PciDevice| text_width(ui, &pci_name(d), &egui::TextStyle::Body);
+                let w = list.iter().map(width).fold(0.0, f32::max);
+                ui.data_mut(|d| d.insert_temp(id, w));
+                w
+            });
             let spec = Table {
                 id: "hw-pci",
-                noun: "devices",
+                noun: "",
                 headers: &["Address", "Class", "Device", "Driver", "Link now", "Link max", "Status"],
                 drop: &[1, 3, 5],
                 rows: list.len(),
+                stretch: Some(widest),
             };
             let degraded_first: Vec<usize> = (0..list.len()).filter(|&i| is_degraded(&list[i])).collect();
-            table(ui, env, &spec, &degraded_first, |ui, sheet, i| {
-                let d = &list[i];
-                let degraded = is_degraded(d);
-                sheet.cell(ui, |ui| {
-                    mono(ui, &d.address);
-                });
-                match d.class_name.value() {
-                    Some(c) => {
-                        sheet.cell(ui, |ui| {
-                            plain(ui, c, 22);
-                        });
-                    }
-                    None => {
-                        sheet.cell(ui, |ui| {
-                            rv(ui, &d.class_name, "device class", text);
-                        });
-                    }
-                }
-                let name = d.device_name.value().map_or("unknown device", String::as_str);
-                let short = sanitize_inline(name, 38);
-                let mut rt = RichText::new(short);
-                if degraded {
-                    rt = rt.color(env.tokens.warn).strong();
-                }
-                sheet.cell(ui, |ui| {
-                    let r = ui.label(rt);
-                    if name.chars().count() > 38 {
-                        r.on_hover_text(sanitize_inline(name, 400));
-                    }
-                });
-                sheet.cell(ui, |ui| {
-                    rv(ui, &d.driver, "bound driver", text);
-                });
-                match &d.link {
-                    Reading::Value(l) => {
-                        let now = link_text(&l.current_width, &l.current_speed_mts);
-                        let max = link_text(&l.max_width, &l.max_speed_mts);
-                        match now {
-                            Some(s) => {
-                                sheet.cell(ui, |ui| {
-                                    mono(ui, &s);
-                                });
-                            }
-                            None => {
-                                sheet.cell(ui, |ui| {
-                                    rv(ui, &l.current_width, "current link", number);
-                                });
-                            }
-                        }
-                        match max {
-                            Some(s) => {
-                                sheet.cell(ui, |ui| {
-                                    mono(ui, &s);
-                                });
-                            }
-                            None => {
-                                sheet.cell(ui, |ui| {
-                                    rv(ui, &l.max_width, "maximum link", number);
-                                });
-                            }
-                        }
-                        match &l.degraded {
-                            Reading::Value(true) => {
-                                sheet.cell(ui, |ui| {
-                                    let r = chip(ui, "degraded", env.tokens.warn, false);
-                                    let note = l.note.value().map_or(
-                                        "The link runs below what the device and slot support.",
-                                        String::as_str,
-                                    );
-                                    r.on_hover_text(sanitize_inline(note, 300));
-                                });
-                            }
-                            Reading::Value(false) => {
-                                sheet.cell(ui, |ui| {
-                                    ui.label(RichText::new("full link").color(env.tokens.text_dim));
-                                });
-                            }
-                            Reading::Unavailable(m) => {
-                                sheet.cell(ui, |ui| {
-                                    state_only(ui, m, &StateHints::thing("link health"));
-                                });
-                            }
-                        }
-                    }
-                    Reading::Unavailable(m) => {
-                        sheet.cell(ui, |ui| {
-                            state_only(ui, m, &StateHints::thing("PCIe link"));
-                        });
-                        sheet.blank(ui);
-                        sheet.blank(ui);
-                    }
-                }
-                sheet.end_row(ui);
-            });
+            table(ui, env, &spec, &degraded_first, |ui, sheet, i| pci_row(ui, sheet, env, &list[i]));
             for d in bad {
                 let note = d
                     .link
@@ -1004,7 +1043,7 @@ fn pci(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 let name = d.device_name.value().map_or("device", String::as_str);
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    chip(ui, "warn", env.tokens.warn, true);
+                    chip(ui, "degraded", env.tokens.warn, true);
                     ui.label(
                         RichText::new(format!(
                             "{} {}: {}",
@@ -1055,7 +1094,7 @@ fn board(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
     });
 }
 
-fn mode_word(m: &FirmwareMode) -> String {
+pub(super) fn mode_word(m: &FirmwareMode) -> String {
     match m {
         FirmwareMode::Uefi => "UEFI",
         FirmwareMode::LegacyBios => "legacy BIOS",
@@ -1108,6 +1147,7 @@ fn firmware(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 headers: &["Device", "Vendor", "Version", "Plugin", "Updatable"],
                 drop: &[3],
                 rows: list.len(),
+                stretch: None,
             };
             table(ui, env, &spec, &[], |ui, sheet, i| firmware_row(ui, sheet, &list[i]));
         }
@@ -1127,7 +1167,16 @@ fn firmware(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
 
 // ---- drives, network, USB ----------------------------------------------------------------------------------
 
-fn transport_word(t: &Transport) -> String {
+pub(super) fn net_kind_word(k: &NetKind) -> String {
+    match k {
+        NetKind::Ethernet => "Ethernet",
+        NetKind::Wireless => "Wi-Fi",
+        NetKind::Unknown => "unknown",
+    }
+    .to_string()
+}
+
+pub(super) fn transport_word(t: &Transport) -> String {
     match t {
         Transport::Sata => "SATA".into(),
         Transport::Nvme => "NVMe".into(),
@@ -1187,6 +1236,7 @@ fn drives(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 headers: &["Name", "Model", "Bus", "Capacity", "Kind", "Firmware", "Serial", "Removable"],
                 drop: &[7, 6, 5, 4],
                 rows: list.len(),
+                stretch: None,
             };
             table(ui, env, &spec, &[], |ui, sheet, i| drive_row(ui, sheet, &list[i]));
         }
@@ -1199,14 +1249,7 @@ fn net_row(ui: &mut Ui, sheet: &mut Sheet<'_>, a: &NetAdapter) {
         mono(ui, &a.name);
     });
     sheet.cell(ui, |ui| {
-        rv(ui, &a.kind, "adapter type", |k| {
-            match k {
-                NetKind::Ethernet => "Ethernet",
-                NetKind::Wireless => "Wi-Fi",
-                NetKind::Unknown => "unknown",
-            }
-            .to_string()
-        });
+        rv(ui, &a.kind, "adapter type", net_kind_word);
     });
     sheet.cell(ui, |ui| {
         rv(ui, &a.driver, "driver", text);
@@ -1236,6 +1279,7 @@ fn network(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 headers: &["Name", "Type", "Driver", "Bus address", "MAC", "Link speed", "Firmware"],
                 drop: &[6, 3, 2],
                 rows: list.len(),
+                stretch: None,
             };
             table(ui, env, &spec, &[], |ui, sheet, i| net_row(ui, sheet, &list[i]));
         }
@@ -1279,6 +1323,7 @@ fn usb(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 headers: &["Port", "ID", "Maker", "Product", "Speed", "Serial"],
                 drop: &[5, 1, 4],
                 rows: list.len(),
+                stretch: None,
             };
             table(ui, env, &spec, &[], |ui, sheet, i| usb_row(ui, sheet, &list[i]));
         }
@@ -1321,6 +1366,27 @@ fn module_row(ui: &mut Ui, sheet: &mut Sheet<'_>, env: &Env<'_>, m: &KernelModul
     sheet.end_row(ui);
 }
 
+pub(super) fn display_server_word(s: &DisplayServer) -> String {
+    match s {
+        DisplayServer::Wayland => "Wayland",
+        DisplayServer::X11 => "X11",
+        DisplayServer::Tty => "text console",
+        DisplayServer::Unknown => "unknown",
+    }
+    .to_string()
+}
+
+pub(super) fn init_word(i: &InitSystem) -> String {
+    match i {
+        InitSystem::Systemd => "systemd".to_string(),
+        InitSystem::OpenRc => "OpenRC".to_string(),
+        InitSystem::Runit => "runit".to_string(),
+        InitSystem::S6 => "s6".to_string(),
+        InitSystem::Other(s) => sanitize_inline(s, 30),
+        InitSystem::Unknown => "unknown".to_string(),
+    }
+}
+
 fn kernel(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
     let k = &snap.sections.kernel;
     let os = &snap.sections.os;
@@ -1331,24 +1397,9 @@ fn kernel(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
             kv(ui, env, "Kernel", &k.release, text);
             kv(ui, env, "Kernel build", &k.version, text);
             kv(ui, env, "Kernel lockdown", &k.lockdown, text);
-            kv(ui, env, "Display server", &os.display.server, |s| {
-                match s {
-                    hypsicare_inventory::DisplayServer::Wayland => "Wayland",
-                    hypsicare_inventory::DisplayServer::X11 => "X11",
-                    hypsicare_inventory::DisplayServer::Tty => "text console",
-                    hypsicare_inventory::DisplayServer::Unknown => "unknown",
-                }
-                .to_string()
-            });
+            kv(ui, env, "Display server", &os.display.server, display_server_word);
             kv(ui, env, "Desktop", &os.display.desktop, text);
-            kv(ui, env, "Init system", &os.init, |i| match i {
-                hypsicare_inventory::InitSystem::Systemd => "systemd".to_string(),
-                hypsicare_inventory::InitSystem::OpenRc => "OpenRC".to_string(),
-                hypsicare_inventory::InitSystem::Runit => "runit".to_string(),
-                hypsicare_inventory::InitSystem::S6 => "s6".to_string(),
-                hypsicare_inventory::InitSystem::Other(s) => sanitize_inline(s, 30),
-                hypsicare_inventory::InitSystem::Unknown => "unknown".to_string(),
-            });
+            kv(ui, env, "Init system", &os.init, init_word);
         });
         ui.add_space(4.0);
         // one flag to a line: side by side, a second flag became a narrow column of words
@@ -1397,10 +1448,11 @@ fn kernel(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
                 });
                 let spec = Table {
                     id: "hw-modules",
-                    noun: "modules",
+                    noun: "",
                     headers: &["Module", "Size", "Version", "Origin", "Taint"],
                     drop: &[2, 1],
                     rows: sorted.len(),
+                    stretch: None,
                 };
                 table(ui, env, &spec, &[], |ui, sheet, i| module_row(ui, sheet, env, sorted[i]));
             }
@@ -1412,4 +1464,35 @@ fn kernel(ui: &mut Ui, env: &Env<'_>, snap: &InventorySnapshot) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(now: (u32, u32), max: (u32, u32), port: (u32, u32), degraded: bool) -> PciLink {
+        PciLink {
+            current_speed_mts: Reading::Value(now.1),
+            max_speed_mts: Reading::Value(max.1),
+            current_width: Reading::Value(now.0),
+            max_width: Reading::Value(max.0),
+            upstream_port: Reading::Value("0000:00:01.0".into()),
+            upstream_max_speed_mts: Reading::Value(port.1),
+            upstream_max_width: Reading::Value(port.0),
+            degraded: Reading::Value(degraded),
+            degraded_speed: Reading::Value(false),
+            degraded_width: Reading::Value(degraded),
+            note: Reading::Unavailable(Missing::not_present("nothing to note")),
+        }
+    }
+
+    #[test]
+    fn a_link_held_back_by_its_slot_is_neither_full_nor_degraded() {
+        let slow_port = link((16, 8000), (16, 16000), (16, 8000), false);
+        assert_eq!(slot_limit(&slow_port).as_deref(), Some("x16 @ 8000 MT/s"));
+        assert_eq!(slot_limit(&link((16, 16000), (16, 16000), (16, 16000), false)), None, "full speed");
+        assert_eq!(slot_limit(&link((8, 16000), (16, 16000), (16, 16000), true)), None, "degraded");
+        // a fast port under a slow device is no limit
+        assert_eq!(slot_limit(&link((4, 8000), (4, 8000), (16, 16000), false)), None);
+    }
 }

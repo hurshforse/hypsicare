@@ -447,6 +447,8 @@ fn cmd_run(cli: &Cli) -> ExitCode {
         // this process is already a group leader.
         let _ = rustix::process::setsid();
     }
+    // the process table is read through files that stay open
+    hypsicare_collect::raise_open_file_limit();
     crate::logging::init(tracing::Level::INFO);
     let opts = match cli.options(paths) {
         Ok(o) => o,

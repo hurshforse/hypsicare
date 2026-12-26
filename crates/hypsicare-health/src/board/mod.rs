@@ -13,6 +13,7 @@ pub use findings::board_findings;
 pub use hwmon::{HwmonChip, HwmonSnapshot, RailGuess, SensorChannel, SensorKind, read_hwmon};
 pub use mce::{MachineCheckInfo, MceCounts, MceTools, parse_interrupts_mce, read_machine_check};
 
+use crate::util::counted;
 use hypsicare_core::{Event, EventOrigin, EventTag, Reading, SysRoot, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -238,18 +239,23 @@ impl BoardSnapshot {
         let mut v = Vec::new();
         match &self.hwmon {
             Reading::Value(h) => v.push(format!(
-                "hwmon: {} chip(s), {} channel(s)",
-                h.chips.len(),
-                h.chips.iter().map(|c| c.channels.len()).sum::<usize>()
+                "hwmon: {}, {}",
+                counted(h.chips.len() as u64, "chip", "chips"),
+                counted(h.chips.iter().map(|c| c.channels.len() as u64).sum(), "channel", "channels")
             )),
             Reading::Unavailable(m) => v.push(format!("hwmon: {m}")),
         }
         match &self.edac {
-            Reading::Value(e) => v.push(format!("EDAC: {} memory controller(s) reporting", e.controllers.len())),
+            Reading::Value(e) => v.push(format!(
+                "EDAC: {} reporting",
+                counted(e.controllers.len() as u64, "memory controller", "memory controllers")
+            )),
             Reading::Unavailable(m) => v.push(format!("EDAC: {m}")),
         }
         match &self.aer {
-            Reading::Value(a) => v.push(format!("PCIe AER: {} function(s) reporting", a.devices.len())),
+            Reading::Value(a) => {
+                v.push(format!("PCIe AER: {} reporting", counted(a.devices.len() as u64, "function", "functions")))
+            }
             Reading::Unavailable(m) => v.push(format!("PCIe AER: {m}")),
         }
         match &self.machine_check.counts.exceptions {

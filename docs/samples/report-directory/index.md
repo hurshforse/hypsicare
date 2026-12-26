@@ -4,7 +4,7 @@
 
 ## Scope
 
-- Scope: Everything retained: 2 session(s)
+- Scope: Everything retained: 2 sessions
 - Sessions: 2; boots: 2; events: 6; metric series: 5; test runs: 3; findings: 6; incident reports: 2; previous-run analyses: 1; inventory snapshots: 2
 - Layout: an index (this file) and parts, each of bounded size
 
@@ -18,20 +18,20 @@
 
 **Session S1**
 
-- [Session S1 summary](sessions/20251009T085321Z-00000001/summary.md#session-s1-summary) — session summary, 1 item(s)
-- [Session S1 incident report](sessions/20251009T085321Z-00000001/incident.md#session-s1-incident-report) — incident report, 1 item(s)
-- [Session S1 tests](sessions/20251009T085321Z-00000001/tests.md#session-s1-tests) — tests, 3 item(s)
-- [Session S1 inventory](sessions/20251009T085321Z-00000001/inventory.md#session-s1-inventory) — inventory, 2 item(s)
-- [Session S1 events 001](sessions/20251009T085321Z-00000001/events-001.md#session-s1-events-001) — events, 4 item(s)
-- [Session S1 metrics 001](sessions/20251009T085321Z-00000001/metrics-001.md#session-s1-metrics-001) — metrics, 156 item(s)
+- [Session S1 summary](sessions/20251009T085321Z-00000001/summary.md#session-s1-summary) — session summary, 1 item
+- [Session S1 incident report](sessions/20251009T085321Z-00000001/incident.md#session-s1-incident-report) — incident report, 1 item
+- [Session S1 tests](sessions/20251009T085321Z-00000001/tests.md#session-s1-tests) — tests, 3 items
+- [Session S1 inventory](sessions/20251009T085321Z-00000001/inventory.md#session-s1-inventory) — inventory, 2 items
+- [Session S1 events 001](sessions/20251009T085321Z-00000001/events-001.md#session-s1-events-001) — events, 4 items
+- [Session S1 metrics 001](sessions/20251009T085321Z-00000001/metrics-001.md#session-s1-metrics-001) — metrics, 156 items
 
 **Session S2**
 
-- [Session S2 summary](sessions/20251009T085322Z-00000002/summary.md#session-s2-summary) — session summary, 1 item(s)
-- [Session S2 incident report](sessions/20251009T085322Z-00000002/incident.md#session-s2-incident-report) — incident report, 1 item(s)
-- [Session S2 previous run](sessions/20251009T085322Z-00000002/previous-run.md#session-s2-previous-run) — previous run, 1 item(s)
-- [Session S2 events 001](sessions/20251009T085322Z-00000002/events-001.md#session-s2-events-001) — events, 2 item(s)
-- [Session S2 metrics 001](sessions/20251009T085322Z-00000002/metrics-001.md#session-s2-metrics-001) — metrics, 76 item(s)
+- [Session S2 summary](sessions/20251009T085322Z-00000002/summary.md#session-s2-summary) — session summary, 1 item
+- [Session S2 incident report](sessions/20251009T085322Z-00000002/incident.md#session-s2-incident-report) — incident report, 1 item
+- [Session S2 previous run](sessions/20251009T085322Z-00000002/previous-run.md#session-s2-previous-run) — previous run, 1 item
+- [Session S2 events 001](sessions/20251009T085322Z-00000002/events-001.md#session-s2-events-001) — events, 2 items
+- [Session S2 metrics 001](sessions/20251009T085322Z-00000002/metrics-001.md#session-s2-metrics-001) — metrics, 76 items
 
 ## Legend
 
@@ -90,13 +90,13 @@ Redaction is pattern based and cannot be proven complete: read the export before
 
 Missing data is stated, never filled in. These are the gaps, unavailable sensors, unterminated sessions, logs that are not retained and sections without data:
 
-- **metric with missing values**: 20251009T085321Z-00000001: metric cpu.total.util: 94 of 120 bucket(s) have no value; 17 bucket(s) inside a recorded gap; 77 bucket(s) without samples
-- **metric with missing values**: 20251009T085321Z-00000001: metric hwmon.coretemp.temp1: 94 of 120 bucket(s) have no value; 17 bucket(s) inside a recorded gap; 77 bucket(s) without samples
-- **sensor without any value**: 20251009T085321Z-00000001: metric rapl.package.power: no value in the range; 26 unavailable bucket(s) (needs permission ×26); 17 bucket(s) inside a recorded gap; 77 bucket(s) without samples
+- **metric with missing values**: 20251009T085321Z-00000001: metric cpu.total.util: 94 of 120 buckets have no value; 17 buckets inside a recorded gap; 77 buckets without samples
+- **metric with missing values**: 20251009T085321Z-00000001: metric hwmon.coretemp.temp1: 94 of 120 buckets have no value; 17 buckets inside a recorded gap; 77 buckets without samples
+- **sensor without any value**: 20251009T085321Z-00000001: metric rapl.package.power: no value in the range; 26 unavailable buckets (needs permission ×26); 17 buckets inside a recorded gap; 77 buckets without samples
 - **recording gap**: 20251009T085321Z-00000001: recorded gap 2025-10-09T08:55:21.000Z to 2025-10-09T08:56:01.000Z (40.000s): recorder was suspended
 - **unterminated session**: 20251009T085322Z-00000002: the session has no end record; this alone does not show that Linux crashed
-- **metric with missing values**: 20251009T085322Z-00000002: metric cpu.total.util: 76 of 95 bucket(s) have no value; 76 bucket(s) without samples
-- **sensor without any value**: 20251009T085322Z-00000002: metric hwmon.nvme.temp1: no value in the range; 19 unavailable bucket(s) (asleep ×19); 76 bucket(s) without samples
+- **metric with missing values**: 20251009T085322Z-00000002: metric cpu.total.util: 76 of 95 buckets have no value; 76 buckets without samples
+- **sensor without any value**: 20251009T085322Z-00000002: metric hwmon.nvme.temp1: no value in the range; 19 unavailable buckets (asleep ×19); 76 buckets without samples
 - **no data**: 20251009T085322Z-00000002: no test runs in this scope
 - **no data**: 20251009T085322Z-00000002: no inventory snapshot in this scope
 

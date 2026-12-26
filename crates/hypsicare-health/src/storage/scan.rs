@@ -422,7 +422,10 @@ impl<'a> StorageScanner<'a> {
             Reading::Value(t) => {
                 let (entries, bad) = parse_mountinfo(&t);
                 if bad > 0 {
-                    warnings.push(Missing::error(format!("{bad} malformed mountinfo line(s) skipped")));
+                    warnings.push(Missing::error(format!(
+                        "{} skipped",
+                        crate::util::counted(bad as u64, "malformed mountinfo line", "malformed mountinfo lines")
+                    )));
                 }
                 self.build_filesystems(&entries, &nodes, &by_dev)
             }
