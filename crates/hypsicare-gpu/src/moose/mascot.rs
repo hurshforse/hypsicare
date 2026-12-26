@@ -44,6 +44,10 @@ const CHIN_CREAM: u32 = 0xfff1d0;
 const BELLY_SHADE: u32 = 0xdcb674;
 const BELLY_LIME: u32 = 0x76904a;
 const BEAK: u32 = 0x8d7f70;
+/// `attr` of horn, for the satin gloss in `surface.wgsl`: below the feathers' 1 and more.
+const HORN: f32 = 0.25;
+/// The scaled skin of shanks, toes and fingers: a little of the same.
+const SCALED: f32 = 0.15;
 /// The light green that the tips of the scapulars, wing, tail and fan run towards, so that the layers separate.
 const TIP_LIGHT: u32 = 0x56a86c;
 /// The cheek patch and the crown.
@@ -251,6 +255,20 @@ fn loft(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, paint: impl F
 
 fn tube(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, c: u32) {
     loft(m, path, rows, sides, |_, _| rgb(c));
+}
+
+/// Sets `attr` of the vertices from `from` on.
+fn mark(m: &mut Mesh, from: usize, attr: f32) {
+    for v in &mut m.vertices[from..] {
+        v.attr = attr;
+    }
+}
+
+/// [`tube`] of horn: a claw.
+fn claw_tube(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, c: u32) {
+    let from = m.vertices.len();
+    tube(m, path, rows, sides, c);
+    mark(m, from, HORN);
 }
 
 /// Two axes perpendicular to `axis`.
@@ -1238,6 +1256,7 @@ fn head_colour(u: f32, v: f32) -> Vec3 {
 }
 
 fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
+    let from = m.vertices.len();
     loft(m, SKULL, 6, 32, |u, cos| {
         if u > 5.05 {
             rgb(BEAK)
@@ -1249,6 +1268,13 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
         }
     });
     loft(m, JAW, 5, 24, |u, _| rgb(if u > 3.6 { BEAK } else { 0xf0dbaa }));
+    // Of the two, the beak's colour alone is horn; the rest lies under feathers.
+    let beak = pack_color(rgb(BEAK), 1.);
+    for v in &mut m.vertices[from..] {
+        if v.color == beak {
+            v.attr = HORN;
+        }
+    }
 
     // Feathers follow the skull from snout to nape, so there `v = 0` is the crown.
     let mut skull = SKULL.to_vec();
@@ -1343,6 +1369,7 @@ fn eyes(balls: &mut Mesh, lids: &mut Mesh) {
     for s in [-1.0f32, 1.] {
         let axis = vec3(0.30, 0.10, s).normalize();
         let centre = vec3(392.6, 77.2, s * 9.9);
+        let from = balls.vertices.len();
         ball(balls, centre, 8.4, 32, axis, |a| {
             rgb(match a {
                 a if a < 0.44 => 0x0b0708,
@@ -1352,6 +1379,13 @@ fn eyes(balls: &mut Mesh, lids: &mut Mesh) {
                 _ => 0x2a1a10,
             })
         });
+        // The gaze axis goes where feathers carry their shaft (snorm8), for the iris in `surface.wgsl`.
+        let [x, y, z] = axis.to_array().map(|c| u32::from((c * 127.).round() as i8 as u8));
+        for v in &mut balls.vertices[from..] {
+            v.shaft = x | y << 8 | z << 16;
+            // Exact: the ring at the pole has only one neighbour, and its tilt would notch the catch light.
+            v.normal = (Vec3::from(v.pos) - world(centre)).normalize().to_array();
+        }
         lid(lids, world(centre) + axis * (4.6 * RADIUS), axis, rgb(0x173c3c));
     }
 }
@@ -1483,7 +1517,9 @@ fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
         [f, 431., s * 26., 7., 7.5],
         [f, 442., s * 26., 0., 0.],
     ];
+    let from = m.vertices.len();
     loft(m, &shank, 8, 20, scales);
+    mark(m, from, SCALED);
     for k in 0..9 {
         scute(m, detail, &shank, 1.25 + 0.30 * k as f32, 6.6, 5., (0.35, 1.7));
     }
@@ -1500,7 +1536,9 @@ fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
             [f0 + dx, 445., zz, 3.7, 3.4],
             [f0 + dx + 3., 446., zz, 0., 0.],
         ];
+        let from = m.vertices.len();
         loft(m, &toe, 5, 14, scales);
+        mark(m, from, SCALED);
         let e = f0 + dx;
         let claw = [
             [e - 1.5, 443.2, zz, 0., 0.],
@@ -1509,7 +1547,7 @@ fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
             [e + 9., 446.2, zz + 0.05 * s * dz, 1.1, 0.8],
             [e + 11., 449.6, zz + 0.06 * s * dz, 0., 0.],
         ];
-        tube(m, &claw, 5, 12, 0xd9c9b0);
+        claw_tube(m, &claw, 5, 12, 0xd9c9b0);
         for k in 0..5 {
             let k = k as f32;
             scute(m, detail, &toe, 1.7 + 0.72 * k, 5.2, 4. * (1. - 0.07 * k), (0.3, 1.4));
@@ -1521,14 +1559,16 @@ fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
         [f0 - 10., 438., z - 9. * s, 2.8, 2.6],
         [f0 - 11.5, 441., z - 9.5 * s, 0., 0.],
     ];
+    let from = m.vertices.len();
     loft(m, &hallux, 5, 10, scales);
+    mark(m, from, SCALED);
     let claw = [
         [f0 - 9.5, 437., z - 9. * s, 0., 0.],
         [f0 - 11.5, 440., z - 9.4 * s, 2., 1.7],
         [f0 - 13., 444.5, z - 10. * s, 1., 0.8],
         [f0 - 12.2, 448., z - 10.2 * s, 0., 0.],
     ];
-    tube(m, &claw, 5, 10, 0xd9c9b0);
+    claw_tube(m, &claw, 5, 10, 0xd9c9b0);
 }
 
 fn hand(m: &mut Mesh, [wx, wy, wz, ..]: Section) {
@@ -1538,7 +1578,9 @@ fn hand(m: &mut Mesh, [wx, wy, wz, ..]: Section) {
         [wx + 5., wy + 5.5, wz, 5.2, 3.6],
         [wx + 8., wy + 9., wz, 0., 0.],
     ];
+    let from = m.vertices.len();
     loft(m, &palm, 5, 14, scales);
+    mark(m, from, SCALED);
     for i in -1..=1 {
         let i = i as f32;
         let (x, y, z) = (wx + 5. + 2.6 * i, wy + 5., wz + 3.4 * i);
@@ -1551,14 +1593,16 @@ fn hand(m: &mut Mesh, [wx, wy, wz, ..]: Section) {
             [x + 4. * l, y + 18. * l, z, 1.6, 1.5],
             [x + 3.4 * l, y + 20. * l, z, 0., 0.],
         ];
+        let from = m.vertices.len();
         loft(m, &finger, 4, 10, scales);
+        mark(m, from, SCALED);
         let claw = [
             [x + 4.2 * l, y + 16.5 * l, z, 0., 0.],
             [x + 4. * l, y + 18.5 * l, z, 1.8, 1.4],
             [x + 2.2 * l, y + 23.5 * l, z, 1., 0.8],
             [x - l, y + 27. * l, z, 0., 0.],
         ];
-        tube(m, &claw, 4, 8, 0x6d6257);
+        claw_tube(m, &claw, 4, 8, 0x6d6257);
     }
 }
 

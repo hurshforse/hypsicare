@@ -64,9 +64,10 @@ lets the same vertex code serve the camera, the mirrored camera and the lights.
 ### Vertex format
 
 40 bytes a vertex: position (3 floats), colour (RGBA8: sqrt-encoded pigment; on feathers alpha is the position
-across the vane), normal (3 floats), `attr` (float: 0 on skin and solid parts, 1 + position along the shaft on
-feathers), `shaft` (Snorm8x4: shaft direction; the fourth byte packs a free-quill bit, a blunt-tip bit and a
-five-bit merge value) and `plume` (Unorm8x4: seed, barb count, hidden fraction, half width).
+across the vane), normal (3 floats), `attr` (float: 1 + position along the shaft on feathers; below that it
+marks horn for the gloss: 0.25 on beak and claws, 0.15 on scaled skin, 0 on everything else), `shaft` (Snorm8x4: on
+feathers the shaft direction, the fourth byte packing a free-quill bit, a blunt-tip bit and a five-bit merge value;
+on the eye balls the gaze axis) and `plume` (Unorm8x4: seed, barb count, hidden fraction, half width).
 
 The merge value says how far a feather melts into its neighbours (body contour feathers high, flight and tail
 feathers low). It sets how strong the root-to-tip brightness, pale edge, overlap shade and midrib crease are.
@@ -95,9 +96,14 @@ two-octave helical crimp. The colour is sqrt-encoded RGBA8 (`dec_color` squares 
   rectangular highlight (closest point of the rectangle to the reflection ray, widened GGX lobe).
 * `plume_exposure`, `plume_pigment`, `plume_merge`: the shade under the row in front, and the colour along and
   across a vane. Feathers and strands use the same functions, so a barb matches the vane under it.
-* `plume_light`, shared by feathers and strands: a sky-coloured room light (warmer on pale feathers), and for
-  each light a wrapped diffuse term, a sheen along the barb direction, light coming through from behind, and a
-  teal tint of green feathers towards grazing angles. A cast shadow leaves at least half of a direct light.
+* `plume_life`: from a feather's seed, small differences in brightness, sheen colour and gloss, fading out on
+  merged plumage. Vane and barbs share it.
+* `plume_light`, shared by feathers and strands: a sky-coloured room light (warmer on pale and gold feathers),
+  and for each light a wrapped diffuse term, a sheen along the barb direction and light coming through from
+  behind (more through the thin edges of large feathers against the rims). Green plumage is iridescent
+  (`plume_iris`: emerald, teal, blue, a hint of violet), by which way the surface turns more than by the eye,
+  and its body colour follows faintly; gold has a warm satin, cream a pearly one. The key adds a tight, pale
+  highlight along the barbs. A cast shadow leaves at least half of a direct light.
 * `studio` (backdrop colour) and `film`: a filmic curve applied to the brightest channel, so hue is kept below
   the shoulder and highlights go to white above it.
 * References: Karis, "Real Shading in Unreal Engine 4" (2013) for the representative-point method and GGX;
@@ -132,19 +138,27 @@ Barb strands as camera-facing ribbons.
 
 Meshes, floor, backdrop and tonemap.
 
-* `vs_mesh` / `fs_mesh`: feathers (`attr` > 0) get barbs and clumps from their coordinates, faded by screen
+* `vs_mesh` / `fs_mesh`: feathers (`attr` of 1 or more) get barbs and clumps from their coordinates, faded by screen
   derivatives where they cannot be resolved, a shaft, a few slits, the merge shading and `plume_light`. In the
   main pass, where alpha-to-coverage works, the vane's edge frays over its last millimetres (plumage mesh only;
-  where the fray would be about a pixel the geometry's edge is kept). Undersides are 25 % darker. Skin and solid
-  parts use a plain diffuse and rectangular-light highlight with a teal rim.
+  where the fray would be about a pixel the geometry's edge is kept). Undersides are 25 % darker. The shaft of a
+  large feather catches a fine line of light, and gold feathers carry a soft band that slides as the animal
+  turns. Skin and solid parts use a plain diffuse and rectangular-light highlight with a teal rim; horn and lids
+  also mirror a simple model of the room (`gloss`). The eyes (`eye_light`) have an iris with a dark rim and a
+  lit lower half under a wet cornea with sharp catch lights of the key and the fill. On skin, horn and lids the
+  reflection pass leaves out highlights, rim and gloss.
 * `vs_mesh_shadow`: position only.
 * `vs_floor` / `fs_floor`: a shadow catcher that starts from the backdrop colour, so that no horizon shows. It
-  adds a teal pool, a soft key-light shadow near the turntable, contact shading from capsules that stand for the
-  body and feet, and the reflection: 5 by 3 taps of the half-resolution image, stretched vertically, weighted by
-  Fresnel (F0 0.04), soft-limited (`r / (1 + 2 r)`) and scaled by 0.55. Everything fades out between 2.4 and
-  3.4 m from the centre.
+  adds a teal pool, a broad cool glow of the soft boxes, a soft key-light shadow near the turntable, contact
+  shading from capsules that stand for the body and feet, and the reflection: 6 by 4 staggered taps of the
+  half-resolution image, sharp at the soles and softer (mostly vertically) away from them. It replaces the floor
+  colour by its coverage (the image's alpha) times a weight: Fresnel (F0 0.04) times 2.25 at the soles to 1.8
+  further out, never above 1, fading far from the soles. The colour is soft-limited (`r / (1 + r)`) and cooled
+  well away from the soles. Everything fades out between 2.4 and 3.4 m from the centre.
 * The reflection image is drawn with the camera mirrored in the floor and squashed to 40 % of its height (a
-  stylisation: a true mirror would hide the belly), flipped winding, and fades with height, gone at 1.6 m.
+  stylisation: a true mirror would hide the belly), flipped winding, and fades with height, gone at 1.6 m. Its
+  alpha is the coverage: cleared to 0, written by the meshes as their height fade, and not written by the
+  strands, which add colour only.
 * `vs_fullscreen` / `fs_backdrop` / `fs_tonemap`: the backdrop; then exposure 0.88, the film curve and a
   fixed per-pixel dither against banding, into the `Rgba8UnormSrgb` target.
 

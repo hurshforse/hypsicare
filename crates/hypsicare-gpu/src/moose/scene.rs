@@ -21,7 +21,7 @@ pub const FRAMES_PER_REVOLUTION: u32 = 3600;
 /// not compared. Raise it with any change that makes frame rates differ for a reason other than the machine:
 /// the model, coat or feathers, camera, lights, shaders, simulation, render passes (optimisations included)
 /// or what a preset selects.
-pub const SCENE_REVISION: u32 = 1;
+pub const SCENE_REVISION: u32 = 2;
 /// Fixed simulation step.
 pub const SIM_DT: f32 = 1.0 / 60.0;
 /// Camera position.

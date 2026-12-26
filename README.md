@@ -229,7 +229,9 @@ ones that matter most when you use the program:
   installed; otherwise the view shows the command to run yourself.
 - **Hypsi Bench.** The feathered scene was run on a software Vulkan adapter and on one RTX 3080 Ti (frame
   timings of all four presets; full-length runs of 1080p, 1440p and 4K). The previous moose scene used different
-  geometry and shaders. Its scores and hardware results do not transfer.
+  geometry and shaders. Its scores and hardware results do not transfer. The full-length runs and the 720p timing
+  were made before scene revision 2 (the current shading) and do not carry over to it. Revision 2 was timed with
+  the frame profiler at 1080p, 1440p and 4K on the RTX 3080 Ti, and its integrity check matched at 1080p and 4K.
 - **Stress tests.** The CPU, RAM, storage, GPU and network engines were run only in bounded form on real
   hardware. Thermal behaviour and failure detection under sustained maximum load are unproven.
 - **GPU coverage.** The live evidence is one NVIDIA machine. AMD and Intel collectors are tested with

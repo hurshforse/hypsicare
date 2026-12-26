@@ -25,10 +25,11 @@ pub struct Vertex {
     /// Unit normal.
     pub normal: [f32; 3],
     /// Per-mesh attribute: wetness (body), distance-from-burr (antlers), unused otherwise.
-    /// On the mascot: 0, or `1 + t` along a feather's shaft.
+    /// On the mascot: `1 + t` along a feather's shaft; below 1 it marks horn and scaled skin, else 0.
     pub attr: f32,
     /// Feathers: shaft direction in the body frame, `Snorm8x4`; the `w` byte holds the
-    /// free-quill and blunt-tip bits and the merge value (`coat::pack_vane`). Zero otherwise.
+    /// free-quill and blunt-tip bits and the merge value (`coat::pack_vane`).
+    /// Eye balls: the gaze axis. Zero otherwise.
     pub shaft: u32,
     /// Feathers: seed, barb count, cover and half width / `PLUME_WIDTH_UNIT`, `Unorm8x4`. Zero otherwise.
     pub plume: u32,

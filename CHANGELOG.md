@@ -38,7 +38,13 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
   the wheel to zoom, double-click to reset. A timed run whose view was moved is marked as not comparable and cannot be
   a baseline.
 - Hypsi Bench draws the same number of strands in much less time than its first development build. GPU time per frame
-  on an RTX 3080 Ti: 720p 0.50 to 0.44 ms, 1080p 4.3 to 1.6 ms, 1440p 37 to 5.1 ms, 4K about 143 to 15.6 ms.
+  on an RTX 3080 Ti: 1080p 4.3 to about 1.8 ms, 1440p 37 to about 5.3 ms, 4K about 143 to about 16 ms.
+- Hypsi Bench plumage changes colour with the way each feather faces the light: green shifts between emerald, teal and
+  blue as the animal turns, and feathers have a soft silky sheen.
+- The Hypsi Bench floor shows a clearer reflection of the feet and belly, which fades with height.
+- The eyes of Hypsi Bench have a wet surface with catch lights, and its beak and claws are glossier.
+- Results from before these changes are from another scene revision (the scene revision is now 2), so they are not
+  compared with new results.
 - The live preview of Hypsi Bench is drawn at 1280 x 720 or more on a discrete graphics card (before: 640 x 360).
 - Live Events keeps the newest entries when there are more than it can show, and says which part is missing.
 - Changing the window size during a GPU run no longer leaves the window black or adds false GPU errors to the result.

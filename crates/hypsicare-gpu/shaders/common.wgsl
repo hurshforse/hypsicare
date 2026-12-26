@@ -232,13 +232,47 @@ fn greyed(c: vec3<f32>, amount: f32) -> vec3<f32> {
     return mix(c, vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), amount);
 }
 
+// What sets a feather apart from its neighbours: brightness, a shift along the sheen's colours and the strength
+// of its gloss, and how much sheen it shows at all. From the feather's seed, which the vane and its barbs both
+// carry; merged plumage, where one feather should not read by itself, varies and shines less.
+struct PlumeLife {
+    bright: f32,
+    hue: f32,
+    gloss: f32,
+    sheen: f32,
+};
+
+fn plume_life(seed: u32, merge: f32) -> PlumeLife {
+    let r = fract(vec3<f32>(0.4142, 0.7549, 0.5698) * f32(seed)) - 0.5;
+    let own = 1.0 - 0.8 * clamp(7.0 * merge - 2.8, 0.0, 1.0);
+    // The tight gloss belongs to feathers that read by themselves: on merged ones it would leave pale flecks.
+    let gloss = (1.0 + 0.6 * own * r.z) * clamp(8.0 * (0.55 - merge), 0.0, 1.0);
+    // The long loose feathers over thigh and arm lie every which way: a full sheen picks single ones out.
+    let sheen = 1.0 - 0.6 * clamp(8.0 * merge - 3.2, 0.0, 1.0);
+    return PlumeLife(1.0 + 0.11 * own * r.x, 0.16 * own * r.y, gloss, sheen);
+}
+
+// Structural colour of the green plumage, from face-on (0) to grazing (1): emerald, teal, blue, a hint of violet.
+fn plume_iris(x: f32) -> vec3<f32> {
+    let t = smoothstep(vec3<f32>(0.08, 0.38, 0.64), vec3<f32>(0.46, 0.80, 1.00), vec3<f32>(x));
+    let teal = mix(vec3<f32>(0.08, 0.90, 0.52), vec3<f32>(0.04, 0.80, 0.86), t.x);
+    return mix(mix(teal, vec3<f32>(0.07, 0.36, 1.20), t.y), vec3<f32>(0.44, 0.22, 1.14), t.z);
+}
+
+// How much a feather is honey gold, as against cream or green.
+fn plume_honey(albedo: vec3<f32>) -> f32 {
+    return smoothstep(0.75, 0.93, (albedo.r - albedo.b) / max(albedo.r, 1e-4)) * smoothstep(0.03, 0.09, albedo.r);
+}
+
 // The colour of a feather's vane at `u` along the shaft and `ax` across it, without the fine detail (which
 // averages out): what the barb strands lying on the feather must match.
-fn plume_pigment(pigment: vec3<f32>, u: f32, ax: f32, merge: f32) -> vec3<f32> {
+fn plume_pigment(pigment: vec3<f32>, u: f32, ax: f32, merge: f32, bright: f32) -> vec3<f32> {
+    // Honey pigment is bright enough to reach the white shoulder of the film curve: hold it back there, by the
+    // pigment's own colour so that no feather's brightness shifts its hue.
+    let honey = smoothstep(0.62, 0.85, (pigment.r - pigment.b) * 1.05);
     // A paler fringe along the vane's edge keeps overlapping feathers apart.
-    var c = pigment * (0.98 + mix(MERGE_EDGE.x, MERGE_EDGE.y, merge) * smoothstep(0.6, 0.98, ax));
-    // Honey pigment is bright enough to reach the white shoulder of the film curve: hold it back there.
-    c *= mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.77, 0.24), smoothstep(0.62, 0.85, c.r - c.b));
+    var c = pigment * bright * (0.98 + mix(MERGE_EDGE.x, MERGE_EDGE.y, merge) * smoothstep(0.6, 0.98, ax));
+    c *= mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.73, 0.24), honey);
     // Darker towards the root, lighter towards the tip, so overlapping rows read at a distance.
     c *= mix(mix(MERGE_ROOT.x, MERGE_ROOT.y, merge), mix(MERGE_TIP.x, MERGE_TIP.y, merge), smoothstep(0.15, 0.95, u));
     // Downy base.
@@ -260,12 +294,19 @@ struct Plume {
     thin: f32,         // how much light comes through
     m: f32,            // sheen exponent
     sheen: f32,        // sheen strength
+    hue: f32,          // `PlumeLife`
+    gloss: f32,
     taps: i32,         // shadow tap quality of the key
     rim_taps: i32,     // and the most the rims use of it
 };
 
+// The way of the world's axes a surface turns to shine bluer: down and to one side.
+const IRIS_SWEEP: vec3<f32> = vec3<f32>(0.20, -0.22, -0.06);
 const SHEEN: f32 = 0.20;
 const TRANSMISSION: f32 = 0.55;
+// The tight highlight along the barbs, and how much more the thin edges of large feathers let through from a rim.
+const GLOSS: f32 = 0.34;
+const EDGE_GLOW: f32 = 0.9;
 const CONTACT: f32 = 0.6;
 // The least a cast shadow leaves of a direct light on plumage: feathers let some through and scatter it among
 // themselves. Without it one leg draws a hard dark crescent on the other.
@@ -273,20 +314,65 @@ const SHADOW_FLOOR: f32 = 0.5;
 // Strength of the room light on feathers. Too little and the film curve's toe turns shaded plumage black.
 const AMBIENT: f32 = 2.2;
 
+// `shadow_transmittance` with a single tap (`q` 0), without its filter loop: the barbs take three at every vertex.
+fn plume_shadow_tap(layer: i32, p: vec3<f32>, n: vec3<f32>, lambda: f32) -> f32 {
+    let size = globals.shadow_params.x;
+    let bias = globals.shadow_params.y;
+    let lp = globals.light_vp[layer] * vec4<f32>(p + n * (bias * 0.5), 1.0);
+    if (lp.w <= 0.0) { return 1.0; }
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || ndc.z > 1.0) { return 1.0; }
+    let at = min(vec2<i32>(floor(uv * size)), vec2<i32>(i32(size) - 1));
+    let z_occ = linear_depth(textureLoad(shadow_tex, at, layer, 0));
+    return exp(-max(linear_depth(ndc.z) - z_occ - bias, 0.0) / lambda);
+}
+
 // Lighting of a point of a feather, shared by the feather surfaces and the barb strands. It uses no
 // derivatives, so it may run in either shader stage.
 fn plume_light(s: Plume) -> vec3<f32> {
     let sky = mix(vec3<f32>(0.17, 0.19, 0.21), vec3<f32>(0.32, 0.42, 0.47), s.n.y * 0.5 + 0.5);
     // Pale feathers throw warm light among themselves; under the blue sky alone their shade looks grey.
-    let pale = clamp((s.albedo.r - 0.25) * 2.0, 0.0, 1.0);
-    var c = AMBIENT * s.albedo * sky * mix(vec3<f32>(1.0), vec3<f32>(1.75, 1.25, 0.72), pale) * s.expose;
+    // Gold counts as pale even where it is dark (undersides, roots), or it greys there.
+    let honeyed = plume_honey(s.albedo);
+    let pale = max(clamp((s.albedo.r - 0.25) * 2.0, 0.0, 1.0), 0.7 * honeyed);
     let facing = abs(dot(s.n, s.v));
-    let sil = pow(max(1.0 - facing, 0.0), 2.0);
-    // Green feathers shine teal towards grazing angles; cream and gold do not.
-    let green = clamp((s.albedo.g - max(s.albedo.r, s.albedo.b)) * 3.0, 0.0, 1.0);
-    let tint = mix(vec3<f32>(1.0), vec3<f32>(0.35, 0.95, 1.25), green * clamp(1.3 - facing, 0.0, 1.0));
+    let graze = 1.0 - facing;
+    let sil = graze * graze;
+    // Green feathers change colour with the angle; cream and gold do not. By the channels' ratio, so that a
+    // feather's dark root and light tip agree.
+    let green = smoothstep(0.2, 0.7, (s.albedo.g - s.albedo.r) / max(s.albedo.g, 1e-4));
+    // Where a point lies between face-on and grazing. Mostly from which way it turns, not only from the eye, so
+    // that broad fields of colour sweep over flanks, back and tail instead of a line along the outline. Bluer
+    // pigment (tail, legs) turns sooner, the lime cheek hardly at all.
+    let key_h = normalize(light_dir(KEY, s.p) + s.v);
+    let cool = clamp(s.albedo.b / max(s.albedo.g, 1e-4), 0.2, 0.85) - 0.55;
+    let turn = 0.16 * graze + 0.62 * (1.0 - max(dot(s.n, key_h), 0.0)) + dot(s.n, IRIS_SWEEP);
+    // Levels off before the far end: the outline itself stays in the colour of the form.
+    let x = 0.9 * smoothstep(-0.15, 1.15, turn + 0.8 * cool + s.hue) * (1.0 - 0.6 * sil * sil);
+    let iris = plume_iris(x);
+    // The pigment turns with it, far less: face-on it stays green.
+    var body = s.albedo * (1.0 + green * (vec3<f32>(-0.04, 0.05, 0.02) + vec3<f32>(-0.40, -0.24, 0.66) * x * x * (3.0 - 2.0 * x)));
+    var c = AMBIENT * body * sky * mix(vec3<f32>(1.0), vec3<f32>(1.75, 1.25, 0.72), pale) * s.expose;
+    // Green shines in the structural colour; gold has a warm satin, cream a pearly one.
     let root_albedo = sqrt(s.albedo);
-    let through_albedo = pow(s.albedo, vec3<f32>(0.75));
+    let gold = smoothstep(0.5, 0.8, (s.albedo.r - s.albedo.b) / max(s.albedo.r, 1e-4));
+    let satin = root_albedo * mix(vec3<f32>(1.0), mix(vec3<f32>(1.16, 1.08, 1.16), vec3<f32>(1.5, 1.08, 0.5), gold), pale);
+    let shine = mix(satin, iris, green);
+    // The room seen in the barbs at grazing angles. Gold also glows a little from within, most towards its edges.
+    c += shine * (s.sheen * s.expose * (vec3<f32>(sil * mix(0.042 * pale, 0.015, green))
+        + vec3<f32>(1.0, 0.62, 0.20) * (honeyed * (0.02 + 0.22 * sil))));
+    // The rims graze the outline: in the structural colour they would draw it as a blue line.
+    let rim_shine = mix(shine, root_albedo, green * min(1.6 * sil, 1.0));
+    let through_albedo = sqrt(s.albedo * root_albedo); // the albedo to the power 0.75
+    // The tight highlight is pale: nearly white on cream, blue-green on green, where white under the warm key
+    // reads as straw.
+    let pale_glint = mix(vec3<f32>(0.78), vec3<f32>(0.15, 0.85, 0.95), green);
+    let glint_base = mix(mix(shine, pale_glint, 0.28), vec3<f32>(1.05, 0.72, 0.28), honeyed);
+    // A highlight broadened by lost detail is fainter too.
+    let glint = glint_base * (GLOSS * s.gloss * s.sheen * clamp(s.m / 28.0, 0.0, 1.0));
+    // Thin, loose edges, not the body of a vane or merged plumage, glow more against the rims.
+    let rim_through = TRANSMISSION * (1.0 + (EDGE_GLOW + 1.2 * honeyed) * s.thin * s.gloss * s.sheen);
     for (var i = 0u; i < 5u; i = i + 1u) {
         let rad = light_radiance(i, s.p);
         if (rad.x + rad.y + rad.z <= 0.0) { continue; }
@@ -299,7 +385,13 @@ fn plume_light(s: Plume) -> vec3<f32> {
             var q = s.taps;
             if (i != KEY) { q = min(q, s.rim_taps); }
             // The shadow map cannot resolve every overlap: the row in front also dims the direct light.
-            let shade = shadow_transmittance(layer, s.p, s.n * sign(nl), 0.006, q);
+            let face = s.n * sign(nl);
+            var shade: f32;
+            if (q == 0) {
+                shade = plume_shadow_tap(layer, s.p, face, 0.006);
+            } else {
+                shade = shadow_transmittance(layer, s.p, face, 0.006, q);
+            }
             tr = mix(SHADOW_FLOOR, 1.0, shade) * mix(1.0, s.expose, CONTACT);
         }
         let h = normalize(l + s.v);
@@ -308,9 +400,18 @@ fn plume_light(s: Plume) -> vec3<f32> {
         var through = s.thin * clamp(-nl, 0.0, 1.0) * tr;
         // Without a shadow map nothing says whether the body is in the way: only the silhouette glows.
         if (!has) { through *= sil; }
-        c += rad * (s.albedo * clamp((nl + 0.2) / 1.2, 0.0, 1.0) * 0.95 * tr
-            + root_albedo * tint * (sheen * SHEEN * s.sheen * tr)
-            + through_albedo * (through * TRANSMISSION));
+        var spec = select(rim_shine, shine, i == KEY) * (sheen * SHEEN * s.sheen * tr);
+        if (i == KEY && has && s.gloss > 0.0) {
+            // Four times the sheen's exponent, held to the side of the feather that faces the half vector: it
+            // follows the feather's curve. From the key alone: a rim's would hardly show and costs as much.
+            let nh = clamp(dot(s.n, h), 0.0, 1.0);
+            let s2 = sheen * sheen;
+            let nh2 = nh * nh;
+            spec += glint * (s2 * s2 * nh2 * nh2 * tr);
+        }
+        let pass_on = select(TRANSMISSION, rim_through, has && i != KEY);
+        c += rad * (body * clamp((nl + 0.2) / 1.2, 0.0, 1.0) * 0.95 * tr + spec + through_albedo * (through * pass_on));
     }
-    return c * 0.49;
+    // Gold stays short of the film curve's shoulder, where it would pale, and leaves room for its highlight.
+    return c * mix(vec3<f32>(0.49), vec3<f32>(0.37, 0.34, 0.17), honeyed);
 }

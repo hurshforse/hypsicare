@@ -124,8 +124,10 @@ The bounded real-GPU smoke run that was done (`docs/evidence/host/gpu-smoke.json
   The file marks this run as **not comparable** with a full run (1800 frames). Yearling, Bull, Monarch and the
   Extreme density were not rendered on hardware.
 
-That was the earlier moose scene. The feathered Hypsi Bench scene was later timed on an RTX 3080 Ti at all four presets
-and run at full length, offscreen, at 1080p, 1440p and 4K. The Extreme density was not rendered on hardware.
+That was the earlier moose scene. The feathered Hypsi Bench scene (scene revision 1) was later timed on an RTX 3080 Ti
+at all four presets and run at full length, offscreen, at 1080p, 1440p and 4K. Scene revision 2 (the current shading)
+was timed with the frame profiler at 1080p, 1440p and 4K on the same card, not at full length, and its integrity check
+matched at 1080p and 4K. The Extreme density was not rendered on hardware.
 - VRAM test: 64 MiB, zero mismatches.
 - GPU compute: about 2 s sustained, 8187 verified executions, zero mismatches.
 

@@ -606,8 +606,8 @@ impl MooseRenderer {
             MaterialU { kind: 0, rough: 0.8, f0: 0.03, pad: 0.0, base: [0.0; 4] },
             MaterialU { kind: 1, rough: 0.55, f0: 0.045, pad: 0.0, base: [0.0; 4] },
             MaterialU { kind: 2, rough: 0.35, f0: 0.04, pad: 0.0, base: [0.0; 4] },
-            MaterialU { kind: 3, rough: 0.16, f0: 0.08, pad: 0.0, base: [0.0; 4] },
-            MaterialU { kind: 4, rough: 0.5, f0: 0.03, pad: 0.0, base: [0.0; 4] },
+            MaterialU { kind: 3, rough: 0.5, f0: 0.0, pad: 0.0, base: [0.0; 4] },
+            MaterialU { kind: 4, rough: 0.45, f0: 0.035, pad: 0.0, base: [0.0; 4] },
         ];
         let materials: Vec<wgpu::BindGroup> = material_defs
             .iter()
@@ -1169,7 +1169,11 @@ impl MooseRenderer {
                 view: &self.targets.refl_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                // Alpha 0: nothing is mirrored there, and the floor keeps its own colour.
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.targets.refl_depth_view,
@@ -1468,6 +1472,9 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
     };
     let color = |format| [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
     let hdr_target = color(HDR_FORMAT);
+    // Mirrored barbs add their colour only: the alpha under them is the meshes' height fade.
+    let mirrored_strands =
+        [Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::COLOR })];
     let out_target = color(OUTPUT_FORMAT);
     let ms = |count: u32, a2c: bool| wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: a2c };
     let prim = |topology, front, cull| wgpu::PrimitiveState {
@@ -1658,7 +1665,7 @@ fn make_pipelines(device: &wgpu::Device, l: &Layouts, msaa: u32) -> Result<Pipel
         &strand_layout,
         "vs_strand",
         Some("fs_strand_dither"),
-        &hdr_target,
+        &mirrored_strands,
         1,
         false,
         no_bias,

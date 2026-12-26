@@ -649,8 +649,10 @@ The Vulkan API version is not shown, because the graphics library used does not 
   screenshot runs) the view shows an embedded still instead, and the adapter line says `unsupported`.
 - Real-card runs were made on one NVIDIA RTX 3080 Ti: frame timings of all four presets, full-length offscreen runs of
   the 1080p, 1440p and 4K presets with matching integrity passes, and, in windows on private KWin (Wayland) virtual
-  desktops, the live preview and a 1080p stress run. **Not yet verified**: a full-length 720p run, the Extreme density,
-  other graphics cards, other compositors and X11. The stress mode's thermal stop was exercised with a fake sensor.
+  desktops, the live preview and a 1080p stress run. These were made before scene revision 2. Revision 2 was timed
+  with the frame profiler at 1080p, 1440p and 4K on the same card, not in full-length runs, and its integrity check
+  matched at 1080p and 4K. **Not yet verified**: a full-length 720p run, full-length runs of revision 2, the Extreme
+  density, other graphics cards, other compositors and X11. The stress mode's thermal stop was exercised with a fake sensor.
 - Device loss is reported only through the graphics library. Vendor-specific driver reset events are not visible.
 
 ### Results
@@ -667,7 +669,8 @@ is sortable and filterable by text, verdict and test kind.
   Swap and Clear are offered.
 - Every Hypsi Bench result records the revision of the scene it drew (the note `Hypsi scene revision: N`). When two
   benchmark runs, or two stress runs, record different revisions, or only one records one, the comparison says so and
-  lists the scores as **not comparable**, with no better or worse and no percentage. Two results from before the
+  lists the scores as **not comparable**, with no better or worse and no percentage. The current revision is 2, the
+  one with the iridescent and glossier shading; a revision 1 result is not compared with it. Two results from before the
   revision was recorded (0.1.0 or an earlier development build) carry none, so they are compared without this warning,
   even if one drew the moose and the other an early Hypsi scene. The score column of the table still sorts all results
   together.

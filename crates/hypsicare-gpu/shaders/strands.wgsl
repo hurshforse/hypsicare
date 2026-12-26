@@ -108,7 +108,7 @@ struct Ribbon {
 
 // A barb that cannot show: its vane faces well away from the pass's eye (not the guard barbs of free quills,
 // whose fringe shows from behind; barbs near a vane's edge have a looser limit), or, in the mirror pass, it lies
-// above the height where the reflection has faded to black.
+// above the height where the reflection has faded to nothing.
 // A facing threshold of -1 or less draws every facing (comparisons only). Decided at the root, so that all of a
 // ribbon goes together.
 fn skipped(r: Root, eye: vec3<f32>) -> bool {
@@ -178,6 +178,8 @@ struct Paint {
     cov: f32,
     m: f32,             // sheen exponent
     sheen: f32,
+    hue: f32,
+    gloss: f32,
 };
 
 fn paint(r: Root, s: Ribbon, eye: vec3<f32>) -> Paint {
@@ -187,7 +189,9 @@ fn paint(r: Root, s: Ribbon, eye: vec3<f32>) -> Paint {
     let ax = mix(along.w, f32(r.clump >> 24u) / 255.0, s.drawn_t);
     let expose = mix(unpack4x8unorm(r.col_root).a, along.z, s.drawn_t);
     let merge = f32((r.flags >> 3u) & 31u) / 31.0;
-    var albedo = plume_pigment(dec_color(r.col_root), u, ax, merge);
+    // The feather's seed (see `coat::Root`), so that a barb agrees with its vane.
+    let life = plume_life((r.flags >> 8u) & 0xffu, merge);
+    var albedo = plume_pigment(dec_color(r.col_root), u, ax, merge, life.bright);
     var cov = s.cov;
     if ((r.flags & FLAG_DOWN) != 0u) {
         albedo = greyed(albedo, 0.15);
@@ -205,12 +209,13 @@ fn paint(r: Root, s: Ribbon, eye: vec3<f32>) -> Paint {
     }
     let down = 1.0 - smoothstep(0.14, 0.26, u);
     let thin = mix(0.35, 1.0, smoothstep(0.2, 1.0, ax)) * (1.0 - 0.7 * down);
-    return Paint(albedo, plume_merge(expose, merge), n, thin, cov, mix(BARB_SHEEN_EXPONENT, 4.0, down), sheen);
+    return Paint(albedo, plume_merge(expose, merge), n, thin, cov, mix(BARB_SHEEN_EXPONENT, 4.0, down), sheen * life.sheen, life.hue,
+        life.gloss);
 }
 
 fn strand_light(wpos: vec3<f32>, tangent: vec3<f32>, p: Paint) -> vec3<f32> {
     let v = normalize(globals.cam_pos.xyz - wpos);
-    var c = plume_light(Plume(wpos, p.n, tangent, v, p.albedo, p.expose, p.thin, p.m, p.sheen, 0, 0));
+    var c = plume_light(Plume(wpos, p.n, tangent, v, p.albedo, p.expose, p.thin, p.m, p.sheen, p.hue, p.gloss, 0, 0));
     // Reflection pass only: fade with height above the floor.
     if (globals.misc.y > 0.0) { c = c * (1.0 - smoothstep(0.04 * globals.misc.y, globals.misc.y, wpos.y)); }
     return c;
