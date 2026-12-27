@@ -54,11 +54,21 @@ macro_rules! evidence {
 // ------------------------------------------------------------------------------------------------------
 
 /// The profile directory (`.../target/debug`) this test executable lives in.
+///
+/// Cargo puts test executables in `<profile>/deps/` or, since its newer build directory layout, in
+/// `<profile>/build/<crate>/<hash>/out/`.
 pub fn profile_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("current_exe");
-    let deps = exe.parent().expect("deps dir");
-    assert_eq!(deps.file_name().and_then(|n| n.to_str()), Some("deps"), "unexpected test layout: {exe:?}");
-    deps.parent().expect("profile dir").to_path_buf()
+    profile_dir_of(&exe).unwrap_or_else(|| panic!("unexpected test layout: {exe:?}")).to_path_buf()
+}
+
+fn profile_dir_of(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    if dir.ends_with("deps") {
+        return dir.parent();
+    }
+    let build = dir.ancestors().nth(3)?;
+    (dir.ends_with("out") && build.ends_with("build")).then(|| build.parent())?
 }
 
 static BUILT: OnceLock<PathBuf> = OnceLock::new();
