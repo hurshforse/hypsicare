@@ -35,13 +35,13 @@ fn rest_point(r: Root, t: f32) -> vec3<f32> {
     var p = r.pos + r.dir * (l * t) + vec3<f32>(0.0, -1.0, 0.0) * (r.bend * l * t * t);
     p += unpack4x8snorm(r.clump).xyz * (0.04 * t * t);
     if ((r.flags & FLAG_DOWN) != 0u) {
-        // Two-octave crimp: a helix around the strand axis.
+        // Plush: a loose curl round the strand's axis, wide enough for the few segments it is drawn with.
         let ph = f32(r.seed & 0xffffu) * (TAU / 65535.0);
         let b = root_perp(r.dir, r.seed);
-        let a1 = ph + 9.0 * t;
-        let a2 = 2.3 * ph + 23.0 * t;
-        p += (b[0] * cos(a1) + b[1] * sin(a1)) * (0.10 * l * t);
-        p += (b[0] * cos(a2) + b[1] * sin(a2)) * (0.04 * l * t);
+        let a1 = ph + 2.6 * t;
+        let a2 = 2.3 * ph + 5.5 * t;
+        p += (b[0] * cos(a1) + b[1] * sin(a1)) * (0.09 * l * t);
+        p += (b[0] * cos(a2) + b[1] * sin(a2)) * (0.045 * l * t);
     }
     return p;
 }

@@ -1,7 +1,7 @@
 //! Per-pass GPU times of the Hypsi Bench presets, from timestamp queries.
 //!
 //! ```text
-//! cargo run --release -p hypsicare-gpu --example frame_profile -- [--preset 720p|1080p|1440p|4k|all] \
+//! cargo run --release -p hypsicare-gpu --example frame_profile -- [--preset 720p|1080p|1440p|4k|8k|all] \
 //!     [--frames 300] [--stride 12] [--warm-ms 1000] [--max-seconds 8] [--hardware] [--counts] [--integrity] \
 //!     [--zoom LOG2] [--json]
 //! ```
@@ -249,7 +249,7 @@ fn print_table(v: &Value) {
 fn usage(problem: &str) -> ! {
     eprintln!("{problem}");
     eprintln!(
-        "usage: frame_profile [--preset 720p|1080p|1440p|4k|all] [--frames N] [--stride N] [--warm-ms N] \
+        "usage: frame_profile [--preset 720p|1080p|1440p|4k|8k|all] [--frames N] [--stride N] [--warm-ms N] \
          [--max-seconds S] [--hardware] [--counts] [--integrity] [--zoom LOG2] [--json]"
     );
     std::process::exit(2);

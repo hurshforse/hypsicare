@@ -27,7 +27,7 @@ merge shading), so that each is written once, in Rust.
 
 The animal is a few closed triangle meshes: a skin, several thousand feathers (5,240 at every mesh quality)
 and solid parts (beak, claws, scaled skin, scutes, eyes, lids). The brow is small cream feathers. Barb strands lie
-on the feathers and fray their edges. Figures for
+on the feathers and fray their edges. Plush, a share of the underfur, stands off the feathers in tufts. Figures for
 each preset are in [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md).
 
 ### Frame structure
@@ -80,13 +80,14 @@ feathers low). It sets how strong the root-to-tip brightness, pale edge, overlap
 
 The 64-byte `Root` record (matches `coat.rs::Root`) and the rest curve `rest_point(root, t)`. A strand is not stored
 as vertices: it is a root position, a direction, a length, a gravity droop, a clump offset, two guide indices with a
-weight, two packed words, a seed and flags (underfur, down, free quill, merge value, vane normal). `col_root` is the
+weight, two packed words, a seed and flags (underfur, plush, free quill, merge value, vane normal). Plush is the
+`FLAG_DOWN` bit: the name is kept from the older down strands. `col_root` is the
 colour and the exposure at the root; `col_tip` holds no colour but the feather coordinates (`u` at the root and at
 the end, `|x|` at the root) and the exposure at the end. The curve is evaluated in the vertex shader and, with the
 same code, in the simulation shader.
 
-`p(t) = pos + dir*len*t + down*bend*len*t^2 + clump*0.04*t^2`. Down (every fifth underfur strand) adds a
-two-octave helical crimp. The colour is sqrt-encoded RGBA8 (`dec_color` squares it back to linear).
+`p(t) = pos + dir*len*t + down*bend*len*t^2 + clump*0.04*t^2`. Plush adds a loose two-octave curl round its axis,
+9 % and 4.5 % of its length wide. The colour is sqrt-encoded RGBA8 (`dec_color` squares it back to linear).
 
 ### `common.wgsl`
 
@@ -126,14 +127,21 @@ Barb strands as camera-facing ribbons.
   strands, limited to a share of the barb's length and never into the vane it lies on.
 * **Width**: 1 mm for a guard barb (a barb with its barbules), 50 um for underfur, tapering by 65 % to the tip,
   never narrower than the pixel footprint; a thinner strand keeps a coverage value (at least 0.35), which also
-  fades by 60 % towards its tip.
+  fades by 60 % towards its tip. A plush strand is 1.1 mm x sqrt(600,000 / total strands), clamped to 0.20 to 4.5 mm
+  (passed in `globals.misc.z`). Without MSAA it tapers by 65 % to the tip, like underfur.
+* **Plush** (`paint_plush`): dark between the roots (brightness 0.68 at the root, 1.28 at the tip), lighter and
+  translucent towards the tip, with a broad sheen band. Its normal turns the way the strand points over the tip.
+* **Plush with MSAA**: plush is drawn whole, never narrower than 0.32 of a pixel. Its width falls as 1 - t² to a
+  point, so it tapers to a point. Its coverage is 1, so it is not made by alpha-to-coverage, and it does not fade
+  by 60 % towards the tip. Without MSAA it follows the other strands.
 * **Segments drawn**: 2 at least, up to the simulated count of the density, by the pixel size (more when zoomed
   in). Shadow and reflection passes draw 2.
 * **Shortened barbs**: a guard barb much narrower than a pixel ends on its vane instead of past the edge: it is
   drawn to 60 % of its length where 1 mm covers 0.3 of a pixel or less, and whole from 0.7.
 * **Skipped barbs** (decided at the root, the whole ribbon): a barb whose vane faces well away from the eye of
   the pass (cosine below -0.6, about 127 degrees; -0.9 for barbs rooted near a vane's edge; -0.45 for the other
-  barbs of merged contour feathers). Guard barbs of free quills are never skipped for this; their underfur is.
+  barbs of merged contour feathers). Plush uses the looser limit of barbs rooted at a vane's edge (-0.9). Guard barbs
+  of free quills are never skipped for this; their underfur is.
   The main pass of a view zoomed in draws every facing. The reflection pass also skips barbs above its fade height.
 * **Lighting**: per vertex, with `plume_light`; the colour is interpolated.
 * **No sorted blending**: with MSAA the coverage goes to alpha and the pipeline uses alpha-to-coverage; with 1
@@ -198,9 +206,9 @@ Per step and vertex: Verlet integration with damping and forces (a little gravit
 minus the velocity the turntable gives the point), a pull toward the rest pose (stiff at the root, soft at the
 tip), a pull that keeps each segment's rest direction, then 2 to 4 iterations (by density) of segment length and
 collision with three capsules through the torso, neck and tail. The air is a sum of cosines with no divergence
-(0.15 m/s, gusts to 0.40 m/s every 11 s). The reset pass writes the rest pose. The root is pinned. Simulation
-"Guard" moves guard strands only; "Full" also moves underfur. The benchmark steps once per rendered frame, so
-frame N is the same picture and work everywhere.
+(0.15 m/s, gusts to 0.40 m/s every 11 s). The reset pass writes the rest pose. The root is pinned.
+Simulation "Guard" moves guard strands and plush; "Full" also moves the flush underfur. The benchmark steps once
+per rendered frame, so frame N is the same picture and work everywhere.
 
 ### Memory
 
@@ -213,7 +221,7 @@ frame N is the same picture and work everywhere.
 | reflection (half resolution) | 0.025 GB |
 | meshes, indices and uniforms (measured; the estimate reserves 64 MiB) | 10 to 22 MiB |
 
-Measured on a renderer: 57 MiB (720p), 201 MiB (1080p), 442 MiB (1440p), 1,547 MiB (4K).
+Measured on a renderer: 58 MiB (720p), 203 MiB (1080p), 444 MiB (1440p), 1,549 MiB (4K), 3,358 MiB (8K).
 `settings.rs::memory_budget` computes the estimate; a unit test asserts that 4K settings with 16 M strands stay
 under 3 GiB, and an integration test compares the estimate with what a renderer allocates. Strands are generated
 and uploaded in chunks, so host memory holds one chunk at a time.

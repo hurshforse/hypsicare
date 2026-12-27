@@ -55,8 +55,10 @@ fn strand_curve(r: Root, t: f32) -> Curve {
     // Flush barbs lie 0.3 mm above their vane.
     if ((r.flags & (FLAG_UNDERFUR | FLAG_DOWN)) == FLAG_UNDERFUR) { p += oct_normal(r.flags) * 0.0003; }
     let under = (r.flags & FLAG_UNDERFUR) != 0u;
+    let plush = (r.flags & FLAG_DOWN) != 0u;
+    // Plush stands free of the vane, so it moves with the guards.
     var bit = 1u;
-    if (under) { bit = 2u; }
+    if (under && !plush) { bit = 2u; }
     if ((globals.flags.y & bit) != 0u) {
         let d0 = guide_displacement(r.guide0, t);
         let d1 = guide_displacement(r.guide1, t);
@@ -66,7 +68,7 @@ fn strand_curve(r: Root, t: f32) -> Curve {
         // the length of the receiving barb; underfur may move much less, so that the flush barbs do not sink
         // into the vane.
         var reach = 0.6;
-        if (under) { reach = 0.2; }
+        if (under && !plush) { reach = 0.2; }
         var offset = value.xyz * scale;
         // Never into the vane it lies on: that part of the guide's movement is dropped.
         let vn = oct_normal(r.flags);
@@ -96,6 +98,11 @@ const GUARD_WIDTH: f32 = 1000.0e-6;
 const DRAWN_IN: f32 = 0.6;
 const DRAWN_IN_SHARE: vec2<f32> = vec2<f32>(0.3, 0.7);
 
+// With multisampling a plush strand is drawn whole, never narrower than this share of a pixel, and tapers to a
+// point: the samples it happens to cover are its coverage. Alpha-to-coverage gives every strand of one alpha the
+// same samples, which showed as a dotted halo round the outline.
+const PLUSH_MIN_PIX: f32 = 0.32;
+
 // One vertex of a strand's ribbon.
 struct Ribbon {
     clip: vec4<f32>,
@@ -114,7 +121,8 @@ struct Ribbon {
 fn skipped(r: Root, eye: vec3<f32>) -> bool {
     var limit = globals.frame.z;
     // `col_tip.w` is |x| at the root (see `paint`).
-    if (unpack4x8unorm(r.col_tip).w > EDGE_ROOT && limit > -1.0) { limit = EDGE_FACING; }
+    // Plush has the looser limit too: it stands far enough off its vane to show round the outline.
+    if ((unpack4x8unorm(r.col_tip).w > EDGE_ROOT || (r.flags & FLAG_DOWN) != 0u) && limit > -1.0) { limit = EDGE_FACING; }
     // `coat::merge_bits`, five bits of the root's flags.
     else if (f32((r.flags >> 3u) & 31u) > MERGED_FROM * 31.0 && limit > -1.0) { limit = MERGED_FACING; }
     return r.len <= 0.0 || (globals.misc.y > 0.0 && r.pos.y > globals.misc.y) || ((r.flags & FLAG_FREE) == 0u
@@ -160,11 +168,16 @@ fn ribbon(r: Root, vi: u32, sink: f32) -> Ribbon {
     // Width: 1 mm guard (a barb with its barbules) / 50 um underfur, tapering to the tip, never thinner than
     // the pixel footprint.
     var w_real = GUARD_WIDTH;
-    if (under) { w_real = 50.0e-6; }
+    if ((r.flags & FLAG_DOWN) != 0u) { w_real = globals.misc.z; }
+    else if (under) { w_real = 50.0e-6; }
     w_real = w_real * (1.0 - 0.65 * t);
     let pix = dist * 2.0 * globals.cam_pos.w * globals.screen.w * globals.strand.z;
-    let w = max(w_real, pix);
-    let cov = clamp(w_real / pix, globals.strand.w, 1.0);
+    var w = max(w_real, pix);
+    var cov = clamp(w_real / pix, globals.strand.w, 1.0);
+    if ((r.flags & FLAG_DOWN) != 0u && globals.flags.z != 0u) {
+        w = max(globals.misc.z, PLUSH_MIN_PIX * pix) * (1.0 - t * t);
+        cov = 1.0;
+    }
     let wp = pw + sd * (side_sign * 0.5 * w) - view * sink;
     return Ribbon(globals.view_proj * vec4<f32>(wp, 1.0), pw, tw, t, t * drawn, cov);
 }
@@ -182,6 +195,27 @@ struct Paint {
     gloss: f32,
 };
 
+// Sheen exponent and strength of plush: a broad soft band across the strands.
+const PLUSH_SHEEN_EXPONENT: f32 = 14.0;
+const PLUSH_SHEEN: f32 = 1.5;
+// Brightness of plush at the root, deep in the coat, and at the tip.
+const PLUSH_DEPTH: vec2<f32> = vec2<f32>(0.68, 1.28);
+
+// A plush strand: dark between the roots, light and translucent at the tips, so that the coat has depth and its
+// outline glows against the rims.
+fn paint_plush(r: Root, s: Ribbon, eye: vec3<f32>, u: f32, merge: f32, expose: f32, life: PlumeLife) -> Paint {
+    let t = s.t;
+    var albedo = plume_pigment(dec_color(r.col_root), mix(0.45, u, 0.4), 0.3, merge, life.bright);
+    let own = hash_to_unit(r.seed) - 0.5;
+    albedo *= mix(PLUSH_DEPTH.x, PLUSH_DEPTH.y, smoothstep(0.0, 0.85, t)) * (1.0 + 0.30 * own);
+    var n = to_world(oct_normal(r.flags));
+    // Rounded over the tuft: the tip turns the way the strand points.
+    n = normalize(n + s.tw * (0.35 * t));
+    if (dot(n, eye - s.pw) < 0.0) { n = normalize(n - 2.0 * dot(n, normalize(eye - s.pw)) * normalize(eye - s.pw)); }
+    return Paint(albedo, mix(plume_merge(expose, merge), 1.0, 0.5 * t), n, mix(0.3, 1.0, t), s.cov, PLUSH_SHEEN_EXPONENT,
+        PLUSH_SHEEN * t * (1.0 + 0.5 * own), life.hue + 0.10 * own, 0.5 * t);
+}
+
 fn paint(r: Root, s: Ribbon, eye: vec3<f32>) -> Paint {
     // Where this point lies on its feather.
     let along = unpack4x8unorm(r.col_tip); // u at the root and the end, exposure at the end, |x| at the root
@@ -193,9 +227,8 @@ fn paint(r: Root, s: Ribbon, eye: vec3<f32>) -> Paint {
     let life = plume_life((r.flags >> 8u) & 0xffu, merge);
     var albedo = plume_pigment(dec_color(r.col_root), u, ax, merge, life.bright);
     var cov = s.cov;
-    if ((r.flags & FLAG_DOWN) != 0u) {
-        albedo = greyed(albedo, 0.15);
-    } else if ((r.flags & FLAG_UNDERFUR) != 0u) {
+    if ((r.flags & FLAG_DOWN) != 0u) { return paint_plush(r, s, eye, u, merge, expose, life); }
+    if ((r.flags & FLAG_UNDERFUR) != 0u) {
         // Flush barbs leave the shaft free to be seen.
         cov *= smoothstep(0.0, 0.18, ax);
     }
@@ -252,8 +285,10 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let s = ribbon(r, at.vertex, 0.0);
     let p = paint(r, s, eye);
     o.clip = s.clip;
-    // The coverage fades towards the tip, so that the fray ends softly.
-    o.color_cov = vec4<f32>(strand_light(s.pw, s.tw, p), p.cov * (1.0 - 0.6 * s.t));
+    // The coverage fades towards the tip, so that the fray ends softly. Multisampled plush ends by its shape.
+    var fade = 1.0 - 0.6 * s.t;
+    if ((r.flags & FLAG_DOWN) != 0u && globals.flags.z != 0u) { fade = 1.0; }
+    o.color_cov = vec4<f32>(strand_light(s.pw, s.tw, p), p.cov * fade);
     o.seed = r.seed;
     return o;
 }

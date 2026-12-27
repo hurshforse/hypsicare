@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! LP_NUM_THREADS=2 cargo run --release -p hypsicare-gpu --example render_still -- OUT_DIR \
-//!     [--preset 720p|1080p|1440p|4k] [--scale 4.0] [--width 960] [--height 540] [--mesh low|medium|high] \
+//!     [--preset 720p|1080p|1440p|4k|8k] [--scale 4.0] [--width 960] [--height 540] [--mesh low|medium|high] \
 //!     [--angles 0,45,90] [--no-sim] [--hardware] [--shot head|torso|feet|tail|belly]... \
 //!     [--eye X,Y,Z --target X,Y,Z --fov DEG --name NAME] [--pitch DEG] [--zoom LOG2]
 //! ```
@@ -84,7 +84,7 @@ fn main() {
                 let n = args.next().unwrap_or_default();
                 preset = preset_by_name(&n);
                 if preset.is_none() {
-                    eprintln!("unknown preset {n:?} (720p, 1080p, 1440p, 4k)");
+                    eprintln!("unknown preset {n:?} (720p, 1080p, 1440p, 4k, 8k)");
                     std::process::exit(2);
                 }
             }

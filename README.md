@@ -47,7 +47,7 @@ The window groups its views the same way the navigation does. `Ctrl+1` to `Ctrl+
 | Monitor | Processes | Read-only process table with CPU, memory, GPU and disk per process where available. The per-process network column always reads "unsupported". |
 | Monitor | Hardware | Inventory sections, driver details, snapshots and snapshot comparison. |
 | Test | Stability | Component checklist (CPU, RAM, storage, GPU, VRAM), presets and a live run panel. |
-| Test | Hypsi Bench | GPU benchmark with feather rendering at 720p, 1080p, 1440p and 4K, a benchmark or stress mode, and a result card. |
+| Test | Hypsi Bench | GPU benchmark with feather rendering at 720p, 1080p, 1440p, 4K and 8K, a benchmark or stress mode, and a result card. |
 | Test | Results | All saved test results, with a comparison of two results and a baseline mark. |
 | Health | Storage | Device tree, SMART or NVMe health, and drive self-tests. Hypsicare never writes to raw devices. |
 | Health | Board | Grouped motherboard sensors with mapping confidence, EDAC, PCIe AER and machine-check sources. |
@@ -233,12 +233,20 @@ ones that matter most when you use the program:
 - **Hypsi Bench.** The feathered scene was run on a software Vulkan adapter and on one RTX 3080 Ti (frame
   timings of all four presets; full-length runs of 1080p, 1440p and 4K). The previous moose scene used different
   geometry and shaders. Its scores and hardware results do not transfer. The full-length runs and the 720p timing
-  were made before scene revision 2 (the current shading) and do not carry over to it. Revision 2 was timed with
-  the frame profiler at 1080p, 1440p and 4K on the RTX 3080 Ti, and its integrity check matched at 1080p and 4K.
+  were made before scene revision 2 (the shading of revision 2 and later) and do not carry over to it. Revision 2
+  was timed with the frame profiler at 1080p, 1440p and 4K on the RTX 3080 Ti, and its integrity check matched at
+  1080p and 4K.
+  Revisions 3 and 4 were also timed on one AMD Radeon integrated GPU (Renoir, RADV), median whole frame: 1080p
+  about 31.5 ms on revision 3 and 32.5 to 34.8 ms on revision 4; 1440p about 98 ms and 102.5 ms. Revision 4 is
+  the current scene. The 8K preset has no measured frame time, no completed benchmark run and no integrity check.
+  One 8K still was rendered and read back correctly on the AMD GPU, but a 10-frame 8K profiling run there ended in
+  a GPU reset and a "GPU device lost" error. On an integrated GPU an 8K run can make the driver reset the GPU, which
+  can end the desktop session. The app warns before an 8K run starts.
 - **Stress tests.** The CPU, RAM, storage, GPU and network engines were run only in bounded form on real
   hardware. Thermal behaviour and failure detection under sustained maximum load are unproven.
-- **GPU coverage.** The live evidence is one NVIDIA machine. AMD and Intel collectors are tested with
-  fixtures. The VRAM and GPU compute tests need a real Vulkan adapter. The Vulkan API version is not shown.
+- **GPU coverage.** The live evidence is one NVIDIA machine, plus one AMD integrated GPU for Hypsi Bench. AMD and
+  Intel collectors are tested with fixtures. The VRAM and GPU compute tests need a real Vulkan adapter. The Vulkan
+  API version is not shown.
 - **Devices.** "Apply" is disabled on a real machine; proposed commands are shown for you to run.
 - **Temperature limit.** It is enforced only when the relevant sensor can be read (the CPU sensor for CPU
   and RAM tests, the GPU sensor for GPU tests). The run says when it could not be enforced. Storage tests

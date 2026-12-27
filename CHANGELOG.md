@@ -58,11 +58,24 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
   blue as the animal turns, and feathers have a soft silky sheen.
 - The Hypsi Bench floor shows a clearer reflection of the feet and belly, which fades with height.
 - The eyes of Hypsi Bench have a wet surface with catch lights, and its beak and claws are glossier.
-- Results from before these changes are from another scene revision (the scene revision is now 3), so they are not
-  compared with new results.
+- Hypsi's hands are mirror images, and their digits follow the forearm and curl down. Before, both leaned the same way.
+- Hypsi's underfur has plush: three in every five underfur strands (45 % of all strands) are long and soft, stand off
+  the feathers, lean together in tufts, are dark at the root and light at the tip, and move with the guard barbs. The
+  other two in five lie flush on the vane as before. Plush grows only where the vane is open. Strand counts of the
+  existing presets are unchanged.
+- Hypsi Bench has an **8K** preset: 7680 x 4320, MSAA x4, 3,600 frames, Ultra feather mesh and 16 million strands.
+  8K is also a custom resolution. It has no measured frame time, no completed benchmark run and no integrity check
+  yet. One 8K still was rendered and read back correctly on an AMD Radeon integrated GPU, but a short 8K profiling run
+  there ended in a GPU reset. On an integrated GPU an 8K run can make the driver reset the GPU, which can end the
+  desktop session. The app warns before an 8K run starts. It is meant for strong discrete cards with at least 4 GB of
+  free video memory: save your work first.
+- The live preview of Hypsi Bench has more strands: 60,000 on a discrete graphics card (was 28,500) and 45,000 on
+  other adapters (was 18,000).
+- Results from before these changes are from another scene revision (the scene revision is now 4), so they are not
+  compared with new results. Revision 4 is the first with the hands and plush changes above.
 - Hypsi Bench's animal is more detailed: lidded eyes with a wet iris set back behind the cornea, grooved claws, pebbled
   skin, broad scales on the shanks and toes, a hooked beak with nostrils, small cream brow feathers, and feathers with
-  more contrast and finer barbs. The scene is now revision 3.
+  more contrast and finer barbs. The scene became revision 3.
 - The live preview of Hypsi Bench is drawn at 1280 x 720 or more on a discrete graphics card (before: 640 x 360).
 - Live Events keeps the newest entries when there are more than it can show, and says which part is missing.
 - Changing the window size during a GPU run no longer leaves the window black or adds false GPU errors to the result.

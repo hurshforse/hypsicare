@@ -1,4 +1,4 @@
-//! Quality settings and the four benchmark presets (concept sections 7 and 9).
+//! Quality settings and the five benchmark presets (concept sections 7 and 9).
 
 use super::coat::DensityPreset;
 use super::mesh::MeshQuality;
@@ -71,7 +71,7 @@ pub struct QualitySettings {
     pub mesh: MeshQuality,
 }
 
-/// The four fixed benchmark presets.
+/// The five fixed benchmark presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BenchPreset {
     /// 1280x720, Low strands, 1800 frames.
@@ -82,11 +82,13 @@ pub enum BenchPreset {
     Bull,
     /// 3840x2160, Ultra strands, 3600 frames.
     Monarch,
+    /// 7680x4320, Extreme strands, 3600 frames.
+    Colossus,
 }
 
 impl BenchPreset {
     /// All presets, lightest first.
-    pub const ALL: [Self; 4] = [Self::Calf, Self::Yearling, Self::Bull, Self::Monarch];
+    pub const ALL: [Self; 5] = [Self::Calf, Self::Yearling, Self::Bull, Self::Monarch, Self::Colossus];
 
     /// Display name.
     #[must_use]
@@ -96,6 +98,7 @@ impl BenchPreset {
             Self::Yearling => "1080p",
             Self::Bull => "1440p",
             Self::Monarch => "4K",
+            Self::Colossus => "8K",
         }
     }
 
@@ -104,11 +107,11 @@ impl BenchPreset {
     pub fn frames(self) -> u32 {
         match self {
             Self::Calf | Self::Yearling => 1800,
-            Self::Bull | Self::Monarch => 3600,
+            Self::Bull | Self::Monarch | Self::Colossus => 3600,
         }
     }
 
-    /// The preset's settings, exactly as in the concept's table.
+    /// The preset's settings: the concept's table, and 8K beyond it.
     #[must_use]
     pub fn settings(self) -> QualitySettings {
         let (w, h, density, sim, shadows, reflection, msaa) = match self {
@@ -148,6 +151,16 @@ impl BenchPreset {
                 ReflectionMode::BodyAndFur,
                 8,
             ),
+            // MSAA x4, not 4K's x8: at this size the targets alone would take 3.3 GiB.
+            Self::Colossus => (
+                7680,
+                4320,
+                DensityPreset::Extreme,
+                SimMode::Full,
+                ShadowSettings { resolution: 4096, key_and_rims: true },
+                ReflectionMode::BodyAndFur,
+                4,
+            ),
         };
         QualitySettings {
             width: w,
@@ -163,7 +176,7 @@ impl BenchPreset {
                 Self::Calf => MeshQuality::Low,
                 Self::Yearling => MeshQuality::Medium,
                 Self::Bull => MeshQuality::High,
-                Self::Monarch => MeshQuality::Ultra,
+                Self::Monarch | Self::Colossus => MeshQuality::Ultra,
             },
         }
     }
@@ -265,6 +278,15 @@ mod tests {
         assert_eq!((m.width, m.height, m.density, m.msaa), (3840, 2160, DensityPreset::Ultra, 8));
         assert_eq!(m.shadows, ShadowSettings { resolution: 4096, key_and_rims: true });
         assert_eq!(BenchPreset::Monarch.frames(), 3600);
+        let k = BenchPreset::Colossus.settings();
+        assert_eq!(
+            (k.width, k.height, k.density, k.sim, k.msaa),
+            (7680, 4320, DensityPreset::Extreme, SimMode::Full, 4)
+        );
+        assert_eq!(k.shadows, ShadowSettings { resolution: 4096, key_and_rims: true });
+        assert_eq!((k.reflection, k.lighting), (ReflectionMode::BodyAndFur, LightingQuality::High));
+        assert_eq!(k.mesh, MeshQuality::Ultra);
+        assert_eq!(BenchPreset::Colossus.frames(), 3600);
     }
 
     #[test]

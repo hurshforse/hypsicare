@@ -113,14 +113,14 @@ pub fn placeholder_image() -> Result<egui::ColorImage, Missing> {
 }
 
 /// The scene of the idle preview on a discrete graphics card, at [`PREVIEW_SIZE`]: the full body mesh, soft
-/// edges and a reflection, with few strands so that it stays a small load.
+/// edges and a reflection, with 60,000 strands: enough for the coat to look furry, few enough to stay a small load.
 #[must_use]
 pub fn preview_settings() -> QualitySettings {
     QualitySettings {
         width: PREVIEW_SIZE.0,
         height: PREVIEW_SIZE.1,
         density: DensityPreset::Low,
-        strand_scale: 0.19,
+        strand_scale: 0.40,
         sim: SimMode::Guard,
         shadows: ShadowSettings { resolution: 2048, key_and_rims: false },
         reflection: ReflectionMode::Body,
@@ -130,13 +130,13 @@ pub fn preview_settings() -> QualitySettings {
     }
 }
 
-/// The scene for a processor-only, integrated or unknown adapter: small and cheap.
+/// The scene for a processor-only, integrated or unknown adapter: small and cheap, with 45,000 strands.
 fn light_settings() -> QualitySettings {
     QualitySettings {
         width: PLACEHOLDER_SIZE.0,
         height: PLACEHOLDER_SIZE.1,
         density: DensityPreset::Low,
-        strand_scale: 0.12,
+        strand_scale: 0.30,
         sim: SimMode::Guard,
         shadows: ShadowSettings { resolution: 1024, key_and_rims: false },
         reflection: ReflectionMode::Off,
@@ -529,7 +529,8 @@ mod tests {
     #[test]
     fn the_idle_preview_scene_is_cheap() {
         let s = preview_settings();
-        assert!(s.total_strands() < 30_000, "{}", s.total_strands());
+        assert!(s.total_strands() <= 60_000, "{}", s.total_strands());
+        assert!(light_settings().total_strands() <= 45_000);
         assert_eq!((s.width, s.height), PREVIEW_SIZE);
         assert!(hypsicare_gpu::moose::settings::memory_budget(&s).total() < 512 << 20);
     }
@@ -554,7 +555,7 @@ mod tests {
     fn a_discrete_card_follows_the_picture_and_stays_light() {
         let size = |width| {
             let s = settings_for(wgpu::DeviceType::DiscreteGpu, width);
-            assert!(s.total_strands() < 30_000, "{}", s.total_strands());
+            assert!(s.total_strands() <= 60_000, "{}", s.total_strands());
             assert!(hypsicare_gpu::moose::settings::memory_budget(&s).total() < 512 << 20);
             assert_eq!(s.width * 9, s.height * 16);
             (s.width, s.height)

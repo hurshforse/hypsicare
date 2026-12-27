@@ -18,7 +18,7 @@ struct Globals {
     screen: vec4<f32>,                // width, height, 1/width, 1/height of the current target
     flags: vec4<u32>,                 // x shadow layer mask, y sim mask (bit0 guard, bit1 under), z alpha-to-coverage, w guide segments
     strand: vec4<f32>,                // x guard segments, y underfur segments, z pixel footprint (px), w alpha floor
-    misc: vec4<f32>,                  // x exposure, y reflection fade height (m), zw unused
+    misc: vec4<f32>,                  // x exposure, y reflection fade height (m), z width of a plush strand (m)
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

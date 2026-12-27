@@ -7,8 +7,8 @@
 //!
 //! | request | outcome |
 //! |---|---|
-//! | benchmark, any preset except Monarch | *No errors detected*, integrity pass identical |
-//! | benchmark at 3840x2160 with Ultra or Extreme strands | *Could not run* (not enough video memory) |
+//! | benchmark, any preset except 4K and 8K | *No errors detected*, integrity pass identical |
+//! | benchmark at 3840x2160 or larger with Ultra or Extreme strands | *Could not run* (not enough video memory) |
 //! | integrity pass | *Problems detected* with a **Suspected** finding (12 pixels differ) |
 //! | stress | runs until stopped: *Interrupted* with partial scores |
 //! | stress with load transitions | the device is lost after about a second: *Could not run* with the device-lost fault |
@@ -103,6 +103,7 @@ fn base_fps(preset: Option<BenchPreset>) -> f64 {
         Some(BenchPreset::Yearling) => 126.0,
         Some(BenchPreset::Bull) => 71.0,
         Some(BenchPreset::Monarch) => 33.0,
+        Some(BenchPreset::Colossus) => 9.0,
         None => 96.0,
     }
 }

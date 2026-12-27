@@ -11,19 +11,20 @@ use hypsicare_gpu::moose::settings::{
 /// What the preset buttons select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetChoice {
-    /// One of the four fixed presets of the concept's table.
+    /// One of the five fixed presets.
     Preset(BenchPreset),
     /// Individually chosen settings.
     Custom,
 }
 
 impl PresetChoice {
-    /// The five buttons, in order.
-    pub const ALL: [Self; 5] = [
+    /// The six buttons, in order.
+    pub const ALL: [Self; 6] = [
         Self::Preset(BenchPreset::Calf),
         Self::Preset(BenchPreset::Yearling),
         Self::Preset(BenchPreset::Bull),
         Self::Preset(BenchPreset::Monarch),
+        Self::Preset(BenchPreset::Colossus),
         Self::Custom,
     ];
 
@@ -80,7 +81,7 @@ impl Mode {
 }
 
 /// Selectable render resolutions.
-pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+pub const RESOLUTIONS: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (7680, 4320)];
 
 /// Selectable shadow setups.
 pub const SHADOWS: [ShadowSettings; 5] = [
@@ -91,7 +92,7 @@ pub const SHADOWS: [ShadowSettings; 5] = [
     ShadowSettings { resolution: 4096, key_and_rims: true },
 ];
 
-/// Selectable strand densities (`Extreme` is available only here, never in a preset).
+/// Selectable strand densities.
 pub const DENSITIES: [DensityPreset; 5] =
     [DensityPreset::Low, DensityPreset::Medium, DensityPreset::High, DensityPreset::Ultra, DensityPreset::Extreme];
 

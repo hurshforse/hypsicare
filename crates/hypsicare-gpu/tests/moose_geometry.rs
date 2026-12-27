@@ -1,7 +1,9 @@
 //! Mascot geometry and plumage tests that run without a GPU.
 
 use glam::Vec3;
-use hypsicare_gpu::moose::coat::{CoatGenerator, CoatSpec, DensityPreset, FLAG_UNDERFUR, Root, barb_angle, hash_roots};
+use hypsicare_gpu::moose::coat::{
+    CoatGenerator, CoatSpec, DensityPreset, FLAG_DOWN, FLAG_UNDERFUR, Root, barb_angle, hash_roots,
+};
 use hypsicare_gpu::moose::mesh::{Mesh, MeshQuality, Vertex};
 use hypsicare_gpu::moose::render::MooseAssets;
 use hypsicare_gpu::testutil::shared_assets;
@@ -93,12 +95,20 @@ fn plumage_carries_short_guard_strands_and_finer_underplumage() {
         assert!((d.length() - 1.0).abs() < 1e-3);
         assert!(r.guide0 < g.guides().len() as u32 && r.guide1 < g.guides().len() as u32);
     }
+    let (plush, flush): (Vec<Root>, Vec<Root>) = unders.iter().partition(|r| r.flags & FLAG_DOWN != 0);
+    // Three of every five underfur strands are plush.
+    assert_eq!((plush.len(), flush.len()), (1800, 1200));
     for r in &unders {
-        assert!((0.004..0.025).contains(&r.len), "underplumage length {}", r.len);
         assert_ne!(r.flags & FLAG_UNDERFUR, 0);
     }
+    for r in &flush {
+        assert!((0.004..0.025).contains(&r.len), "flush barb length {}", r.len);
+    }
+    for r in &plush {
+        assert!((0.010..=0.062).contains(&r.len), "plush length {}", r.len);
+    }
     let mean_len = |roots: &[Root]| roots.iter().map(|r| r.len).sum::<f32>() / roots.len() as f32;
-    assert!(mean_len(&unders) < mean_len(&guards));
+    assert!(mean_len(&flush) < mean_len(&guards));
 }
 
 #[test]
@@ -172,7 +182,13 @@ fn presets_increase_feather_geometry_and_strand_density_together() {
         let assets = MooseAssets::build(settings.mesh, 1);
         let mesh = &assets.meshes.body;
         let count = mesh.vertices.iter().filter(|v| v.attr >= 1.).count();
-        assert!(count > previous.0 && settings.total_strands() > previous.1);
+        // 8K is 4K's mesh, the finest there is, with more strands.
+        if preset == BenchPreset::Colossus {
+            assert_eq!(count, previous.0);
+        } else {
+            assert!(count > previous.0, "{preset:?}");
+        }
+        assert!(settings.total_strands() > previous.1, "{preset:?}");
         assert!(mesh.vertices.iter().all(|v| v.attr == 0. || (1.0..=2.0).contains(&v.attr)));
         previous = (count, settings.total_strands());
     }

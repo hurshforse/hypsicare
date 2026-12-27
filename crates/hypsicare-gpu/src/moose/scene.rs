@@ -1,6 +1,7 @@
 //! Fixed studio scene of the concept (section 8): camera, the five area lights, shadow projections and
 //! the uniform block shared by all Hypsi Bench shaders (`common.wgsl::Globals`).
 
+use super::coat::plush_width;
 use super::settings::{LightingQuality, QualitySettings, ReflectionMode};
 use super::view::{BASE_PITCH, ViewOffset, wrap_pi};
 use glam::{Mat4, Vec3};
@@ -21,7 +22,7 @@ pub const FRAMES_PER_REVOLUTION: u32 = 3600;
 /// not compared. Raise it with any change that makes frame rates differ for a reason other than the machine:
 /// the model, coat or feathers, camera, lights, shaders, simulation, render passes (optimisations included)
 /// or what a preset selects.
-pub const SCENE_REVISION: u32 = 3;
+pub const SCENE_REVISION: u32 = 4;
 /// Fixed simulation step.
 pub const SIM_DT: f32 = 1.0 / 60.0;
 /// Camera position.
@@ -33,9 +34,9 @@ pub const CAMERA_FOV_DEG: f32 = 30.5;
 /// A strand is not drawn when the cosine between its vane's normal and the direction to the pass's eye is below
 /// this (about 127 degrees, which keeps the fringe around the silhouette). Guard barbs of free quills are exempt.
 pub const FACING_THRESHOLD: f32 = -0.6;
-/// The looser limit (about 154 degrees) for barbs rooted near the edge of their vane (|x| above [`EDGE_ROOT`]):
-/// they reach past it, so a feather seen from behind still shows them as its fringe. Without it, 4K pictures
-/// lose a bright rim on the hanging feathers.
+/// The looser limit (about 154 degrees) for plush, and for barbs rooted near the edge of their vane (|x| above
+/// [`EDGE_ROOT`]): both reach past their feather, so one seen from behind still shows them as its fringe.
+/// Without it, 4K pictures lose a bright rim on the hanging feathers.
 pub const EDGE_FACING: f32 = -0.9;
 /// See [`EDGE_FACING`].
 pub const EDGE_ROOT: f32 = 0.8;
@@ -419,7 +420,7 @@ pub fn build_globals(s: &QualitySettings, f: &FrameInputs, pass: PassKind) -> Gl
         screen: [w, h, 1.0 / w, 1.0 / h],
         flags: [main_mask, f.sim_mask, u32::from(f.alpha_to_coverage), f.segments],
         strand: [0.0, 0.0, 1.0, 0.35],
-        misc: [EXPOSURE, 0.0, 0.0, 0.0],
+        misc: [EXPOSURE, 0.0, plush_width(s.total_strands()), 0.0],
     };
     g.strand[0] = guard_segments as f32;
     g.strand[1] = under_segments as f32;
@@ -589,7 +590,7 @@ mod tests {
             camera: None,
             view,
         };
-        let want = [(2, 2), (2, 2), (3, 2), (4, 3)];
+        let want = [(2, 2), (2, 2), (3, 2), (4, 3), (8, 6)];
         for (preset, want) in BenchPreset::ALL.into_iter().zip(want) {
             let s = preset.settings();
             let f = inputs(&s, None);

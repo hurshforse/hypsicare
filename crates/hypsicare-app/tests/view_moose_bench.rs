@@ -125,6 +125,7 @@ fn the_idle_screen_shows_every_control_and_never_a_made_up_number() {
         "1080p",
         "1440p",
         "4K",
+        "8K",
         "Custom",
         "Strand density",
         "Feather mesh",

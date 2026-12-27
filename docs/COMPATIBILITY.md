@@ -127,8 +127,14 @@ The bounded real-GPU smoke run that was done (`docs/evidence/host/gpu-smoke.json
 That was the earlier moose scene. The feathered Hypsi Bench scene (scene revision 1) was later timed on an RTX 3080 Ti
 at all four presets and run at full length, offscreen, at 1080p, 1440p and 4K. Scene revision 2 (the iridescent
 shading) was timed with the frame profiler at 1080p, 1440p and 4K on the same card, not at full length, and its
-integrity check matched at 1080p and 4K. Scene revision 3 (the current scene) has not been timed at full length on that
-hardware. The Extreme density was not rendered on hardware.
+integrity check matched at 1080p and 4K. Scene revision 3 has not been timed at full length on that hardware.
+Scene revision 4 (the current scene) has not been timed on the RTX 3080 Ti.
+
+On one AMD Radeon integrated GPU (Renoir, RADV), revisions 3 and 4 were timed by median whole frame: 1080p about 31.5 ms
+on revision 3 and 32.5 to 34.8 ms on revision 4, and 1440p about 98 ms and 102.5 ms. On the same GPU one 8K still was
+rendered and read back correctly. A 10-frame 8K profiling run there ended in a GPU reset (driver "ring gfx timeout")
+and a "GPU device lost" error. 8K has no measured frame time, no completed benchmark run and no integrity check. The
+Extreme density was rendered on hardware only in that 8K still, and was not benchmarked.
 - VRAM test: 64 MiB, zero mismatches.
 - GPU compute: about 2 s sustained, 8187 verified executions, zero mismatches.
 

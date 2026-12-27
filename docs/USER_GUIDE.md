@@ -581,9 +581,15 @@ or texture files. It is a different GPU workload from the Moose Bench of 0.1.0, 
 | 1080p | 1920×1080 | 600,000 | Guard | key 2048² | Body | ×4 | 1800 |
 | 1440p | 2560×1440 | 2,000,000 | Full | key and rims 2048² | Body and fur | ×4 | 3600 |
 | 4K | 3840×2160 | 6,000,000 | Full | key and rims 4096² | Body and fur | ×8 | 3600 |
+| 8K | 7680×4320 | 16,000,000 | Full | key and rims 4096² | Body and fur | ×4 | 3600 |
 
 Custom settings: feather mesh, strand density, simulation (Off, Guard, Full), shadows, reflections (Off, Body, Body and
-fur), lighting quality, resolution, MSAA and frame count.
+fur), lighting quality, resolution, MSAA and frame count. 8K is also a custom resolution.
+
+**8K is not yet verified.** It needs a strong discrete card with at least 4 GB of free video memory. Save your work
+before you start an 8K run. On an integrated GPU an 8K run can make the driver reset the GPU, which can end the
+desktop session. The app warns of this before an 8K run starts. There is no measured frame time for it yet, and no
+8K benchmark or integrity check has completed.
 
 **Looking around.** The preview, and the picture of a running benchmark or stress test, can be moved:
 
@@ -651,9 +657,15 @@ The Vulkan API version is not shown, because the graphics library used does not 
   the 1080p, 1440p and 4K presets with matching integrity passes, and, in windows on private KWin (Wayland) virtual
   desktops, the live preview and a 1080p stress run. These were made before scene revision 2. Revision 2 was timed
   with the frame profiler at 1080p, 1440p and 4K on the same card, not in full-length runs, and its integrity check
-  matched at 1080p and 4K. Revision 3 (the current scene) has not been timed at full length on that hardware.
-  **Not yet verified**: a full-length 720p run, full-length runs of revisions 2 and 3, the Extreme density, other
-  graphics cards, other compositors and X11. The stress mode's thermal stop was exercised with a fake sensor.
+  matched at 1080p and 4K. Revision 3 has not been timed at full length on that hardware.
+- Revisions 3 and 4 were also timed on one AMD Radeon integrated GPU (Renoir, RADV), median whole frame: 1080p about
+  31.5 ms on revision 3 and 32.5 to 34.8 ms on revision 4; 1440p about 98 ms and 102.5 ms. Revision 4 is the current
+  scene. On that GPU one 8K still was rendered and read back correctly. A 10-frame 8K profiling run there ended in a
+  GPU reset (driver "ring gfx timeout") and a "GPU device lost" error. 8K has no measured frame time, no completed
+  benchmark run and no integrity check yet.
+  **Not yet verified**: a full-length 720p run, full-length runs of revisions 2 to 4, 8K on a discrete card, the
+  Extreme density on a discrete card, other graphics cards, other compositors and X11. The stress mode's thermal stop
+  was exercised with a fake sensor.
 - Device loss is reported only through the graphics library. Vendor-specific driver reset events are not visible.
 
 ### Results
@@ -670,8 +682,9 @@ is sortable and filterable by text, verdict and test kind.
   Swap and Clear are offered.
 - Every Hypsi Bench result records the revision of the scene it drew (the note `Hypsi scene revision: N`). When two
   benchmark runs, or two stress runs, record different revisions, or only one records one, the comparison says so and
-  lists the scores as **not comparable**, with no better or worse and no percentage. The current revision is 3, with
-  the reworked eyes, claws, scales, brows and feathers. Revisions 1 and 2 are not compared with it, and revision 2
+  lists the scores as **not comparable**, with no better or worse and no percentage. The current revision is 4. It
+  changes the hands (now mirror images) and the fur (plush underfur). Revision 3 reworked the eyes, claws, scales,
+  brows and feathers. Revisions 1 to 3 are not compared with revision 4, and revision 2
   (the iridescent and glossier shading) is not compared with revision 1. Two results from before the
   revision was recorded (0.1.0 or an earlier development build) carry none, so they are compared without this warning,
   even if one drew the moose and the other an early Hypsi scene. The score column of the table still sorts all results

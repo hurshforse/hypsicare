@@ -18,27 +18,40 @@ and the same settings give the same picture.
   colour with the way each feather faces the light, gold feathers carry a soft silky band, and the floor mirrors the
   feet and belly, fading with height. Details are in [SHADERS.md](SHADERS.md).
 * Barb strands lie on the feathers and fray their edges. A quarter are guard barbs, three quarters underfur.
-  The pixel shader adds finer barbs, clumps, a shaft and a little splitting on each vane.
+  Of the underfur, three in five are plush and two in five lie flush on the vane. Plush is 45 % of all strands. It
+  is long and soft, stands off the feathers, leans together in tufts, is dark at the root and light at the tip, and
+  moves with the guard barbs. It grows only where the vane is open. The pixel shader adds finer barbs, clumps, a
+  shaft and a little splitting on each vane.
+* The hands are mirror images: the digits follow the forearm and curl down.
 
 ## Presets
 
 | Preset | Resolution | MSAA | Frames | Mesh quality | Mesh triangles | Strands (guard) | Guides | Segments simulated, drawn (guard / underfur) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 720p | 1280x720 | x2 | 1,800 | Low | 329,074 | 150,000 (37,500) | 4,687 | 4, 2 / 2 |
-| 1080p | 1920x1080 | x4 | 1,800 | Medium | 543,024 | 600,000 (150,000) | 18,750 | 6, 2 / 2 |
-| 1440p | 2560x1440 | x4 | 3,600 | High | 684,000 | 2,000,000 (500,000) | 62,500 | 8, 3 / 2 |
-| 4K | 3840x2160 | x8 | 3,600 | Ultra | 699,200 | 6,000,000 (1,500,000) | 187,500 | 8, 4 / 3 |
+| 720p | 1280x720 | x2 | 1,800 | Low | 377,118 | 150,000 (37,500) | 4,687 | 4, 2 / 2 |
+| 1080p | 1920x1080 | x4 | 1,800 | Medium | 603,136 | 600,000 (150,000) | 18,750 | 6, 2 / 2 |
+| 1440p | 2560x1440 | x4 | 3,600 | High | 749,280 | 2,000,000 (500,000) | 62,500 | 8, 3 / 2 |
+| 4K | 3840x2160 | x8 | 3,600 | Ultra | 764,480 | 6,000,000 (1,500,000) | 187,500 | 8, 4 / 3 |
+| 8K | 7680x4320 | x4 | 3,600 | Ultra | 764,480 | 16,000,000 (4,000,000) | 262,144 | 12, 8 / 6 |
 
 | Preset | Simulation | Shadows | Reflection | Lighting | GPU memory |
 | --- | --- | --- | --- | --- | --- |
-| 720p | Guard | key, 1024 | off | Basic (1 shadow tap) | 57 MiB |
-| 1080p | Guard | key, 2048 | body | High (4x4 filter) | 201 MiB |
-| 1440p | Full | key and rims, 2048 | body and fur | High | 442 MiB |
-| 4K | Full | key and rims, 4096 | body and fur | High | 1,547 MiB |
+| 720p | Guard | key, 1024 | off | Basic (1 shadow tap) | 58 MiB |
+| 1080p | Guard | key, 2048 | body | High (4x4 filter) | 203 MiB |
+| 1440p | Full | key and rims, 2048 | body and fur | High | 444 MiB |
+| 4K | Full | key and rims, 4096 | body and fur | High | 1,549 MiB |
+| 8K | Full | key and rims, 4096 | body and fur | High | 3,358 MiB |
 
 A device that does not offer the sample count uses a lower one and says so in the run's notes. Custom settings
-allow other mesh, density (up to 16 million strands), resolution and quality choices. Compare runs only with the
-same scene and settings.
+allow other mesh, density (up to 16 million strands), resolution and quality choices. 8K is also a custom
+resolution. The 8K preset uses MSAA x4, not x8, because at that size the targets alone would take 3.3 GiB. Compare
+runs only with the same scene and settings.
+
+**8K status.** One 8K still was rendered and read back correctly on an AMD Radeon integrated GPU. A 10-frame 8K
+profiling run on that GPU ended in a GPU reset and a "GPU device lost" error. 8K has no measured frame time, no
+completed benchmark run and no integrity check yet. It is meant for strong discrete cards with at least 4 GB of free
+video memory. On an integrated GPU an 8K run can make the driver reset the GPU, which can end the desktop session,
+and the app warns before an 8K run starts.
 
 ## Camera and the user's view
 
@@ -60,8 +73,8 @@ From the benchmark's own view, barbs facing well away from the camera are not dr
 narrower than a pixel (at 720p and 1080p above all) are drawn shortened.
 
 The idle preview on a discrete graphics card is drawn at 1280x720, 1920x1080 or 2560x1440, depending on the size
-of the picture: High mesh, 28,500 strands, MSAA x4 (x2 at 2560x1440), one 2048 shadow map and body reflection. On
-any other adapter, or when the page is opened during a run, it is a small scene at 640x360: Low mesh, 18,000
+of the picture: High mesh, 60,000 strands, MSAA x4 (x2 at 2560x1440), one 2048 shadow map and body reflection. On
+any other adapter, or when the page is opened during a run, it is a small scene at 640x360: Low mesh, 45,000
 strands, MSAA x2, one 1024 shadow map, no reflection.
 
 ## A run
@@ -74,7 +87,8 @@ one. A stress run repeats the scene, optionally alternating load and idle, for a
 duration is set. A run stops itself above 90 C where the driver reports the temperature.
 
 Scores are comparable only between builds that draw the same scene. The feathered model replaced an earlier
-scene, so scores from earlier builds must not be compared with these.
+scene, so scores from earlier builds must not be compared with these. The current scene is revision 4 (it changed
+the hands and the plush underfur), so results from revisions 1 to 3 are not comparable with it.
 
 The internal view ID remains `moose_bench`. Old preset identifiers are retained for saved configurations. How the
 shaders work is in [SHADERS.md](SHADERS.md).

@@ -1804,28 +1804,30 @@ fn hand(m: &mut Mesh, detail: MeshQuality, s: f32, [wx, wy, wz, ..]: Section) {
         [wx + 8., wy + 9., wz, 0., 0.],
     ];
     skin_loft(m, &palm, 5, 16);
-    for i in -1..=1 {
-        let i = i as f32;
-        let (x, y, z) = (wx + 5. + 2.6 * i, wy + 5., wz + 3.4 * i);
-        // The thumb side, towards the body, is the shorter.
-        let l = if i == -s { 0.82 } else { 1.1 - 0.12 * i.abs() };
-        // It starts inside the palm.
+    // Digits from the outer edge (-1) to the thumb (1), which lies towards the body and a little ahead. Everything
+    // sideways goes through `s`, so that the left hand mirrors the right.
+    for inner in [-1_f32, 0., 1.] {
+        let (x, y) = (wx + 5. + 1.8 * inner, wy + 5.);
+        let l = if inner > 0. { 0.82 } else { 1.1 + 0.12 * inner };
+        // Sideways at `t` along the digit (0 knuckle, 1 claw): the digits spread, and the hand turns in slightly.
+        let z = |t: f32| wz - s * (inner * (3.4 + 2.4 * t) + 1.6 * t);
+        // It starts inside the palm, carries on the forearm's line and curls down.
         let finger = [
-            [x - 3., y - 3., wz + 1.6 * i, 0., 0.],
-            [x + 1., y + 2.5, z, 2.7, 2.4],
-            [x + 4. * l, y + 9. * l, z, 1.7, 1.65],
-            [x + 4.9 * l, y + 13. * l, z, 2.4, 2.1],
-            [x + 4.2 * l, y + 18. * l, z, 2.05, 1.8],
-            [x + 3.5 * l, y + 20. * l, z, 0., 0.],
+            [x - 3., y - 3., wz - s * 1.6 * inner, 0., 0.],
+            [x + 2., y + 1.5, z(0.), 2.7, 2.4],
+            [x + 8. * l, y + 6. * l, z(0.3), 1.75, 1.65],
+            [x + 11.2 * l, y + 9.8 * l, z(0.5), 2.4, 2.1],
+            [x + 13. * l, y + 15. * l, z(0.72), 2.05, 1.8],
+            [x + 13.3 * l, y + 17. * l, z(0.78), 0., 0.],
         ];
         skin_loft(m, &finger, 6, 12);
         scutes(m, detail, &finger, (1.3, 3.8), 3);
         let claw_path = [
-            [x + 4.2 * l, y + 15.5 * l, z, 0., 0.],
-            [x + 4.3 * l, y + 18.8 * l, z, 1.75, 1.35],
-            [x + 3.6 * l, y + 23.5 * l, z, 1.45, 1.05],
-            [x + 1.4 * l, y + 27. * l, z, 0.8, 0.55],
-            [x - 2. * l, y + 28. * l, z, 0., 0.],
+            [x + 12.6 * l, y + 12.6 * l, z(0.64), 0., 0.],
+            [x + 13.2 * l, y + 15.8 * l, z(0.74), 1.75, 1.35],
+            [x + 13.2 * l, y + 20.6 * l, z(0.86), 1.45, 1.05],
+            [x + 11.4 * l, y + 24.6 * l, z(0.95), 0.8, 0.55],
+            [x + 8.4 * l, y + 26.4 * l, z(1.), 0., 0.],
         ];
         claw(m, &claw_path, HAND_HORN, 1.25);
     }
@@ -1960,6 +1962,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The two hands are mirror images: digits that lean the same way on both sides look broken.
+    #[test]
+    fn the_hands_mirror_each_other() {
+        let points = |s: f32| {
+            let mut m = Mesh::default();
+            hand(&mut m, LOW, s, [380., 270., s * 36., 5., 5.]);
+            m.vertices.iter().map(|v| Vec3::from(v.pos)).collect::<Vec<_>>()
+        };
+        let (left, right) = (points(1.), points(-1.));
+        assert_eq!(left.len(), right.len());
+        let far = |from: &[Vec3], to: &[Vec3]| {
+            from.iter()
+                .map(|p| to.iter().map(|q| p.distance(vec3(q.x, q.y, -q.z))).fold(f32::MAX, f32::min))
+                .fold(0., f32::max)
+        };
+        // Rings are sampled the same way round on both sides, so the vertices need not match exactly.
+        let off = far(&left, &right).max(far(&right, &left));
+        assert!(off < 0.012, "the hands differ by {off} m");
     }
 
     #[test]

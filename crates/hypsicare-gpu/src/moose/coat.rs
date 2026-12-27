@@ -1,6 +1,6 @@
-//! Deterministic strand generation on the feathers' outer faces. Guard barbs fray the vane's edge, most of
-//! the underfur lies flush along the painted barbs and the rest is down at the feather's base. All follow the
-//! displacement of their nearest guide hairs.
+//! Deterministic strand generation on the feathers' outer faces. Guard barbs fray the vane's edge, two fifths of
+//! the underfur lies flush along the painted barbs and the rest is plush: long soft strands that stand off the
+//! feathers, lean together in tufts and give the coat its depth. All follow their nearest guide hairs.
 //!
 //! # Memory model
 //!
@@ -40,7 +40,7 @@ pub struct Root {
     pub col_tip: u32,
     /// Per-strand random seed.
     pub seed: u32,
-    /// Bit 0: underfur. Bit 1: down. Bit 2: [`FLAG_FREE`]. Bits 3..7: the feather's merge ([`merge_bits`]).
+    /// Bit 0: underfur. Bit 1: plush. Bit 2: [`FLAG_FREE`]. Bits 3..7: the feather's merge ([`merge_bits`]).
     /// Bits 8..15: the feather's seed. Bits 16..31: the vane's normal (body frame, octahedral, two snorm8).
     pub flags: u32,
     /// Primary guide index.
@@ -56,7 +56,7 @@ pub struct Root {
 
 /// Flag bit: underfur strand.
 pub const FLAG_UNDERFUR: u32 = 1;
-/// Flag bit: a downy underfur strand, crimped and standing off the vane.
+/// Flag bit: a plush underfur strand, long and soft, standing off the vane. It moves with the guides like a guard.
 pub const FLAG_DOWN: u32 = 2;
 /// Root flag of a guard barb on a free-standing quill: its fringe shows from behind, so it is never skipped as
 /// facing away.
@@ -225,21 +225,76 @@ const TIP_HALF_WIDTH: f32 = 0.02 * PLUME_SCALE_MIN;
 const GUARD_LEN: (f32, f32) = (0.0121, 0.044);
 /// Lengths of the flush underfur barbs (m).
 const FLUSH_LEN: (f32, f32) = (0.0041, 0.0245);
-/// Lengths of the down (m) and its lift along the normal: short and low, so that it does not reach through the
-/// feathers lying over it, where it would show as specks.
-const DOWN_LEN: (f32, f32) = (0.0041, 0.008);
-const DOWN_LIFT: f32 = 0.35;
-/// Down grows below this position along the shaft.
-const DOWN_U: f32 = 0.3;
-/// Down grows only where the vane is at least this open (exposure above its floor, 0..1).
-const DOWN_OPEN: f32 = 0.6;
-/// One underfur strand in this many is down.
-const DOWN_EVERY: u64 = 5;
+/// Lengths of the plush (m): the least and the most. In between it follows the feather's half width, so the face
+/// stays velvety and the body deep.
+const PLUSH_LEN: (f32, f32) = (0.010, 0.062);
+/// How far plush stands up along the normal, on feathers that read by themselves and on merged ones.
+const PLUSH_LIFT: [f32; 2] = [0.16, 0.50];
+/// Its length on feathers that read by themselves, as a share of that on merged ones: scapulars, quills and crest
+/// keep their shape under it.
+const PLUSH_LOOSE: f32 = 0.3;
+/// Plush grows only where the vane is at least this open (exposure above its floor, 0..1): under the row above it
+/// would poke through as specks.
+const PLUSH_OPEN: f32 = 0.25;
+/// Of every `PLUSH_OF.1` underfur strands, `PLUSH_OF.0` are plush.
+const PLUSH_OF: (u64, u64) = (3, 5);
+/// Edge of the cells (m) whose plush leans together into a tuft, and how far towards the tuft's middle.
+const TUFT_CELL: f32 = 0.030;
+const TUFT_PULL: f32 = 0.75;
+/// Each tuft's own length and lift, as factors, so that the outline breaks into locks of unlike reach.
+const TUFT_LEN: (f32, f32) = (0.55, 1.5);
+const TUFT_LIFT: (f32, f32) = (0.5, 1.6);
+/// One plush strand in this many is a wisp that runs on past its tuft, this much longer.
+const WISP_OF: u32 = 24;
+const WISP_LEN: f32 = 1.65;
+/// Width (m) of a plush strand at [`PLUSH_REF`] strands of the whole coat. Thinner coats get wider strands and
+/// denser ones finer, by the square root of the count: that evens out much of the difference in fullness, and a
+/// denser coat still looks deeper.
+const PLUSH_WIDTH: f32 = 1.1e-3;
+const PLUSH_REF: f32 = 600_000.0;
+
+/// The width (m) of a plush strand in a coat of `total` strands.
+pub(super) fn plush_width(total: u64) -> f32 {
+    (PLUSH_WIDTH * (PLUSH_REF / total.max(1) as f32).sqrt()).clamp(0.20e-3, 4.5e-3)
+}
+
+/// A lock of plush: the strands rooted in one cell.
+struct Tuft {
+    /// Where they lean to.
+    centre: Vec3,
+    /// Factors on their length and lift.
+    len: f32,
+    lift: f32,
+}
+
+/// The tuft that a point belongs to: of the eight cells around it, the one whose middle is nearest. The middles are
+/// scattered within their cells, so that the locks do not line up in rows.
+fn tuft(p: Vec3) -> Tuft {
+    let base = (p / TUFT_CELL - 0.5).floor();
+    let cell_at = |k: u8| {
+        let cell = base + Vec3::new(f32::from(k & 1), f32::from(k >> 1 & 1), f32::from(k >> 2));
+        let [x, y, z] = cell.to_array().map(|c| c as i32 as u32 as u64);
+        let mut rng = Pcg32::for_item(MASTER_SEED, POP_TUFT, x | y << 21 | z << 42);
+        let centre = (cell + Vec3::new(rng.next_f32(), rng.next_f32(), rng.next_f32())) * TUFT_CELL;
+        (centre, rng)
+    };
+    let mut near = cell_at(0);
+    for k in 1..8 {
+        let next = cell_at(k);
+        if next.0.distance_squared(p) < near.0.distance_squared(p) {
+            near = next;
+        }
+    }
+    let (centre, mut rng) = near;
+    Tuft { centre, len: rng.range(TUFT_LEN.0, TUFT_LEN.1), lift: rng.range(TUFT_LIFT.0, TUFT_LIFT.1) }
+}
+
 /// Spacing of the clumps painted by `fs_mesh`: one clump per 2.4 barbs.
 pub(super) const CLUMP_PHASE: f32 = 0.4167;
 
 const POP_GUARD: u64 = 1;
 const POP_UNDER: u64 = 2;
+const POP_TUFT: u64 = 3;
 
 fn snorm8(x: f32) -> u32 {
     u32::from(((x.clamp(-1.0, 1.0) * 127.0).round() as i8) as u8)
@@ -585,7 +640,7 @@ pub struct CoatGenerator {
     /// Cumulative weights of the three placements.
     guard_cdf: Vec<f64>,
     flush_cdf: Vec<f64>,
-    down_cdf: Vec<f64>,
+    plush_cdf: Vec<f64>,
     guides: Vec<Root>,
     grid: GuideGrid,
     stride: u64,
@@ -638,7 +693,7 @@ impl CoatGenerator {
         let mut me = Self {
             guard_cdf: Vec::new(),
             flush_cdf: Vec::new(),
-            down_cdf: Vec::new(),
+            plush_cdf: Vec::new(),
             frames,
             spec,
             colors: body
@@ -680,7 +735,7 @@ impl CoatGenerator {
 
     /// Fills the three placement tables. Returns the area that grows guard strands.
     fn weigh(&mut self) -> f64 {
-        let (mut guard, mut flush, mut down, mut grown) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (mut guard, mut flush, mut plush, mut grown) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for (t, &tri) in self.tris.iter().enumerate() {
             let area = self.cdf[t] - if t == 0 { 0.0 } else { self.cdf[t - 1] };
             let at = self.sample_at(t, tri, [1.0 / 3.0; 3]);
@@ -697,14 +752,12 @@ impl CoatGenerator {
                 grown += area;
             }
             flush += weight;
-            // Down only where the base of the feather lies open: under the row above it would poke through as
-            // specks.
-            if at.u < DOWN_U && open > DOWN_OPEN {
-                down += weight;
+            if open > PLUSH_OPEN {
+                plush += weight;
             }
             self.guard_cdf.push(guard);
             self.flush_cdf.push(flush);
-            self.down_cdf.push(down);
+            self.plush_cdf.push(plush);
         }
         grown
     }
@@ -819,32 +872,58 @@ impl CoatGenerator {
         r.guide_w = if g0 == g1 { 1.0 } else { b / (a + b) };
     }
 
-    /// Underfur strand `j`: a barb lying on the vane or, every fifth, down at the feather's base.
+    /// Underfur strand `j`: a barb lying on the vane or, [`PLUSH_OF`] times, a plush strand standing off it.
     #[must_use]
     pub fn under_root(&self, j: u64) -> Root {
         let mut rng = Pcg32::for_item(self.spec.seed, POP_UNDER, j);
         let count = self.spec.under_count().max(1);
-        let downs = count / DOWN_EVERY;
-        let down = j % DOWN_EVERY == DOWN_EVERY - 1
-            && j / DOWN_EVERY < downs
-            && self.down_cdf.last().is_some_and(|&w| w > 0.0);
-        let at = if down {
-            self.sample_surface(&self.down_cdf, &mut rng, j / DOWN_EVERY, downs)
-        } else {
-            self.sample_surface(&self.flush_cdf, &mut rng, j - j / DOWN_EVERY, count - downs)
-        };
+        let (share, of) = PLUSH_OF;
+        let grows = self.plush_cdf.last().is_some_and(|&w| w > 0.0);
+        let blocks = if grows { count / of } else { 0 };
+        let (block, k) = (j / of, j % of);
+        if block < blocks && k < share {
+            return self.plush_root(&mut rng, block * share + k, blocks * share);
+        }
+        let i = j - (block * share + if block < blocks { share } else { 0 }).min(blocks * share);
+        let at = self.sample_surface(&self.flush_cdf, &mut rng, i, count - blocks * share);
         let barb = at.painted_barb();
         let path = at.barb_path(barb);
-        let (lo, hi) = if down { DOWN_LEN } else { FLUSH_LEN };
-        let len = path.edge_distance().clamp(lo, hi);
+        let len = path.edge_distance().clamp(FLUSH_LEN.0, FLUSH_LEN.1);
         let mut r = at.root(path.at(len), rng.range(0.94, 1.06));
         self.assign_guides(&mut r, Some(u32::from(at.frame.seed)));
         r.len = len;
-        // The vertex shader lifts the flush barbs a little off the vane; the down stands off it by itself.
-        r.dir = if down { (barb + at.n * DOWN_LIFT).normalize_or(at.n).into() } else { barb.into() };
-        r.bend = if down { 0.06 } else { 0.02 };
+        // The vertex shader lifts it a little off the vane.
+        r.dir = barb.into();
+        r.bend = 0.02;
         r.seed = rng.next_u32();
-        r.flags |= if down { FLAG_UNDERFUR | FLAG_DOWN } else { FLAG_UNDERFUR };
+        r.flags |= FLAG_UNDERFUR;
+        r
+    }
+
+    /// Plush strand `i` of `count`: it sweeps along the feather, stands off it and leans into its tuft.
+    fn plush_root(&self, rng: &mut Pcg32, i: u64, count: u64) -> Root {
+        let at = self.sample_surface(&self.plush_cdf, rng, i, count);
+        // 0 on feathers that read by themselves, 1 on merged ones.
+        let soft = ((at.frame.merge - 0.40) / 0.15).clamp(0.0, 1.0);
+        let full = (1.15 * at.frame.half_width + 0.008) * (PLUSH_LOOSE + (1.0 - PLUSH_LOOSE) * soft);
+        let lock = tuft(at.pos);
+        let wisp = if rng.next_u32().is_multiple_of(WISP_OF) { WISP_LEN } else { 1.0 };
+        // Only merged feathers break into unlike locks: the others keep their shape.
+        let own_len = 1.0 + (lock.len - 1.0) * (0.3 + 0.7 * soft);
+        let len = (full * own_len * wisp * rng.range(0.8, 1.1)).clamp(PLUSH_LEN.0, PLUSH_LEN.1);
+        let lift = (PLUSH_LIFT[0] + (PLUSH_LIFT[1] - PLUSH_LIFT[0]) * soft) * lock.lift * rng.range(0.8, 1.2);
+        let spread = at.outward() * (0.30 * at.x.abs() + rng.range(-0.18, 0.18));
+        let dir = (at.frame.shaft + spread + at.n * lift).normalize_or(at.n);
+        let end_u = (at.u + 0.35).min(1.0);
+        let mut r = at.root((end_u, at.x.abs().min(1.0)), rng.range(0.86, 1.14));
+        self.assign_guides(&mut r, Some(u32::from(at.frame.seed)));
+        let to_tuft = (lock.centre - at.pos).reject_from_normalized(at.n);
+        r.clump |= pack_clump(to_tuft * (TUFT_PULL * (len / TUFT_CELL).min(1.0)));
+        r.dir = dir.into();
+        r.len = len;
+        r.bend = rng.range(0.10, 0.22);
+        r.seed = rng.next_u32();
+        r.flags |= FLAG_UNDERFUR | FLAG_DOWN;
         r
     }
 

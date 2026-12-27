@@ -415,6 +415,14 @@ impl MooseBenchView {
                 ratio * 100.0
             ));
         }
+        let adapter_kind = match self.adapter.value() {
+            Some(Reading::Value(a)) => Some(a.device_type.as_str()),
+            _ => None,
+        };
+        if let Some(warning) = heavy_load_warning(req.mode, &self.settings.quality, adapter_kind) {
+            summary.push('\n');
+            summary.push_str(warning);
+        }
         summary.push_str("\nNo password prompt follows; Hypsicare changes nothing on the system.");
         ctx.confirm(ConfirmRequest {
             id: CONFIRM_RUN.to_string(),
@@ -1487,6 +1495,26 @@ fn adapter_row(ui: &mut Ui, t: &theme::Tokens, name: &str, value: impl FnOnce(&m
     });
 }
 
+/// From this size on (8K) one frame can take longer than a driver waits before it resets the GPU.
+const HEAVY_FROM: (u32, u32) = (7680, 4320);
+
+/// What the confirmation adds for a run that renders at [`HEAVY_FROM`] or larger on an adapter of `device_type`
+/// (`None` when it is unknown, which gets the stronger words). The integrity pass renders its own small frame.
+fn heavy_load_warning(
+    mode: Mode,
+    q: &hypsicare_gpu::moose::settings::QualitySettings,
+    device_type: Option<&str>,
+) -> Option<&'static str> {
+    if mode == Mode::Integrity || q.width < HEAVY_FROM.0 || q.height < HEAVY_FROM.1 {
+        return None;
+    }
+    Some(if device_type == Some("DiscreteGpu") {
+        "Warning: 8K is a very heavy load, meant for strong graphics cards."
+    } else {
+        "Warning: at 8K one frame may take so long on this adapter that the driver resets the GPU, which can end the desktop session. Save your work first."
+    })
+}
+
 /// The kind of an adapter in words, from wgpu's name for it.
 fn adapter_kind(device_type: &str) -> &str {
     match device_type {
@@ -1930,6 +1958,7 @@ fn split_columns(avail: egui::Rect, column_w: f32) -> (egui::Rect, egui::Rect) {
 mod tests {
     use super::*;
     use egui_kittest::kittest::{By, NodeT, Queryable};
+    use hypsicare_gpu::moose::settings::BenchPreset;
     use tap::FrameSample;
 
     fn samples(n: usize, ms: impl Fn(usize) -> f64) -> Vec<FrameSample> {
@@ -2005,6 +2034,101 @@ mod tests {
         let unknown = show_vram(20 << 30, Reading::Unavailable(Missing::unsupported("no VRAM size")));
         assert!(unknown.contains("not known"), "{unknown}");
         assert!(!unknown.contains("Warning"), "an unknown total must not warn: {unknown}");
+    }
+
+    /// The demo backend on an adapter of another kind; `None`: the adapter cannot be read.
+    struct AdapterOfKind(Option<&'static str>, demo::DemoBackend);
+
+    impl MooseBackend for AdapterOfKind {
+        fn label(&self) -> &'static str {
+            self.1.label()
+        }
+        fn synthetic(&self) -> bool {
+            true
+        }
+        fn adapter(&self) -> Reading<AdapterFacts> {
+            let Some(kind) = self.0 else { return Reading::Unavailable(Missing::unsupported("no adapter")) };
+            match self.1.adapter() {
+                Reading::Value(a) => Reading::Value(AdapterFacts { device_type: kind.to_string(), ..a }),
+                other => other,
+            }
+        }
+        fn blocked(&self) -> Option<Missing> {
+            None
+        }
+        fn prepare(&self, req: &RunRequest, tap: Arc<RunTap>) -> Result<backend::PreparedRun, Missing> {
+            self.1.prepare(req, tap)
+        }
+    }
+
+    /// The confirmation that Run opens in a 480x480 window, its buttons checked to be inside it.
+    fn confirmation(kind: Option<&'static str>, preset: BenchPreset, mode: Mode) -> String {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = hypsicare_core::Paths::under(dir.path());
+        let mut state = crate::state::AppState::new(paths.clone(), crate::state::Settings::load(&paths));
+        state.theme = Theme::dark();
+        let clock = crate::services::demo::ManualClock::new(1_000_000);
+        let parts = crate::services::ServiceParts::demo(clock.as_clock());
+        let mut services = crate::services::Services::new(parts, std::time::Duration::from_secs(1), None);
+        let mut view = MooseBenchView::with_backend(Arc::new(AdapterOfKind(kind, demo::DemoBackend::default())));
+        view.settings.choose(PresetChoice::Preset(preset));
+        view.settings.mode = mode;
+        let summary = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let seen = summary.clone();
+        let mut asked = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(480.0, 480.0)).build_ui(move |ui| {
+            let _keep = &dir;
+            state.theme.apply(ui.ctx());
+            services.pump();
+            let mut ctx = ViewCtx::new(&mut state, &mut services);
+            if !view.shown {
+                view.on_show(&mut ctx);
+            }
+            view.poll(&mut ctx);
+            let looked_up = view.adapter.value().is_some();
+            if !asked && looked_up {
+                asked = true;
+                view.ask(&mut ctx);
+                seen.replace(ctx.state.confirm.pending().expect("a confirmation").summary.clone());
+            }
+            crate::widgets::confirm::confirm_dialog(ui.ctx(), &mut state.confirm);
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while summary.borrow().is_empty() {
+            assert!(std::time::Instant::now() < end, "the adapter lookup did not finish");
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(4);
+        let window = h.ctx.content_rect();
+        let start = match mode {
+            Mode::Benchmark => "Start benchmark",
+            Mode::Stress => "Start stress test",
+            Mode::Integrity => "Start integrity pass",
+        };
+        for label in [start, "Cancel"] {
+            let r = h.get_by_role_and_label(egui::Role::Button, label).rect();
+            assert!(window.contains_rect(r), "{label}: {r:?} outside {window:?}");
+        }
+        summary.take()
+    }
+
+    #[test]
+    fn an_8k_run_is_warned_about_before_it_starts() {
+        const STRONG: &str = "the driver resets the GPU, which can end the desktop session. Save your work first.";
+        const SHORT: &str = "Warning: 8K is a very heavy load, meant for strong graphics cards.";
+        for mode in [Mode::Benchmark, Mode::Stress] {
+            for kind in [Some("IntegratedGpu"), Some("Cpu"), None] {
+                let text = confirmation(kind, BenchPreset::Colossus, mode);
+                assert!(text.contains(STRONG) && !text.contains(SHORT), "{kind:?}: {text}");
+            }
+            let text = confirmation(Some("DiscreteGpu"), BenchPreset::Colossus, mode);
+            assert!(text.contains(SHORT) && !text.contains(STRONG), "{text}");
+        }
+        for (preset, mode) in [(BenchPreset::Monarch, Mode::Benchmark), (BenchPreset::Colossus, Mode::Integrity)] {
+            let text = confirmation(Some("IntegratedGpu"), preset, mode);
+            assert!(!text.contains("8K is a") && !text.contains(STRONG), "{preset:?} {mode:?}: {text}");
+        }
     }
 
     #[test]
