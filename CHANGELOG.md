@@ -31,7 +31,7 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - Graph time axes relative to now stay still and end at "now".
 - Screens now share one look: the same page header, **Refresh** for reading again (was also "Rescan" and "Re-scan"),
   and the same "Reading ..." line while something loads.
-- Moose Bench is now Hypsi Bench. Both the preview and timed runs show a feathered Hypsilophodon with 5,110 separate
+- Moose Bench is now Hypsi Bench. Both the preview and timed runs show a feathered Hypsilophodon with 5,240 separate
   feathers, a gold crest, a cream throat and green plumage. It is a different GPU workload, so do not compare scores
   with 0.1.0 or with earlier development builds.
 - Hypsi can be grabbed at any time, also during timed and stress runs: drag to turn, `Shift` and drag to move, `Ctrl` and
@@ -43,7 +43,7 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
   blue as the animal turns, and feathers have a soft silky sheen.
 - The Hypsi Bench floor shows a clearer reflection of the feet and belly, which fades with height.
 - The eyes of Hypsi Bench have a wet surface with catch lights, and its beak and claws are glossier.
-- Results from before these changes are from another scene revision (the scene revision is now 2), so they are not
+- Results from before these changes are from another scene revision (the scene revision is now 3), so they are not
   compared with new results.
 - The live preview of Hypsi Bench is drawn at 1280 x 720 or more on a discrete graphics card (before: 640 x 360).
 - Live Events keeps the newest entries when there are more than it can show, and says which part is missing.
@@ -60,6 +60,9 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - Overview cards say what their big figure is: used (Memory and VRAM), busy time (Disk) or download (Network).
 - Processes leaves out columns that this computer has no source for, and names the columns it hides at the current
   width.
+- Hypsi Bench's animal is more detailed: lidded eyes with a wet iris set back behind the cornea, grooved claws, pebbled
+  skin, broad scales on the shanks and toes, a hooked beak with nostrils, small cream brow feathers, and feathers with
+  more contrast and finer barbs. The scene is now revision 3.
 - Hardware labels each PCIe link as `full link`, `slot limit` or `degraded`.
 - Stability keeps its Start button and the sentence beside it in a foot below the setup.
 - OS stability has a group for findings with no earlier boot to compare with.

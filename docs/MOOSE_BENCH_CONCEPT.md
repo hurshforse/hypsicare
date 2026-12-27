@@ -9,14 +9,14 @@ and the same settings give the same picture.
 
 ## The animal
 
-* 5,110 separate feathers at every mesh quality over a skin: small overlapping contour feathers with blunt,
+* 5,240 separate feathers at every mesh quality over a skin: small overlapping contour feathers with blunt,
   merged tips on the body, neck and head; longer pointed scapulars and wing feathers with light tips; fan feathers
   a little lighter towards the tip and tail quills a little lighter along the ridge; gold shoulder patches and
   crest; a bright green cheek under a teal crown; a cream throat and belly.
-* Beak, claws, toe scales, brows, eyes and lids are solid meshes. The beak and claws have a horn gloss, the eyes a
-  wet cornea with catch lights. Green plumage shifts colour with the way each feather faces the light, gold feathers
-  carry a soft silky band, and the floor mirrors the feet and belly, fading with height. Details are in
-  [SHADERS.md](SHADERS.md).
+* Beak, claws, scaled skin, toe scutes, eyes and lids are solid meshes; the brow is small cream feathers. The beak
+  and claws have a horn gloss, the eyes a wet cornea over an iris at depth, with catch lights. Green plumage shifts
+  colour with the way each feather faces the light, gold feathers carry a soft silky band, and the floor mirrors the
+  feet and belly, fading with height. Details are in [SHADERS.md](SHADERS.md).
 * Barb strands lie on the feathers and fray their edges. A quarter are guard barbs, three quarters underfur.
   The pixel shader adds finer barbs, clumps, a shaft and a little splitting on each vane.
 

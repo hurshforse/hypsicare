@@ -21,6 +21,7 @@ pub struct Vertex {
     /// Position (m).
     pub pos: [f32; 3],
     /// Base colour, linear RGBA8 packed little-endian (`r | g << 8 | b << 16 | a << 24`).
+    /// On the mascot's claws, beak, scaled skin and scutes `a` runs from 0 at the part's root to 1 at its tip.
     pub color: u32,
     /// Unit normal.
     pub normal: [f32; 3],
@@ -29,9 +30,11 @@ pub struct Vertex {
     pub attr: f32,
     /// Feathers: shaft direction in the body frame, `Snorm8x4`; the `w` byte holds the
     /// free-quill and blunt-tip bits and the merge value (`coat::pack_vane`).
-    /// Eye balls: the gaze axis. Zero otherwise.
+    /// Eye balls: the gaze axis. Claws, beak, scaled skin and scutes: the direction of the part's centre line,
+    /// root to tip. Zero otherwise.
     pub shaft: u32,
-    /// Feathers: seed, barb count, cover and half width / `PLUME_WIDTH_UNIT`, `Unorm8x4`. Zero otherwise.
+    /// Feathers: seed, barb count, cover and half width / `PLUME_WIDTH_UNIT`, `Unorm8x4`.
+    /// Mascot solids: byte 0 is the part id (1 claw, 2 scaled skin, 3 beak, 4 scute). Zero otherwise.
     pub plume: u32,
 }
 

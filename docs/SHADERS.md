@@ -25,8 +25,9 @@ merge shading), so that each is written once, in Rust.
 
 ## Hypsi Bench
 
-The animal is a few closed triangle meshes: a skin, several thousand feathers (5,110 at every mesh quality)
-and solid parts (beak, claws, eyes, lids). Barb strands lie on the feathers and fray their edges. Figures for
+The animal is a few closed triangle meshes: a skin, several thousand feathers (5,240 at every mesh quality)
+and solid parts (beak, claws, scaled skin, scutes, eyes, lids). The brow is small cream feathers. Barb strands lie
+on the feathers and fray their edges. Figures for
 each preset are in [MOOSE_BENCH_CONCEPT.md](MOOSE_BENCH_CONCEPT.md).
 
 ### Frame structure
@@ -64,10 +65,13 @@ lets the same vertex code serve the camera, the mirrored camera and the lights.
 ### Vertex format
 
 40 bytes a vertex: position (3 floats), colour (RGBA8: sqrt-encoded pigment; on feathers alpha is the position
-across the vane), normal (3 floats), `attr` (float: 1 + position along the shaft on feathers; below that it
+across the vane, on claws, beak, scaled skin and scutes the position from root (0) to tip (1)),
+normal (3 floats), `attr` (float: 1 + position along the shaft on feathers; below that it
 marks horn for the gloss: 0.25 on beak and claws, 0.15 on scaled skin, 0 on everything else), `shaft` (Snorm8x4: on
 feathers the shaft direction, the fourth byte packing a free-quill bit, a blunt-tip bit and a five-bit merge value;
-on the eye balls the gaze axis) and `plume` (Unorm8x4: seed, barb count, hidden fraction, half width).
+on the eye balls the gaze axis, on claws, beak, scaled skin and scutes the direction of the part's centre line,
+root to tip) and `plume` (Unorm8x4: seed, barb count, hidden fraction, half width). On solid parts byte 0 of
+`plume` is the part id instead: 0 plain, 1 claw, 2 scaled skin, 3 beak, 4 scute.
 
 The merge value says how far a feather melts into its neighbours (body contour feathers high, flight and tail
 feathers low). It sets how strong the root-to-tip brightness, pale edge, overlap shade and midrib crease are.
@@ -96,6 +100,8 @@ two-octave helical crimp. The colour is sqrt-encoded RGBA8 (`dec_color` squares 
   rectangular highlight (closest point of the rectangle to the reflection ray, widened GGX lobe).
 * `plume_exposure`, `plume_pigment`, `plume_merge`: the shade under the row in front, and the colour along and
   across a vane. Feathers and strands use the same functions, so a barb matches the vane under it.
+  `plume_pigment` also darkens a soft band before the tip and adds a fine pale lace on the edge, but only on
+  feathers that read by themselves (merge value low).
 * `plume_life`: from a feather's seed, small differences in brightness, sheen colour and gloss, fading out on
   merged plumage. Vane and barbs share it.
 * `plume_light`, shared by feathers and strands: a sky-coloured room light (warmer on pale and gold feathers),
@@ -104,6 +110,7 @@ two-octave helical crimp. The colour is sqrt-encoded RGBA8 (`dec_color` squares 
   (`plume_iris`: emerald, teal, blue, a hint of violet), by which way the surface turns more than by the eye,
   and its body colour follows faintly; gold has a warm satin, cream a pearly one. The key adds a tight, pale
   highlight along the barbs. A cast shadow leaves at least half of a direct light.
+* `to_body`: back from the world to the body frame, so that a pattern stays on the animal as it turns.
 * `studio` (backdrop colour) and `film`: a filmic curve applied to the brightest channel, so hue is kept below
   the shoulder and highlights go to white above it.
 * References: Karis, "Real Shading in Unreal Engine 4" (2013) for the representative-point method and GGX;
@@ -139,14 +146,26 @@ Barb strands as camera-facing ribbons.
 Meshes, floor, backdrop and tonemap.
 
 * `vs_mesh` / `fs_mesh`: feathers (`attr` of 1 or more) get barbs and clumps from their coordinates, faded by screen
-  derivatives where they cannot be resolved, a shaft, a few slits, the merge shading and `plume_light`. In the
-  main pass, where alpha-to-coverage works, the vane's edge frays over its last millimetres (plumage mesh only;
-  where the fray would be about a pixel the geometry's edge is kept). Undersides are 25 % darker. The shaft of a
-  large feather catches a fine line of light, and gold feathers carry a soft band that slides as the animal
-  turns. Skin and solid parts use a plain diffuse and rectangular-light highlight with a teal rim; horn and lids
-  also mirror a simple model of the room (`gloss`). The eyes (`eye_light`) have an iris with a dark rim and a
-  lit lower half under a wet cornea with sharp catch lights of the key and the fill. On skin, horn and lids the
-  reflection pass leaves out highlights, rim and gloss.
+  derivatives where they cannot be resolved, a shaft, a few slits, the merge shading and `plume_light`. Barb
+  contrast is stronger, with a finer barbule pattern; the shaft is a rounded rod, light along its centre with a
+  thin groove either side. In the main pass, where alpha-to-coverage works, the vane's edge frays over its last
+  millimetres (plumage mesh only; where the fray would be about a pixel the geometry's edge is kept). Undersides
+  are 25 % darker. The shaft of a large feather catches a fine line of light, and gold feathers carry a soft band
+  that slides as the animal turns. Every fine pattern fades by its pixel footprint, so most of it shows only zoomed
+  in or at high resolution.
+* `part_look` (`surface.wgsl`): solid parts are shaded by the part id in `plume` byte 0 (see the vertex format),
+  with the root-to-tip position from colour alpha and the centre-line tangent from `shaft`. Claws: curved horn with
+  fine lengthwise grooves, growth bands near the root, a dark crescent where the horn leaves the skin, a highlight
+  stretched along the claw, and warm light through thin tips. Scaled skin: pebbled cells, each a small dome, with
+  darker creases and some hue variation. Scutes: broad overlapping shields with growth lines, darker towards the
+  root and a worn pale edge at the tip. Beak: faint curved growth lines, darker towards the tip and along the
+  lower edge. Part 0 keeps the plain shading: a diffuse and rectangular-light highlight with a teal rim. Parts with
+  a gloss (`gloss`) mirror a simple model of the room.
+* Eyes (`eye_light`): a wet cornea refracts the view ray onto an iris that sits at depth behind it, with fibres, a
+  collarette and a dark limbal ring. The upper lid's shadow lies over the ball, a wet line marks where it meets the
+  lower lid, and sharp catch lights of the key and the fill sit on the cornea. The lids (`lid`) wrap the ball, and
+  bare pebbled skin lies round them, darker next to the lid.
+* On skin, horn and lids the reflection pass leaves out highlights, rim and gloss.
 * `vs_mesh_shadow`: position only.
 * `vs_floor` / `fs_floor`: a shadow catcher that starts from the backdrop colour, so that no horizon shows. It
   adds a teal pool, a broad cool glow of the soft boxes, a soft key-light shadow near the turntable, contact

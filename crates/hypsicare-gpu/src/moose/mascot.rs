@@ -48,6 +48,17 @@ const BEAK: u32 = 0x8d7f70;
 const HORN: f32 = 0.25;
 /// The scaled skin of shanks, toes and fingers: a little of the same.
 const SCALED: f32 = 0.15;
+/// Part ids in byte 0 of a solid's `plume`, for `surface.wgsl`; 0 is plain.
+const CLAW: u32 = 1;
+const SKIN_SCALES: u32 = 2;
+const BILL: u32 = 3;
+const SCUTE: u32 = 4;
+/// Claw horn from root to tip, on the feet and on the darker hands.
+const FOOT_HORN: (u32, u32) = (0x8a7763, 0x3a312b);
+const HAND_HORN: (u32, u32) = (0x7a6a5a, 0x2e2723);
+/// The eyeball's centre in logo coordinates (at `z > 0`) and its radius.
+const EYE: Vec3 = vec3(392.6, 77.2, 9.9);
+const EYE_RADIUS: f32 = 8.4;
 /// The light green that the tips of the scapulars, wing, tail and fan run towards, so that the layers separate.
 const TIP_LIGHT: u32 = 0x56a86c;
 /// The cheek patch and the crown.
@@ -81,6 +92,7 @@ const T_GOLD: u64 = 0x14;
 const T_HEAD: u64 = 0x20;
 const T_CHIN: u64 = 0x21;
 const T_EYE: u64 = 0x23;
+const T_BROW: u64 = 0x24;
 const T_THIGH: u64 = 0x30;
 const T_ARM: u64 = 0x32;
 const T_TAIL: u64 = 0x40;
@@ -240,6 +252,18 @@ fn surface(m: &mut Mesh, sides: usize, closed: bool, points: &[(Vec3, Vec3)]) {
 
 /// A tube along `path` with `rows` rings per control span. `paint` takes `u` and `cos v`.
 fn loft(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, paint: impl Fn(f32, f32) -> Vec3) {
+    warped_loft(m, path, rows, sides, |p| p, paint);
+}
+
+/// [`loft`] with every point moved by `warp` before the normals are taken.
+fn warped_loft(
+    m: &mut Mesh,
+    path: &[Section],
+    rows: usize,
+    sides: usize,
+    warp: impl Fn(Vec3) -> Vec3,
+    paint: impl Fn(f32, f32) -> Vec3,
+) {
     let n = (path.len() - 1) * rows;
     let mut points = Vec::with_capacity((n + 1) * sides);
     for i in 0..=n {
@@ -247,7 +271,7 @@ fn loft(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, paint: impl F
         let ring = Ring::new(path, u);
         for j in 0..sides {
             let v = TAU * j as f32 / sides as f32;
-            points.push((ring.point(v, 0.), paint(u, v.cos())));
+            points.push((warp(ring.point(v, 0.)), paint(u, v.cos())));
         }
     }
     surface(m, sides, false, &points);
@@ -264,11 +288,79 @@ fn mark(m: &mut Mesh, from: usize, attr: f32) {
     }
 }
 
-/// [`tube`] of horn: a claw.
-fn claw_tube(m: &mut Mesh, path: &[Section], rows: usize, sides: usize, c: u32) {
+/// World unit tangent of a path's centre line.
+fn tangent(path: &[Section], u: f32) -> Vec3 {
+    let [a, b] = [u - 0.01, u + 0.01].map(|t| {
+        let [x, y, z, ..] = section(path, t);
+        world(vec3(x, y, z))
+    });
+    (b - a).normalize_or_zero()
+}
+
+/// The data contract of a solid part with `surface.wgsl`: its id, how far it is from the root (0) to the tip (1),
+/// and the direction of its centre line.
+fn tag(v: &mut Vertex, part: u32, t: f32, along: Vec3) {
+    v.plume = part;
+    v.color = (v.color & 0x00ff_ffff) | (((t.clamp(0., 1.) * 255.).round() as u32) << 24);
+    v.shaft = snorm8x4(along);
+}
+
+/// [`tag`]s the vertices of a [`loft`] that began at `from`.
+fn tag_loft(m: &mut Mesh, from: usize, path: &[Section], rows: usize, sides: usize, part: u32) {
+    for (i, v) in m.vertices[from..].iter_mut().enumerate() {
+        let u = (i / sides) as f32 / rows as f32;
+        tag(v, part, u / (path.len() - 1) as f32, tangent(path, u));
+    }
+}
+
+/// A [`loft`] of scaled skin.
+fn skin_loft(m: &mut Mesh, path: &[Section], rows: usize, sides: usize) {
     let from = m.vertices.len();
-    tube(m, path, rows, sides, c);
+    loft(m, path, rows, sides, scales);
+    mark(m, from, SCALED);
+    tag_loft(m, from, path, rows, sides, SKIN_SCALES);
+}
+
+/// A claw: horn darkening to the tip, with a cuticle round its base where it leaves the digit at `u = emerge`.
+fn claw(m: &mut Mesh, path: &[Section], (root, tip): (u32, u32), emerge: f32) {
+    let (rows, sides) = (8, 16);
+    let from = m.vertices.len();
+    let last = (path.len() - 1) as f32;
+    loft(m, path, rows, sides, |u, _| rgb(root).lerp(rgb(tip), (u / last - 0.2) / 0.7));
     mark(m, from, HORN);
+    tag_loft(m, from, path, rows, sides, CLAW);
+    cuticle(m, path, emerge);
+}
+
+/// A low rounded collar of skin round a claw's base, heavier on the outside of the curve, so that the horn visibly
+/// grows out of it.
+fn cuticle(m: &mut Mesh, path: &[Section], u: f32) {
+    const AROUND: usize = 24;
+    const PROFILE: usize = 10;
+    let ring = Ring::new(path, u);
+    let along = tangent(path, u);
+    let turn = tangent(path, 1.).cross(tangent(path, path.len() as f32 - 1.3)).z;
+    let dorsal = if turn < 0. { PI } else { 0. };
+    let from = m.vertices.len();
+    let mut points = Vec::with_capacity(AROUND * PROFILE);
+    for i in 0..AROUND {
+        let v = TAU * i as f32 / AROUND as f32;
+        let offset = ring.offset(v, 0.);
+        let out = offset.normalize_or_zero();
+        let heavy = 1. + 0.5 * (v - dorsal).cos().max(0.);
+        for j in 0..PROFILE {
+            let (sin, cos) = (TAU * j as f32 / PROFILE as f32).sin_cos();
+            // The skirt towards the digit is the longer, so that no horn shows between the two.
+            let skirt = if sin > 0. { 2.2 } else { 1.1 };
+            let p = offset + out * (heavy * (0.3 * cos - 0.02)) - along * (skirt * heavy * sin);
+            points.push((world(ring.centre) + p * RADIUS, rgb(0x8f7f60)));
+        }
+    }
+    surface(m, PROFILE, true, &points);
+    mark(m, from, SCALED);
+    for v in &mut m.vertices[from..] {
+        tag(v, SKIN_SCALES, 0., along);
+    }
 }
 
 /// Two axes perpendicular to `axis`.
@@ -293,20 +385,70 @@ fn ball(m: &mut Mesh, c: Vec3, r: f32, detail: usize, axis: Vec3, paint: impl Fn
     surface(m, detail, false, &points);
 }
 
-/// An eyelid: an oval ring round `axis`, thicker above.
-fn lid(m: &mut Mesh, centre: Vec3, axis: Vec3, colour: Vec3) {
-    const RINGS: usize = 32;
-    const SIDES: usize = 10;
-    let (e1, e2) = frame(axis);
-    let mut points = Vec::with_capacity(RINGS * SIDES);
-    for i in 0..RINGS {
-        let a = TAU * i as f32 / RINGS as f32;
-        let rad = e1 * (-8.6 * a.cos()) + e2 * (6.9 * a.sin());
-        let out = rad.normalize();
-        let tube = 1.35 * (1. + 0.35 * a.sin());
-        for j in 0..SIDES {
-            let b = -TAU * j as f32 / SIDES as f32;
-            points.push((centre + (rad + out * (tube * b.cos()) + axis * (tube * b.sin())) * RADIUS, colour));
+/// The eyeball's world centre and gaze axis on side `s`.
+fn eye_frame(s: f32) -> (Vec3, Vec3) {
+    (world(EYE * vec3(1., 1., s)), vec3(0.30, 0.10, s).normalize())
+}
+
+/// Where `p` lies from the eyeball on its side: the angle from the gaze axis, and the distance in eyeball radii.
+fn from_eye(p: Vec3) -> (f32, f32) {
+    let (centre, axis) = eye_frame(1f32.copysign(p.z));
+    let d = p - centre;
+    (d.normalize_or_zero().dot(axis).clamp(-1., 1.).acos(), d.length() / (EYE_RADIUS * RADIUS))
+}
+
+/// Hollows the skull's skin into a socket: round each eye it may reach no farther than just under the lid.
+fn socket(p: Vec3) -> Vec3 {
+    let (centre, _) = eye_frame(1f32.copysign(p.z));
+    let (angle, distance) = from_eye(p);
+    let most = curve(angle, &[(0.95, 0.93), (1.08, 0.99), (1.2, 1.08), (1.32, 1.3), (1.45, 1.8)]);
+    // Only near the eye: the beak and the far side of the head lie at these angles too.
+    if distance <= most || distance > 1.8 { p } else { centre + (p - centre) * (most / distance) }
+}
+
+/// An eyelid: a closed shell concentric with the eyeball, so that no gap can open between them. It has a soft
+/// almond opening, a rounded rim, a crease and a second fold that is heavier above, and it ends under the skin.
+fn lid(m: &mut Mesh, s: f32) {
+    const AROUND: usize = 64;
+    /// Across the outer face from the margin out: `(fraction of the way to the outer edge, radius)`; radii are in
+    /// eyeball radii. The entry at 1.12 is the second fold.
+    const OUTER: [(f32, f32); 11] = [
+        (0., 1.02),
+        (0.05, 1.08),
+        (0.12, 1.105),
+        (0.20, 1.09),
+        (0.28, 1.05),
+        (0.36, 1.045),
+        (0.46, 1.09),
+        (0.57, 1.12),
+        (0.70, 1.10),
+        (0.84, 1.03),
+        (1., 0.95),
+    ];
+    /// The inner face, inside the ball.
+    const INNER: [(f32, f32); 5] = [(0., 0.97), (0.25, 0.95), (0.5, 0.94), (0.75, 0.93), (1., 0.92)];
+    const SIDES: usize = OUTER.len() + INNER.len();
+    let (centre, axis) = eye_frame(s);
+    let up = (Vec3::Y - axis * axis.y).normalize();
+    let fore = (Vec3::X - axis * axis.x - up * up.x).normalize();
+    let mut points = Vec::with_capacity(AROUND * SIDES);
+    for i in 0..AROUND {
+        // Mirrored on the far side, so that both shells face outwards.
+        let (sin, cos) = (s * TAU * i as f32 / AROUND as f32).sin_cos();
+        let radial = fore * cos + up * sin;
+        // 0.98 at the pointed corners, 0.80 at the top (the lid rests on the iris), 0.92 at the bottom.
+        let x = sin.abs();
+        let open = x * x * (3. - 2. * x) * 0.4 + x * (2. - x) * 0.6;
+        let inner = 0.98 - open * if sin > 0. { 0.18 } else { 0.06 };
+        // The upper lid is the heavier.
+        let weight = 1. + 0.5 * sin;
+        // Outer face from the edge in to the margin, then back underneath.
+        for &(k, r) in OUTER.iter().rev().chain(&INNER) {
+            let th = inner + (1.45 - inner) * k;
+            let r = if r > 1.045 && k > 0.4 { 1.06 + (r - 1.06) * weight } else { r };
+            let colour = ramp(k, &[(0.05, 0x173c3c), (0.45, 0x235a52), (1., 0x2f6b4c)]);
+            let dir = axis * th.cos() + radial * th.sin();
+            points.push((centre + dir * (r * EYE_RADIUS * RADIUS), colour));
         }
     }
     surface(m, SIDES, true, &points);
@@ -600,7 +742,9 @@ fn lens<P: Fn(f32, f32, f32) -> Vec3>(
                 _ => f.colour,
             };
             v.color = pack_color(colour, (x + 1.) * 0.5);
-            if !f.scute {
+            if f.scute {
+                tag(&mut v, SCUTE, row_t(i, rows), shaft);
+            } else {
                 v.attr = 1. + row_t(i, rows);
                 v.shaft = snorm8x4(shaft) | pack_vane(f.free, f.point == BLUNT, f.merge);
                 v.plume = plume;
@@ -810,7 +954,7 @@ impl Tract<'_> {
             })
             .collect();
         // Head feathers lie close and straight.
-        let flowing = if matches!(self.id, T_HEAD | T_CHIN | T_EYE) { 0.4 } else { 1. };
+        let flowing = if matches!(self.id, T_HEAD | T_CHIN | T_EYE) || self.id >> 1 == T_BROW >> 1 { 0.4 } else { 1. };
         for (i, &u) in rows.iter().enumerate() {
             let mut row = Pcg32::for_item(MASTER_SEED, self.id ^ 0x1000, i as u64);
             let phase = 0.5 * (i % 2) as f32 + row.range(-0.12, 0.12);
@@ -942,8 +1086,8 @@ const SKULL: &[Section] = &[
     [393., 78., 0., 19.5, 17.],
     [408., 82., 0., 13.2, 12.],
     [419., 86.3, 0., 8.8, 8.],
-    [427.5, 90.5, 0., 5., 4.6],
-    [431., 94.5, 0., 0., 0.],
+    [428., 90.6, 0., 4.9, 4.4],
+    [431.2, 96., 0., 0., 0.],
 ];
 
 const JAW: &[Section] = &[
@@ -1257,7 +1401,7 @@ fn head_colour(u: f32, v: f32) -> Vec3 {
 
 fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
     let from = m.vertices.len();
-    loft(m, SKULL, 6, 32, |u, cos| {
+    warped_loft(m, SKULL, 12, 64, socket, |u, cos| {
         if u > 5.05 {
             rgb(BEAK)
         } else if cos > 0.80 {
@@ -1267,14 +1411,22 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
             head_colour((SKULL.len() - 1) as f32 - u, (-cos).clamp(-1., 1.).acos()) * 0.9
         }
     });
-    loft(m, JAW, 5, 24, |u, _| rgb(if u > 3.6 { BEAK } else { 0xf0dbaa }));
-    // Of the two, the beak's colour alone is horn; the rest lies under feathers.
-    let beak = pack_color(rgb(BEAK), 1.);
+    horn_bill(&mut m.vertices[from..], SKULL, 12, 64, 5.05);
+    // Between the lid and the first feathers the skin is bare: pebbled, and deeper in colour next to the lid.
     for v in &mut m.vertices[from..] {
-        if v.color == beak {
-            v.attr = HORN;
+        let p = Vec3::from(v.pos);
+        let (angle, distance) = from_eye(p);
+        let off = distance * angle.min(FRAC_PI_2).sin();
+        if v.plume == 0 && distance < 2.4 && off < 1.9 {
+            let [r, g, b, _] = v.color.to_le_bytes();
+            let skin = vec3(f32::from(r), f32::from(g), f32::from(b)) / 255.;
+            v.color = pack_color(skin.lerp(rgb(0x2a6a50), 0.75 * ((1.9 - off) / 0.7).clamp(0., 1.)), 1.);
+            tag(v, SKIN_SCALES, 0., Vec3::X);
         }
     }
+    let from = m.vertices.len();
+    loft(m, JAW, 5, 24, |u, _| rgb(if u > 3.6 { BEAK } else { 0xf0dbaa }));
+    horn_bill(&mut m.vertices[from..], JAW, 5, 24, 3.6);
 
     // Feathers follow the skull from snout to nape, so there `v = 0` is the crown.
     let mut skull = SKULL.to_vec();
@@ -1289,6 +1441,14 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
         let reach = if x > 392.6 { 14.5 } else { 12. };
         ((x - 392.6) * 1.32 / reach).powi(2) + ((y - 76.5) / 9.5).powi(2)
     };
+    // Whether a feather, root and tip, stays outside the lid as seen along the gaze.
+    let off_lid = |u: f32, v: f32, long: f32| {
+        let clear = |u: f32, reach: f32| {
+            let (angle, distance) = from_eye(Ring::new(&skull, u).point(v, 1.));
+            distance * angle.min(FRAC_PI_2).sin() > reach
+        };
+        clear(u, 1.16) && clear(u + long / 20., 1.08)
+    };
     let rows: Vec<f32> = linspace(1.85, 6.45, 15).collect();
     Tract {
         id: T_HEAD,
@@ -1301,7 +1461,7 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
         colour: &head_colour,
         // Down to the neck's over the nape, so that no border shows behind the cheek.
         merge: &|u, _| 0.9 - 0.28 * nape(u),
-        keep: &|u, v| v.abs() <= 2.45 && eye(u, v) > 1.,
+        keep: &|u, v| v.abs() <= 2.45 && eye(u, v) > 1. && off_lid(u, v, 0.7 * length(u)),
         drift: &|v| 0.12 * v.sin(),
     }
     .grow(body, detail);
@@ -1309,7 +1469,7 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
     // Very short feathers round the lid, in the ring that the longer ones above keep clear.
     let ring_rows: Vec<f32> = linspace(2.4, 5.2, 12).collect();
     fill(body, detail, T_EYE, &skull, &ring_rows, 26, 4., HEAD_COAT, &head_colour, &|u, v| {
-        v.abs() <= 2.45 && (0.42..=1.25).contains(&eye(u, v))
+        v.abs() <= 2.45 && (0.45..=1.45).contains(&eye(u, v)) && off_lid(u, v, 4.)
     });
 
     let mut jaw = JAW.to_vec();
@@ -1340,8 +1500,9 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
             [372., 71.5, s * 14.8, 2.2, 1.],
             [361., 79.5, s * 13.3, 0., 0.],
         ];
-        tube(m, &brow, 8, 14, 0xffebbb);
-        ball(m, vec3(422.3, 86.6, s * 4.6), 1.25, 16, Vec3::Z, |_| rgb(0x15130f));
+        tube(m, &brow.map(|[x, y, z, w, h]| [x, y, z, 0.72 * w, 0.8 * h]), 8, 14, 0xffebbb);
+        eyebrow(body, detail, &brow, s);
+        nostril(m, s);
     }
 
     // Seven soft crest quills with staggered roots and uneven lengths: (root, tip, half width, bend).
@@ -1360,17 +1521,79 @@ fn head_at(body: &mut Mesh, m: &mut Mesh, detail: MeshQuality) {
         let free =
             Free { root: world(root), dir, normal: vec3(-0.4, 0.35, k), sag: 0.26, bend: -bend * k * 1.4, twist: 0.3 };
         let f = Plume::new(Class::L, rgb(HONEY), dir.length() / RADIUS, width, T_CREST, i);
-        quill(m, detail, free, &Plume { point: 0.8, merge: 0.45, notched: false, rib: Some(rgb(HONEY_RIB)), ..f });
+        quill(m, detail, free, &Plume { point: 0.8, merge: 0.45, rib: Some(rgb(HONEY_RIB)), ..f });
+    }
+}
+
+/// Turns the bare end of a skull or jaw [`loft`], from `u = base` on, into horn.
+fn horn_bill(vertices: &mut [Vertex], path: &[Section], rows: usize, sides: usize, base: f32) {
+    for (i, v) in vertices.iter_mut().enumerate() {
+        let u = (i / sides) as f32 / rows as f32;
+        if u > base {
+            v.attr = HORN;
+            tag(v, BILL, (u - base) / ((path.len() - 1) as f32 - base), tangent(path, u));
+        }
+    }
+}
+
+/// Small cream plumes swept back over the brow's core.
+fn eyebrow(body: &mut Mesh, detail: MeshQuality, brow: &[Section], s: f32) {
+    let rows: Vec<f32> = linspace(0.35, 4.3, 12).collect();
+    Tract {
+        id: T_BROW + u64::from(s > 0.),
+        path: brow,
+        rows: &rows,
+        count: &|_| 9,
+        coat: Coat { crowd: 1., dense: 1., wide: 2.1, long: 7., span: (0.75, 1.), least: 1.1 },
+        lift: &|_, _| (0., 0.9),
+        length: &|u| curve(u, &[(0.3, 6.), (2., 8.), (4.3, 7.)]),
+        colour: &|u, v| rgb(0xffebbb).lerp(rgb(CHIN_CREAM), 0.5 + 0.5 * (7. * u + 3. * v).sin()),
+        merge: &|_, _| 0.6,
+        // Not on the side that lies in the head.
+        keep: &|_, v| s * v.sin() > -0.45,
+        drift: &|_| 0.,
+    }
+    .grow(body, detail);
+}
+
+/// A slim, slanted almond with a low raised rim and a dark hollow, lying on the side of the beak.
+fn nostril(m: &mut Mesh, s: f32) {
+    const AROUND: usize = 24;
+    /// From the outside in over the top, then out underneath: `(fraction of the almond, height)`.
+    const PROFILE: [(f32, f32); 8] =
+        [(1.35, -0.15), (1.05, 0.22), (0.78, 0.45), (0.55, 0.2), (0.02, 0.12), (0.02, -0.5), (0.8, -0.5), (1.3, -0.4)];
+    let (u0, v0) = (5.45, s * 0.66 * PI);
+    let ring = Ring::new(SKULL, u0);
+    // World lengths per unit of `u` and of `v`, in units of radius.
+    let per_u = along(SKULL, u0 - 0.1, u0 + 0.1) / 0.2;
+    let per_v = ring.point(v0 - 0.05, 0.).distance(ring.point(v0 + 0.05, 0.)) / (0.1 * RADIUS);
+    let from = m.vertices.len();
+    let mut points = Vec::with_capacity(AROUND * PROFILE.len());
+    for i in 0..AROUND {
+        let (sin, cos) = (TAU * i as f32 / AROUND as f32).sin_cos();
+        for (k, height) in PROFILE {
+            // Higher at the back.
+            let (a, b) = (2.3 * k * cos, 0.85 * k * sin * sin.abs().sqrt());
+            let p = Ring::new(SKULL, u0 + a / per_u).point(v0 + (b - s * 0.3 * a) / per_v, height);
+            points.push((p, rgb(if k < 0.6 { 0x15130f } else { BEAK })));
+        }
+    }
+    surface(m, PROFILE.len(), true, &points);
+    mark(m, from, HORN);
+    let along = tangent(SKULL, u0);
+    for v in &mut m.vertices[from..] {
+        if v.color == pack_color(rgb(BEAK), 1.) {
+            tag(v, BILL, (u0 - 5.05) / 1.95, along);
+        }
     }
 }
 
 /// Eyeballs with a painted iris, and a lid round each.
 fn eyes(balls: &mut Mesh, lids: &mut Mesh) {
     for s in [-1.0f32, 1.] {
-        let axis = vec3(0.30, 0.10, s).normalize();
-        let centre = vec3(392.6, 77.2, s * 9.9);
+        let (centre, axis) = eye_frame(s);
         let from = balls.vertices.len();
-        ball(balls, centre, 8.4, 32, axis, |a| {
+        ball(balls, EYE * vec3(1., 1., s), EYE_RADIUS, 32, axis, |a| {
             rgb(match a {
                 a if a < 0.44 => 0x0b0708,
                 a if a < 0.50 => 0xc9791c,
@@ -1384,9 +1607,9 @@ fn eyes(balls: &mut Mesh, lids: &mut Mesh) {
         for v in &mut balls.vertices[from..] {
             v.shaft = x | y << 8 | z << 16;
             // Exact: the ring at the pole has only one neighbour, and its tilt would notch the catch light.
-            v.normal = (Vec3::from(v.pos) - world(centre)).normalize().to_array();
+            v.normal = (Vec3::from(v.pos) - centre).normalize().to_array();
         }
-        lid(lids, world(centre) + axis * (4.6 * RADIUS), axis, rgb(0x173c3c));
+        lid(lids, s);
     }
 }
 
@@ -1490,7 +1713,7 @@ fn limbs(body: &mut Mesh, m: &mut Mesh, s: f32, detail: MeshQuality) {
     }
 
     foot(m, s, detail);
-    hand(m, arm[4]);
+    hand(m, detail, s, arm[4]);
 }
 
 /// Scaled front of the shank and toes, horn behind.
@@ -1498,11 +1721,20 @@ fn scales(_: f32, cos: f32) -> Vec3 {
     rgb(if cos < 0.2 { 0x9a8a6a } else { 0x857757 })
 }
 
-/// A raised scale on the front of a shank or the top of a toe.
-fn scute(m: &mut Mesh, detail: MeshQuality, path: &[Section], u: f32, length: f32, width: f32, lift: (f32, f32)) {
-    let f = Plume { scute: true, ..Plume::new(Class::S, rgb(0xb5a684), length, width, T_SCUTE, 0) };
-    let lie = Lie { camber: 0.02, thick: 0.08, ..Lie::new(u, PI, lift, 0., 0.) };
-    contour(m, detail, path, lie, &f);
+/// Broad, blunt, overlapping shields down the front of a shank or the top of a digit (`v = PI` on both), `count`
+/// of them evenly from `u = from` to `to`. Each tucks under the one before and shrinks with the limb.
+fn scutes(m: &mut Mesh, detail: MeshQuality, path: &[Section], (from, to): (f32, f32), count: usize) {
+    let step = along(path, from, to) / count as f32;
+    let mut u = from;
+    for k in 0..count {
+        let width = 1.2 * Ring::new(path, u).h;
+        let f = Plume::new(Class::M, rgb(0xb5a684), 1.55 * step, width, T_SCUTE, k);
+        let f = Plume { scute: true, point: 0.35, ..f };
+        // Domed by no more than about half a radius, however broad.
+        let lie = Lie { camber: 0.35 / width, thick: 0.25 / width, ..Lie::new(u, PI, (0., 0.45), 0., 0.) };
+        contour(m, detail, path, lie, &f);
+        u += 0.1 * step / along(path, u, u + 0.1).max(0.1);
+    }
 }
 
 fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
@@ -1517,92 +1749,85 @@ fn foot(m: &mut Mesh, s: f32, detail: MeshQuality) {
         [f, 431., s * 26., 7., 7.5],
         [f, 442., s * 26., 0., 0.],
     ];
-    let from = m.vertices.len();
-    loft(m, &shank, 8, 20, scales);
-    mark(m, from, SCALED);
-    for k in 0..9 {
-        scute(m, detail, &shank, 1.25 + 0.30 * k as f32, 6.6, 5., (0.35, 1.7));
-    }
+    skin_loft(m, &shank, 8, 20);
+    scutes(m, detail, &shank, (1.25, 3.85), 11);
     let f0 = f - 1.;
     for (dx, dz) in [(27., -11.), (35., 1.5), (25., 12.)] {
         let zz = z + s * dz;
+        // It starts inside the shank; knuckles and pads swell at the joints.
         let toe = [
-            [f0 - 7., 431., z, 0., 0.],
-            [f0 + 1., 437.5, z + 0.25 * s * dz, 6.6, 6.],
-            [f0 + 0.32 * dx, 442.5, z + 0.62 * s * dz, 5.6, 5.2],
-            [f0 + 0.50 * dx, 442.3, z + 0.78 * s * dz, 4.2, 4.],
-            [f0 + 0.68 * dx, 443.8, z + 0.90 * s * dz, 4.7, 4.4],
-            [f0 + 0.84 * dx, 444.2, z + 0.98 * s * dz, 3.5, 3.4],
-            [f0 + dx, 445., zz, 3.7, 3.4],
-            [f0 + dx + 3., 446., zz, 0., 0.],
+            [f0 - 2., 435., z, 0., 0.],
+            [f0 + 2., 438., z + 0.25 * s * dz, 6.4, 5.9],
+            [f0 + 0.32 * dx, 442.4, z + 0.62 * s * dz, 6., 5.3],
+            [f0 + 0.50 * dx, 442., z + 0.78 * s * dz, 3.8, 3.8],
+            [f0 + 0.68 * dx, 443.6, z + 0.90 * s * dz, 5.1, 4.5],
+            [f0 + 0.84 * dx, 443.7, z + 0.98 * s * dz, 3.2, 3.2],
+            [f0 + dx, 444.2, zz, 4.4, 3.7],
+            [f0 + dx + 3.5, 444.5, zz, 0., 0.],
         ];
-        let from = m.vertices.len();
-        loft(m, &toe, 5, 14, scales);
-        mark(m, from, SCALED);
+        skin_loft(m, &toe, 6, 16);
+        scutes(m, detail, &toe, (1.45, 5.5), 6);
         let e = f0 + dx;
-        let claw = [
-            [e - 1.5, 443.2, zz, 0., 0.],
-            [e + 1.5, 442.6, zz, 3., 2.5],
-            [e + 5.5, 443.5, zz + 0.03 * s * dz, 2.2, 1.7],
-            [e + 9., 446.2, zz + 0.05 * s * dz, 1.1, 0.8],
-            [e + 11., 449.6, zz + 0.06 * s * dz, 0., 0.],
+        let claw_path = [
+            [e - 3., 444.5, zz, 0., 0.],
+            [e + 1., 443., zz, 3., 2.35],
+            [e + 6., 441.7, zz + 0.03 * s * dz, 2.6, 1.85],
+            [e + 10.5, 443.2, zz + 0.05 * s * dz, 1.7, 1.15],
+            [e + 13.2, 446., zz + 0.06 * s * dz, 0.85, 0.6],
+            [e + 13.9, 449.4, zz + 0.065 * s * dz, 0., 0.],
         ];
-        claw_tube(m, &claw, 5, 12, 0xd9c9b0);
-        for k in 0..5 {
-            let k = k as f32;
-            scute(m, detail, &toe, 1.7 + 0.72 * k, 5.2, 4. * (1. - 0.07 * k), (0.3, 1.4));
-        }
+        claw(m, &claw_path, FOOT_HORN, 1.35);
     }
     let hallux = [
-        [f0 - 2., 426., z - 4. * s, 0., 0.],
-        [f0 - 6., 432., z - 7. * s, 3.4, 3.2],
-        [f0 - 10., 438., z - 9. * s, 2.8, 2.6],
+        [f0, 427., z - 2. * s, 0., 0.],
+        [f0 - 5.5, 432., z - 7. * s, 3.5, 3.3],
+        [f0 - 10., 438., z - 9. * s, 3., 2.7],
         [f0 - 11.5, 441., z - 9.5 * s, 0., 0.],
     ];
-    let from = m.vertices.len();
-    loft(m, &hallux, 5, 10, scales);
-    mark(m, from, SCALED);
-    let claw = [
-        [f0 - 9.5, 437., z - 9. * s, 0., 0.],
-        [f0 - 11.5, 440., z - 9.4 * s, 2., 1.7],
-        [f0 - 13., 444.5, z - 10. * s, 1., 0.8],
-        [f0 - 12.2, 448., z - 10.2 * s, 0., 0.],
+    skin_loft(m, &hallux, 6, 12);
+    scutes(m, detail, &hallux, (1., 2.), 2);
+    let claw_path = [
+        [f0 - 9., 436.5, z - 9. * s, 0., 0.],
+        [f0 - 11.5, 439.8, z - 9.4 * s, 2.2, 1.75],
+        [f0 - 13.6, 443.8, z - 9.9 * s, 1.5, 1.1],
+        [f0 - 13.6, 447., z - 10.2 * s, 0.8, 0.6],
+        [f0 - 11.8, 448.8, z - 10.3 * s, 0., 0.],
     ];
-    claw_tube(m, &claw, 5, 10, 0xd9c9b0);
+    claw(m, &claw_path, FOOT_HORN, 1.3);
 }
 
-fn hand(m: &mut Mesh, [wx, wy, wz, ..]: Section) {
+fn hand(m: &mut Mesh, detail: MeshQuality, s: f32, [wx, wy, wz, ..]: Section) {
     let palm = [
         [wx - 6., wy - 4., wz, 0., 0.],
-        [wx - 1., wy + 0.5, wz, 4.9, 4.4],
-        [wx + 5., wy + 5.5, wz, 5.2, 3.6],
+        [wx - 1., wy + 0.5, wz, 4.9, 5.],
+        [wx + 5., wy + 5.5, wz, 5.2, 5.4],
         [wx + 8., wy + 9., wz, 0., 0.],
     ];
-    let from = m.vertices.len();
-    loft(m, &palm, 5, 14, scales);
-    mark(m, from, SCALED);
+    skin_loft(m, &palm, 5, 16);
     for i in -1..=1 {
         let i = i as f32;
         let (x, y, z) = (wx + 5. + 2.6 * i, wy + 5., wz + 3.4 * i);
-        let l = 1.1 - 0.12 * i.abs();
+        // The thumb side, towards the body, is the shorter.
+        let l = if i == -s { 0.82 } else { 1.1 - 0.12 * i.abs() };
+        // It starts inside the palm.
         let finger = [
-            [x - 2., y - 1., z, 0., 0.],
-            [x + 1.5, y + 3., z, 2.5, 2.3],
-            [x + 4. * l, y + 9. * l, z, 1.9, 1.8],
-            [x + 4.8 * l, y + 13. * l, z, 2.2, 2.],
-            [x + 4. * l, y + 18. * l, z, 1.6, 1.5],
-            [x + 3.4 * l, y + 20. * l, z, 0., 0.],
+            [x - 3., y - 3., wz + 1.6 * i, 0., 0.],
+            [x + 1., y + 2.5, z, 2.7, 2.4],
+            [x + 4. * l, y + 9. * l, z, 1.7, 1.65],
+            [x + 4.9 * l, y + 13. * l, z, 2.4, 2.1],
+            [x + 4.2 * l, y + 18. * l, z, 2.05, 1.8],
+            [x + 3.5 * l, y + 20. * l, z, 0., 0.],
         ];
-        let from = m.vertices.len();
-        loft(m, &finger, 4, 10, scales);
-        mark(m, from, SCALED);
-        let claw = [
-            [x + 4.2 * l, y + 16.5 * l, z, 0., 0.],
-            [x + 4. * l, y + 18.5 * l, z, 1.8, 1.4],
-            [x + 2.2 * l, y + 23.5 * l, z, 1., 0.8],
-            [x - l, y + 27. * l, z, 0., 0.],
+        skin_loft(m, &finger, 6, 12);
+        scutes(m, detail, &finger, (1.3, 3.8), 3);
+        let claw_path = [
+            [x + 4.2 * l, y + 15.5 * l, z, 0., 0.],
+            [x + 4.3 * l, y + 18.8 * l, z, 1.75, 1.35],
+            [x + 3.6 * l, y + 23.5 * l, z, 1.45, 1.05],
+            [x + 1.4 * l, y + 27. * l, z, 0.8, 0.55],
+            [x - 2. * l, y + 28. * l, z, 0., 0.],
         ];
-        claw_tube(m, &claw, 4, 8, 0x6d6257);
+        claw(m, &claw_path, HAND_HORN, 1.25);
     }
 }
 

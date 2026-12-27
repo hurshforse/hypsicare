@@ -54,6 +54,14 @@ fn to_world(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
 }
 
+// And back: the body frame, in which a pattern stays put on the animal as it turns.
+fn to_body(p: vec3<f32>) -> vec3<f32> {
+    let a = globals.frame.y;
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
+}
+
 fn linear_depth(d: f32) -> f32 {
     let n = globals.shadow_params.z;
     let f = globals.shadow_params.w;
@@ -275,6 +283,12 @@ fn plume_pigment(pigment: vec3<f32>, u: f32, ax: f32, merge: f32, bright: f32) -
     c *= mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.73, 0.24), honey);
     // Darker towards the root, lighter towards the tip, so overlapping rows read at a distance.
     c *= mix(mix(MERGE_ROOT.x, MERGE_ROOT.y, merge), mix(MERGE_TIP.x, MERGE_TIP.y, merge), smoothstep(0.15, 0.95, u));
+    // Feathers that read by themselves carry a soft dark band before the tip and a fine pale lace on the edge.
+    let loose = 1.0 - smoothstep(0.40, 0.50, merge);
+    let band = smoothstep(0.74, 0.80, u) * (1.0 - smoothstep(0.86, 0.93, u));
+    c *= 1.0 - 0.24 * loose * band;
+    let lace = max(smoothstep(0.82, 0.94, ax), smoothstep(0.93, 0.98, u)) * loose;
+    c = mix(c, c * 1.08 + vec3<f32>(0.010, 0.012, 0.008), lace);
     // Downy base.
     return greyed(c, 0.12 * (1.0 - smoothstep(0.14, 0.26, u)));
 }

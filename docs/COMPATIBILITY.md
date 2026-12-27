@@ -125,9 +125,10 @@ The bounded real-GPU smoke run that was done (`docs/evidence/host/gpu-smoke.json
   Extreme density were not rendered on hardware.
 
 That was the earlier moose scene. The feathered Hypsi Bench scene (scene revision 1) was later timed on an RTX 3080 Ti
-at all four presets and run at full length, offscreen, at 1080p, 1440p and 4K. Scene revision 2 (the current shading)
-was timed with the frame profiler at 1080p, 1440p and 4K on the same card, not at full length, and its integrity check
-matched at 1080p and 4K. The Extreme density was not rendered on hardware.
+at all four presets and run at full length, offscreen, at 1080p, 1440p and 4K. Scene revision 2 (the iridescent
+shading) was timed with the frame profiler at 1080p, 1440p and 4K on the same card, not at full length, and its
+integrity check matched at 1080p and 4K. Scene revision 3 (the current scene) has not been timed at full length on that
+hardware. The Extreme density was not rendered on hardware.
 - VRAM test: 64 MiB, zero mismatches.
 - GPU compute: about 2 s sustained, 8187 verified executions, zero mismatches.
 
