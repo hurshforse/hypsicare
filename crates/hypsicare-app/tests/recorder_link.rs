@@ -26,11 +26,22 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `hypsicared` next to the test binary's target directory. It is always (re)built first (a no-op when fresh):
+/// The profile directory (`.../target/debug`) of a test executable in `<profile>/deps/` or, since cargo's newer
+/// build directory layout, in `<profile>/build/<crate>/<hash>/out/`.
+fn profile_dir_of(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    if dir.ends_with("deps") {
+        return dir.parent();
+    }
+    let build = dir.ancestors().nth(3)?;
+    (dir.ends_with("out") && build.ends_with("build")).then(|| build.parent())?
+}
+
+/// `hypsicared` in the profile directory of this test executable. It is always (re)built first (a no-op when fresh):
 /// a leftover binary from an older protocol would otherwise fail this test for no reason in the code under test.
 fn daemon_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe");
-    let profile_dir = exe.parent().and_then(Path::parent).expect("target/<profile>").to_path_buf();
+    let profile_dir = profile_dir_of(&exe).unwrap_or_else(|| panic!("unexpected test layout: {exe:?}"));
     let bin = profile_dir.join("hypsicared");
     {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

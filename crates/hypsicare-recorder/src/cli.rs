@@ -314,7 +314,6 @@ fn fail(msg: &str, code: u8) -> ExitCode {
 }
 
 /// Entry point of the binary.
-#[must_use]
 pub fn main_with_args(args: Vec<OsString>) -> ExitCode {
     let args: Vec<String> = match args.into_iter().map(OsString::into_string).collect() {
         Ok(a) => a,

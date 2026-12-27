@@ -66,7 +66,7 @@ pub(crate) struct KeptFd(OwnedFd);
 impl KeptFd {
     /// Keeps `fd`, or closes it when `limit` descriptors are kept already.
     fn new(fd: OwnedFd, limit: usize) -> Option<Self> {
-        KEPT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < limit).then_some(n + 1)).ok()?;
+        KEPT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < limit).then_some(n + 1)).ok()?;
         let high = rustix::io::fcntl_dupfd_cloexec(&fd, FIRST_KEPT as i32);
         Some(Self(high.unwrap_or(fd))) // fails when the limit is not above that
     }
