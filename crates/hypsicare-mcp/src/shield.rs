@@ -1,5 +1,7 @@
 //! Everything that leaves the server passes through here: redaction and the untrusted-content marker.
 //!
+//! * **Per grant.** Unless every active grant says [`Redaction::Off`], everything below applies. With it off a
+//!   shield replaces only the categories in [`HIDDEN_WHEN_OFF`]; untrusted text is marked all the same.
 //! * **Redaction.** The whole result tree (strings and object keys) goes through
 //!   [`hypsicare_core::Redactor::redact_json`], so hostnames, user names, home paths, MAC addresses, IP
 //!   addresses, serial numbers, UUIDs, SSIDs, e-mail addresses and secrets are replaced by stable
@@ -23,10 +25,20 @@
 //!   inventory snapshot (`inventory`) and the `old`/`new` values of an inventory change: product, manufacturer,
 //!   model and label strings are set by the devices themselves (USB descriptors, drive firmware).
 
+use crate::grants::Redaction;
 use hypsicare_core::{BootId, RedactionCategory, RedactionContext, Redactor};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// What is still replaced when the user turned redaction off for every active grant: passwords, tokens and
+/// keys. This list is the one place that decides it.
+pub const HIDDEN_WHEN_OFF: &[RedactionCategory] = &[RedactionCategory::Secret];
+
+/// The `redactions.note` of a result, redaction on.
+const NOTE_ON: &str = "Hostnames, user names, home paths, MAC/IP addresses, serial numbers, UUIDs, Wi-Fi names, e-mail addresses and secrets are replaced by stable placeholders such as <host-1>.";
+/// The `redactions.note` of a result, redaction off.
+const NOTE_OFF: &str = "The user turned redaction off for this sharing: host names, user names, home paths, MAC/IP addresses, serial numbers, UUIDs, Wi-Fi names and e-mail addresses are shown as recorded. Passwords, tokens and keys that are recognised are still replaced by placeholders such as <secret-1>.";
 
 /// Keys whose string values are wrapped as untrusted content.
 const UNTRUSTED_KEYS: [&str; 16] = [
@@ -85,6 +97,8 @@ pub struct RedactionSummary {
     pub by_category: BTreeMap<&'static str, u64>,
     /// Total replacements.
     pub total: u64,
+    /// Whether the shield that counted replaced identifying details.
+    pub redaction: Redaction,
 }
 
 impl RedactionSummary {
@@ -94,7 +108,7 @@ impl RedactionSummary {
         json!({
             "total": self.total,
             "by_category": self.by_category,
-            "note": "Hostnames, user names, home paths, MAC/IP addresses, serial numbers, UUIDs, Wi-Fi names, e-mail addresses and secrets are replaced by stable placeholders such as <host-1>."
+            "note": match self.redaction { Redaction::On => NOTE_ON, Redaction::Off => NOTE_OFF }
         })
     }
 
@@ -231,6 +245,7 @@ pub struct Shield {
     /// Handle tokens are `hdl<nonce>x<n>`; `None` when no safe token shape was found (boot ids are then
     /// redacted like any other UUID: fail closed).
     nonce: Option<String>,
+    redaction: Redaction,
 }
 
 impl std::fmt::Debug for Shield {
@@ -282,10 +297,23 @@ fn handle_token(nonce: &str, n: usize) -> String {
 }
 
 impl Shield {
-    /// A shield that also removes the literals in `ctx`.
+    /// A shield that redacts, also removing the literals in `ctx`.
     #[must_use]
     pub fn new(ctx: &RedactionContext) -> Self {
-        let redactor = Redactor::with_context(ctx);
+        Self::build(ctx, Redaction::On)
+    }
+
+    /// The shield for grants with redaction off: only [`HIDDEN_WHEN_OFF`] is replaced.
+    #[must_use]
+    pub fn unredacted() -> Self {
+        Self::build(&RedactionContext::new(), Redaction::Off)
+    }
+
+    fn build(ctx: &RedactionContext, redaction: Redaction) -> Self {
+        let mut redactor = Redactor::with_context(ctx);
+        if redaction == Redaction::Off {
+            redactor = redactor.with_only(HIDDEN_WHEN_OFF);
+        }
         // The token must pass through the core redactor untouched, or it is not used.
         let nonce = (0..4).find_map(|_| {
             let n = random_nonce()?;
@@ -294,7 +322,7 @@ impl Shield {
             });
             ok.then_some(n)
         });
-        Self { redactor, ctx: ctx.clone(), gate: Mutex::new(Gate { late: LatePass::default() }), nonce }
+        Self { redactor, ctx: ctx.clone(), gate: Mutex::new(Gate { late: LatePass::default() }), nonce, redaction }
     }
 
     /// A new shield with the same literals (including the late hostnames) but fresh, unrelated
@@ -302,7 +330,7 @@ impl Shield {
     /// error messages that may echo what the client sent.
     #[must_use]
     pub fn throwaway(&self) -> Shield {
-        let fresh = Shield::new(&self.redactor.context());
+        let fresh = Shield::build(&self.redactor.context(), self.redaction);
         let lits = self.gate.lock().late.literals.clone();
         fresh.add_hostnames(lits.iter().map(String::as_str));
         fresh
@@ -317,6 +345,9 @@ impl Shield {
 
     /// Adds hostnames to redact from now on. Placeholders already issued keep their meaning.
     pub fn add_hostnames<'a>(&self, hosts: impl IntoIterator<Item = &'a str>) {
+        if self.redaction == Redaction::Off {
+            return;
+        }
         let mut g = self.gate.lock();
         for h in hosts {
             let known_to_core = self.ctx.hostnames.iter().any(|c| c.trim().eq_ignore_ascii_case(h.trim()));
@@ -399,7 +430,7 @@ impl Shield {
             *value = Value::Null;
             return Err(ShieldError::HandleLost);
         }
-        let mut s = RedactionSummary::default();
+        let mut s = RedactionSummary { redaction: self.redaction, ..RedactionSummary::default() };
         for c in RedactionCategory::ALL {
             let n = after.occurrences(c).saturating_sub(before.occurrences(c));
             if n > 0 {

@@ -102,7 +102,9 @@ fn a_survived_rcu_stall_is_not_a_verified_crash_when_the_journal_shows_a_clean_s
     assert_ne!(r.ending.confidence, Confidence::Verified, "{:?}", r.ending);
 
     // The Markdown export path (no journal at all): no "Verified crash" wording either.
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn(home.path());
     c.initialize();
     let m = c.call("get_previous_run", json!({"session": s1.as_str()}));
@@ -182,7 +184,9 @@ fn the_default_incident_report_looks_at_the_end_of_the_recording_when_metrics_st
     assert!(rep.windows.incident_point_ms.unwrap() >= SAMPLES_UNTIL + 29 * MIN, "{:?}", rep.windows);
 
     // MCP path: get_incident_report without incident_ms.
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn(home.path());
     c.initialize();
     let m = c.call("get_incident_report", json!({"session": s1.as_str()}));

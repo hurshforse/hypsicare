@@ -12,7 +12,7 @@ Related documents: [README.md](../README.md), [USER_GUIDE.md](USER_GUIDE.md), [M
 - AI access is read-only, opt-in, revocable at any time, and every call is written to an audit log.
 - Exports are redacted before they are written. Redaction can be turned off, and the export then says so.
 - Redaction is best effort, not a guarantee. It removes identifiers it knows and identifiers that match known patterns.
-  Review the preview before you share an export or create an AI grant (see [Redaction](#redaction-the-model-and-its-limits)).
+  Review the preview before you share an export or create an AI grant, and check the grant's redaction setting (see [Redaction](#redaction-the-model-and-its-limits)).
 - Log text, test output and notes from the diagnosed machine are untrusted data. They are never instructions.
 
 ## Threat model
@@ -22,7 +22,7 @@ Hypsicare reads logs, kernel data and hardware state from the machine it runs on
 | Threat | Where it comes from | Main defences |
 |---|---|---|
 | Hostile log content | Anyone who can write to the journal, kernel log, files or a crash dump can put text in them. That text can try to look like commands or instructions. | Text is treated as data. It is neutralised, redacted and fenced in exports. In MCP results it is wrapped as `{"untrusted_content": true, "text": ...}`; device strings in inventory snapshots (product, manufacturer, model) are treated the same way. No shell is ever built from it. |
-| A curious or compromised AI client | An assistant connected through MCP can ask questions. It may also be manipulated by content in the data it reads. | Read-only tools only. Access needs an active grant the user made. Grants are re-read before and after every call. Output is capped and redacted. Every call is audited (the number of rows, bytes and redactions, not the content). |
+| A curious or compromised AI client | An assistant connected through MCP can ask questions. It may also be manipulated by content in the data it reads. | Read-only tools only. Access needs an active grant the user made. Grants are re-read before and after every call. Output is capped. Recognised secrets are always replaced; other identifying details only if the grant hides them, which is not the default. Every call is audited (the number of rows, bytes and redactions, not the content). |
 | Other local users | Other accounts on the same machine. | Data and config directories are mode 0700 and files are 0600. The recorder socket accepts only its owner's uid. The export destination must belong to you and must not be writable by others. |
 | Same-user processes | Any program you run can act as you. | Not defended. Files are protected from other users only. See [residual risks](#known-limitations-and-residual-risks). |
 | Remote network access | A machine on your network, or the internet, reaching the MCP HTTP server. | The HTTP server is off by default and binds to `127.0.0.1`. Every request needs a bearer token. Host and Origin headers are checked. |
@@ -172,6 +172,7 @@ The helper never writes files and never reads stdin. It does not accept paths fr
 - Each grant has a scope: the current view (a session, time range, filter and metrics), one whole session, or everything retained.
 - Expiry choices in the sharing wizard: 15 minutes, 1 hour, 24 hours, or until you revoke it. A revoked grant never works again.
 - Before you confirm, the wizard runs a redaction dry run on a sample of the data you would share, so you can see what will be replaced.
+- Each grant records whether identifying details are hidden. The wizard's box for it is unticked by default, which shows them as recorded. Passwords, tokens and keys that Hypsicare recognises stay hidden either way (see [Redaction](#redaction-the-model-and-its-limits)).
 - Revocation and expiry are checked before and after a call. A call that used a grant revoked in the meantime returns nothing, but a long read is not interrupted in the middle.
 - Several grants are combined as a union, per session. Where several current-view grants cannot be written as one view without showing more than the user approved, the newest view is used and the others are listed as unmerged. That fails closed: the client sees less, never more.
 - Data that does not exist and data that is not shared give the same answer, so a client cannot probe for hidden data.
@@ -226,8 +227,10 @@ hypsicare-mcp print-config generic-http --port 7421
 
 See [Redaction: the model and its limits](#redaction-the-model-and-its-limits) for how the redactor works. In the MCP server:
 
-- Every result passes through one redactor at the output boundary, which lives as long as one MCP session, so a placeholder names the same value for the whole session and no tool can forget to apply it. Placeholders look like `<host-1>`, `<mac-2>`; names found late get `<host-late-N>`, so numbers can skip.
-- The server builds its own redactor from this machine's names and the patterns every redactor knows. It does **not** read the Settings > Privacy policy (a grant has no field for one), and it always masks every address except loopback. Names learned from the recorded inventories and recording start records (host names, serials, Wi-Fi names) are added while it runs.
+- The setting is per grant, and the grant is the only place it lives. A grant with the field absent or `on` redacts as before. A grant with `off` (the default in the wizard, which then shows identifying details as recorded) replaces only recognised passwords, tokens and keys. The client cannot change it, and it is the same over stdio and HTTP. The rules and the steps to switch are in [MCP_SETUP.md](MCP_SETUP.md#4-redaction).
+- Every result passes through one redactor at the output boundary, which lives as long as one MCP session, so a placeholder names the same value for the whole session and no tool can forget to apply it. With redaction on, placeholders look like `<host-1>`, `<mac-2>`; names found late get `<host-late-N>`, so numbers can skip. With it off, secret placeholders look like `<secret-1>`.
+- With redaction on, the server builds its own redactor from this machine's names and the patterns every redactor knows. It does **not** read the Settings > Privacy policy (a grant has no field for one; its only per-grant setting is the redaction choice), and it always masks every address except loopback. Names learned from the recorded inventories and recording start records (host names, serials, Wi-Fi names) are added while it runs.
+- If several grants are active and any one of them has redaction on, everything is redacted, whichever grant makes the data readable.
 - Boot ids are kept usable as handles: they are swapped for per-session tokens and restored, and log text cannot forge such a token. A session whose hostname record cannot be read is **unredactable**, and calls that would return its text are refused.
 - Free text that comes from logs, test output or notes (event messages, mismatch details, finding summaries, annotations, source locators) is wrapped as untrusted content.
 
@@ -285,8 +288,8 @@ make an export or an AI grant safe to hand to anyone. Review the redaction previ
 
 - **At the output boundary.** The store keeps what the machine reported, including host names, account names, serials and
   addresses. Nothing is removed from recordings. Identifiers are replaced when text leaves the store: in exports, in Copy
-  as Markdown, in the AI access preview, and in every MCP result. A consumer redacts first and cuts to a display length
-  afterwards.
+  as Markdown, in the AI access preview, and in MCP results (for a grant with redaction on, or for the secrets alone
+  when it is off). A consumer redacts first and cuts to a display length afterwards.
 - **Known values.** The redactor is built from this machine (host name, accounts, home paths, serials and WWNs, Wi-Fi names)
   and learns more while it runs: names in the recorded inventories, names in recording start records, and account names
   that appear in log patterns it recognises. Exports and copies add the names from Settings > Privacy. The MCP server does not.
@@ -303,7 +306,7 @@ make an export or an AI grant safe to hand to anyone. Review the redaction previ
   also inside finding ids); a legacy id whose leaf is outside these lists, or with more than six dotted segments, is left to
   the text rules and the known values. Sensor labels are hidden when they look like identifiers (hex runs, long digit runs,
   long letter-digit mixes, MAC-like pairs, over 40 characters).
-- **Over-redaction is accepted.** The MCP server redacts every dotted four-number string as an address, so some firmware and
+- **Over-redaction is accepted.** With redaction on, the MCP server redacts every dotted four-number string as an address, so some firmware and
   Vulkan versions appear as `<ip4-N>`.
 
 ### What is known to get through
@@ -422,7 +425,7 @@ The complete, current list is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIM
 - **Same-user processes.** Any program running as you can read the store, the config and the audit log, and can start `hypsicare-mcp stdio` itself. File modes protect against other users. They do not protect against code you run. Grants limit what the MCP server returns. They are not an operating-system access control.
 - **Redaction is best effort.** Identifiers that are not in the known set and do not look like a known category are not removed. Review the preview, and the exports, before you share them.
 - **Hostile content can still mislead a reader.** Untrusted text is marked and made inert. A model or a person can still be persuaded by it. Treat diagnostic conclusions as evidence worth investigating, not as a verdict.
-- **Redaction off is a user choice.** It is allowed, it is confirmed, and the output says so. Do not share those files.
+- **Redaction off is a user choice.** It is allowed, it is confirmed, and the output says so. Do not share those files. For an AI grant, the choice means the assistant reads identifying details as recorded, and what it reads may be sent to the assistant's provider.
 - **No certification.** Hypsicare results are evidence worth investigating. They are not a certification that hardware or software is safe or in good condition. A finished test with no errors says "No errors detected".
 
 ## Reporting a vulnerability

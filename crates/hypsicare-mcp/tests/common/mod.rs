@@ -101,7 +101,10 @@ impl Env {
     }
 
     pub fn grant(&self, scope: Scope) -> String {
-        self.grants().create_grant(scope, "test", self.now.load(Ordering::SeqCst), None).unwrap().id
+        self.grants()
+            .create_grant(scope, "test", self.now.load(Ordering::SeqCst), None, hypsicare_mcp::Redaction::On)
+            .unwrap()
+            .id
     }
 
     pub fn client(&self) -> Client {

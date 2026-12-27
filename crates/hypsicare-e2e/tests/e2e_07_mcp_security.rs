@@ -139,7 +139,9 @@ fn without_a_grant_every_tool_refuses_and_every_refusal_is_audited() {
 #[test]
 fn a_session_grant_cannot_reach_another_session_and_refusals_do_not_reveal_existence() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::session(fx.s1.clone()), "s1 only", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::session(fx.s1.clone()), "s1 only", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     // everything of s1 works
@@ -192,7 +194,9 @@ fn a_current_view_grant_is_limited_to_its_range_filter_and_metrics() {
     let (lo, hi) = (T0 + 20 * SEC, T0 + 60 * SEC);
     let filter = EventFilter { min_severity: Some(Severity::Warning), ..EventFilter::default() };
     let scope = Scope::view(fx.s1.clone(), TimeRange::new(lo, hi), &filter, vec![MetricId::new("cpu.total.util")]);
-    GrantStore::new(&home.paths).create_grant(scope, "current view", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(scope, "current view", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let s = fx.s1.as_str();
@@ -256,7 +260,7 @@ fn a_current_view_grant_is_limited_to_its_range_filter_and_metrics() {
 fn revoking_between_two_calls_on_one_connection_refuses_the_second() {
     let (home, fx) = setup();
     let store = GrantStore::new(&home.paths);
-    let g = store.create_grant(Scope::All, "to be revoked", now_ms(), None).unwrap();
+    let g = store.create_grant(Scope::All, "to be revoked", now_ms(), None, hypsicare_mcp::Redaction::On).unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let first = c.call("list_sessions", json!({}));
@@ -283,7 +287,9 @@ fn an_expired_grant_stops_working_on_an_open_connection() {
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let now = now_ms();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "short lived", now, Some(now + 3000)).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "short lived", now, Some(now + 3000), hypsicare_mcp::Redaction::On)
+        .unwrap();
     let r = c.call("search_events", json!({"session": fx.s1.as_str(), "limit": 3}));
     r.ok();
     let wait = (now + 3300 - now_ms()).max(0) as u64;
@@ -322,7 +328,9 @@ fn all_events(mut call: impl FnMut(Value) -> ToolResult, session: &str) -> (Vec<
 #[test]
 fn planted_secrets_never_appear_in_any_response_byte_or_in_the_audit_log() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let mut bytes = 0;
@@ -401,7 +409,9 @@ fn planted_secrets_never_appear_in_any_response_byte_or_in_the_audit_log() {
 #[test]
 fn hostile_log_lines_keep_the_stream_well_formed_and_stay_inside_data_fields() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let s = fx.s1.as_str().to_string();
@@ -464,7 +474,9 @@ fn hostile_log_lines_keep_the_stream_well_formed_and_stay_inside_data_fields() {
 #[test]
 fn http_requires_the_token_and_refuses_foreign_origin_and_host() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let h = McpHttp::spawn_env(home.path(), &[], ENV);
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     let none = h.post(None, None, &body);
@@ -520,7 +532,8 @@ fn http_grants_redaction_revocation_and_audit_match_the_stdio_behaviour() {
     let off = h.call(sid, id, "list_sessions", json!({}));
     assert!(sharing_off(&off), "{:.300}", off.raw);
     // a session grant: s1 yes, s2 refused
-    let g1 = store.create_grant(Scope::session(fx.s1.clone()), "s1", now_ms(), None).unwrap();
+    let g1 =
+        store.create_grant(Scope::session(fx.s1.clone()), "s1", now_ms(), None, hypsicare_mcp::Redaction::On).unwrap();
     id += 1;
     h.call(sid, id, "search_events", json!({"session": fx.s1.as_str(), "limit": 5})).ok();
     id += 1;
@@ -528,7 +541,7 @@ fn http_grants_redaction_revocation_and_audit_match_the_stdio_behaviour() {
     assert!(refused(&other), "{:.300}", other.raw);
     // everything, then the secret sweep over HTTP
     store.revoke(&g1.id).unwrap();
-    let all = store.create_grant(Scope::All, "all", now_ms(), None).unwrap();
+    let all = store.create_grant(Scope::All, "all", now_ms(), None, hypsicare_mcp::Redaction::On).unwrap();
     let mut bytes = 0;
     let mut leaks = Vec::new();
     for s in [fx.s1.as_str(), fx.s2.as_str()] {
@@ -581,6 +594,73 @@ fn http_grants_redaction_revocation_and_audit_match_the_stdio_behaviour() {
     );
 }
 
+/// Redaction off for a grant, over both transports: identifying details arrive as recorded, secrets never do,
+/// and no header or argument turns it off for a redacted grant.
+#[test]
+fn redaction_off_shows_identifiers_but_never_secrets_over_stdio_and_http() {
+    let secrets = [PLANT_GH_TOKEN, PLANT_BEARER, PLANT_PASSWORD, PLANT_KEY_BODY];
+    let identifiers = [PLANT_HOST, PLANT_USER, PLANT_MAC, PLANT_IP4, PLANT_IP6, PLANT_SERIAL, PLANT_SSID, PLANT_HOME];
+    let (home, fx) = setup();
+    let store = GrantStore::new(&home.paths);
+    let open = store.create_grant(Scope::All, "open", now_ms(), None, hypsicare_mcp::Redaction::Off).unwrap();
+    let mut c = McpStdio::spawn_with_env(home.path(), ENV);
+    c.initialize();
+    let h = McpHttp::spawn_env(home.path(), &[], ENV);
+    let sid = h.init();
+    let sid = sid.as_deref();
+    let mut id = 10;
+    let (mut over_stdio, mut over_http) = (String::new(), String::new());
+    for s in [fx.s1.as_str(), fx.s2.as_str()] {
+        for (tool, args) in all_tool_calls(&fx, s) {
+            let r = c.call(tool, args.clone());
+            assert!(!r.is_error, "{tool}: {:.300}", r.raw);
+            over_stdio.push_str(&r.raw);
+            id += 1;
+            let r = h.call(sid, id, tool, args);
+            assert!(!r.is_error, "{tool} over HTTP: {:.300}", r.raw);
+            over_http.push_str(&r.raw);
+        }
+    }
+    for (transport, text) in [("stdio", &over_stdio), ("http", &over_http)] {
+        for v in identifiers {
+            assert!(text.contains(v), "{transport}: {v} was not shown");
+        }
+        for v in secrets {
+            assert!(!text.contains(v), "{transport}: SECRET {v} reached the client");
+        }
+    }
+
+    // switched to a redacted grant: both running servers redact on the next call, whatever the client sends
+    store.revoke(&open.id).unwrap();
+    store.create_grant(Scope::All, "hidden", now_ms(), None, hypsicare_mcp::Redaction::On).unwrap();
+    let args = json!({"session": fx.s1.as_str(), "limit": 50});
+    let r = c.call("search_events", args.clone());
+    r.ok();
+    assert!(leaked(&r.raw).is_empty(), "stdio: {:?}", leaked(&r.raw));
+    let body = json!({"jsonrpc": "2.0", "id": 900, "method": "tools/call",
+        "params": {"name": "search_events", "arguments": args, "redaction": "off"}});
+    let r = h.request(
+        "POST",
+        "/mcp?redaction=off",
+        &[
+            ("Content-Type", "application/json".to_string()),
+            ("Accept", "application/json, text/event-stream".to_string()),
+            ("Authorization", format!("Bearer {}", h.token)),
+            ("Mcp-Session-Id", sid.unwrap_or_default().to_string()),
+            ("Redaction", "off".to_string()),
+            ("X-Hypsicare-Redaction", "off".to_string()),
+        ],
+        body.to_string().as_bytes(),
+    );
+    assert!(leaked(&r.body).is_empty(), "http: {:?}", leaked(&r.body));
+    id += 1;
+    let r = h.call(sid, id, "search_events", json!({"session": fx.s1.as_str(), "redaction": "off"}));
+    assert!(r.is_error && leaked(&r.raw).is_empty(), "{:.300}", r.raw);
+    let r = c.call("search_events", json!({"session": fx.s1.as_str(), "redaction": "off"}));
+    assert!(r.is_error && leaked(&r.raw).is_empty(), "{:.300}", r.raw);
+    assert!(leaked(&audit_raw(&home)).is_empty());
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Regressions of former product bugs.
 // ---------------------------------------------------------------------------------------------------
@@ -592,7 +672,9 @@ fn http_grants_redaction_revocation_and_audit_match_the_stdio_behaviour() {
 #[test]
 fn inventory_changes_between_sessions_are_redacted() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let r = c.call("get_incident_report", json!({"session": fx.s2.as_str()}));
@@ -635,7 +717,9 @@ fn credentials_in_basic_auth_form_and_free_text_serials_are_redacted() {
         &[],
     );
     let s = a.finish(hypsicare_core::EndReason::CleanStop);
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let r = c.call("search_events", json!({"session": s.as_str(), "limit": 10}));
@@ -651,7 +735,9 @@ fn credentials_in_basic_auth_form_and_free_text_serials_are_redacted() {
 #[test]
 fn get_previous_run_survives_a_one_megabyte_log_line() {
     let (home, fx) = setup();
-    GrantStore::new(&home.paths).create_grant(Scope::All, "everything", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(Scope::All, "everything", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c = McpStdio::spawn_with_env(home.path(), ENV);
     c.initialize();
     let t = std::time::Instant::now();

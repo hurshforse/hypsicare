@@ -174,8 +174,11 @@ The unit is never enabled automatically.
   audited. A grant lasts 15 minutes, 1 hour (the default), 24 hours, or until you revoke it. You see a
   redaction preview before you confirm. The audit log is `mcp-audit.jsonl` in the state directory.
 - Redaction removes identifiers (host and account names, addresses, serials, Wi-Fi names, secrets) from
-  exports and from what AI clients read. It is best effort, not a guarantee: review the preview before you
-  share anything. [docs/SECURITY.md](docs/SECURITY.md) describes the model and its gaps.
+  exports. For AI clients it is a choice per grant: a new grant shows identifying details as recorded unless
+  you tick "Hide identifying details from AI clients" in the wizard, while recognised passwords, tokens and
+  keys stay hidden. It is best effort, not a guarantee: review the preview before you share anything.
+  [docs/SECURITY.md](docs/SECURITY.md) describes the model and its gaps, and
+  [docs/MCP_SETUP.md](docs/MCP_SETUP.md#4-redaction) the AI setting.
 - The window does not open a network port. `hypsicare-mcp` serves stdio by default. The HTTP mode is
   opt-in, listens on loopback by default, and needs a bearer token that `hypsicare-mcp token show` prints
   once. HTTP has no TLS.
@@ -248,7 +251,8 @@ ones that matter most when you use the program:
   used the live journal.
 - **Redaction.** It is heuristic. A few log forms that quote an account name are recognised only after the
   name is learned from another line (see [docs/SECURITY.md](docs/SECURITY.md)). The privacy names you add in
-  Settings apply to exports and Copy as Markdown, not to `hypsicare-mcp`.
+  Settings apply to exports and Copy as Markdown, not to `hypsicare-mcp`. With a grant's redaction off, AI
+  clients see identifiers as recorded.
 - **Overview ranges.** The Overview holds only what the window itself sampled (raw samples for about 50
   minutes at a 1 s interval, then one-minute averages, at most 24 hours). A longer range is filled in from
   the active recording; without one the graphs reach back only to when the window started and the page

@@ -1688,6 +1688,8 @@ impl Literals {
 pub struct Redactor {
     literals: RwLock<Literals>,
     ip_policy: IpPolicy,
+    /// The categories replaced; `None` = all of them.
+    only: Option<&'static [RedactionCategory]>,
     state: Mutex<State>,
 }
 
@@ -1710,6 +1712,7 @@ impl Redactor {
         Self {
             literals: RwLock::new(Literals::new(ctx)),
             ip_policy: IpPolicy::MaskAll,
+            only: None,
             state: Mutex::new(State::default()),
         }
     }
@@ -1719,6 +1722,18 @@ impl Redactor {
     pub fn with_ip_policy(mut self, p: IpPolicy) -> Self {
         self.ip_policy = p;
         self
+    }
+
+    /// Replaces values of `categories` only and leaves every other value as it is, including in JSON keys and
+    /// in values that a key names (builder style).
+    #[must_use]
+    pub fn with_only(mut self, categories: &'static [RedactionCategory]) -> Self {
+        self.only = Some(categories);
+        self
+    }
+
+    fn hides(&self, category: RedactionCategory) -> bool {
+        self.only.is_none_or(|o| o.contains(&category))
     }
 
     /// Replacement counts so far.
@@ -1736,6 +1751,10 @@ impl Redactor {
     /// identifier gives them (`run_media_<user>_games`, `home-<user>`, a lowercased SSID, an underscored UUID).
     #[must_use]
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        // Metric ids built from names by earlier builds are identifiers, not secrets.
+        if self.only.is_some() {
+            return self.redact_core(text);
+        }
         match rewrite_legacy_ids(text) {
             Cow::Borrowed(_) => self.redact_core(text),
             Cow::Owned(rewritten) => Cow::Owned(self.redact_core(&rewritten).into_owned()),
@@ -1762,7 +1781,7 @@ impl Redactor {
             cands = self.collect(text);
         }
         // Text that is already a placeholder (a second pass over redacted output) is left alone.
-        cands.retain(|c| !is_placeholder(&text[c.start..c.end]));
+        cands.retain(|c| self.hides(c.cat) && !is_placeholder(&text[c.start..c.end]));
         if cands.is_empty() {
             return Cow::Borrowed(text);
         }
@@ -1971,7 +1990,7 @@ impl Redactor {
                 let mut out = serde_json::Map::new();
                 let mut collected = HashSet::new();
                 for (k, x) in o {
-                    let cat = forced.or_else(|| classify_json_key(k));
+                    let cat = forced.or_else(|| classify_json_key(k).filter(|c| self.hides(*c)));
                     let key = match forced {
                         Some(f) => self.force(f, k),
                         None => self.redact(k).into_owned(),
@@ -2073,7 +2092,7 @@ impl Redactor {
     /// Replaces a whole value known (from its key) to be of category `cat`. Empty text stays empty (there is
     /// nothing to hide) and this module's own placeholders are not wrapped twice.
     fn force(&self, cat: RedactionCategory, value: &str) -> String {
-        if value.is_empty() || is_placeholder(value) {
+        if !self.hides(cat) || value.is_empty() || is_placeholder(value) {
             return value.to_string();
         }
         self.state.lock().placeholder(cat, cat.tag(), normalize(cat, value))
@@ -2808,6 +2827,25 @@ mod tests {
         for leak in ["My Cafe", "aa:bb:cc", "Guest Net", "Neighbour", "HomeNet"] {
             assert!(!o.contains(leak), "leak {leak}: {o}");
         }
+    }
+
+    #[test]
+    fn a_restricted_redactor_replaces_only_its_categories_in_text_keys_and_named_values() {
+        let red = Redactor::with_context(&RedactionContext::new().with_hostname("oldbox"))
+            .with_only(&[RedactionCategory::Secret]);
+        let text = "oldbox 192.168.1.20 aa:bb:cc:dd:ee:ff net.wlp3s0.rx password=hunter2 token: abc123def";
+        let o = red.redact(text).into_owned();
+        assert!(o.starts_with("oldbox 192.168.1.20 aa:bb:cc:dd:ee:ff net.wlp3s0.rx password=<secret-"), "{o}");
+        assert!(!o.contains("hunter2") && !o.contains("abc123def"), "{o}");
+        let v = serde_json::json!({"serial_number": "SN123456", "hostname": "oldbox", "api_key": {"a": 12345}});
+        let o = red.redact_json(&v);
+        assert_eq!(o["serial_number"], "SN123456");
+        assert_eq!(o["hostname"], "oldbox");
+        assert!(!o.to_string().contains("12345,") && !o["api_key"].to_string().contains("12345"), "{o}");
+        assert_eq!(red.redact_change_path("drives[Model SN123456].x"), "drives[Model SN123456].x");
+        assert_eq!(red.redact_value_at_path("bios.serial_number", "SN123456"), "SN123456");
+        let c = red.counts();
+        assert_eq!(c.total(), c.occurrences(RedactionCategory::Secret));
     }
 
     #[test]

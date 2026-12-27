@@ -77,6 +77,9 @@ pub struct AuditEntry {
     pub bytes: u64,
     /// Redactions applied to the result.
     pub redactions: u64,
+    /// The grants in force had redaction off, so identifying details were not replaced.
+    #[serde(default)]
+    pub unredacted: bool,
     /// How it ended.
     pub outcome: Outcome,
     /// A short fixed reason for a refusal or error (never data).

@@ -7,7 +7,7 @@
 use hypsicare_analyze::Scope;
 use hypsicare_core::{Paths, SessionId, TimeRange};
 use hypsicare_mcp::audit::{AuditEntry, AuditLog, Outcome};
-use hypsicare_mcp::grants::{Grant, GrantStore, SharingFile};
+use hypsicare_mcp::grants::{Grant, GrantStore, Redaction, SharingFile};
 use hypsicare_mcp::token::TokenStore;
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -83,7 +83,14 @@ pub(crate) trait AccessFiles: Send + Sync {
     /// Reads everything.
     fn snapshot(&self, now_ms: i64) -> Snapshot;
     /// Creates a grant (written atomically).
-    fn create(&self, scope: Scope, label: &str, now_ms: i64, expires_ms: Option<i64>) -> Result<Grant, String>;
+    fn create(
+        &self,
+        scope: Scope,
+        label: &str,
+        now_ms: i64,
+        expires_ms: Option<i64>,
+        redaction: Redaction,
+    ) -> Result<Grant, String>;
     /// Revokes one grant. `Ok(true)` when it was active.
     fn revoke(&self, id: &str) -> Result<bool, String>;
     /// Revokes every active grant; returns how many.
@@ -152,8 +159,15 @@ impl AccessFiles for FileAccess {
         }
     }
 
-    fn create(&self, scope: Scope, label: &str, now_ms: i64, expires_ms: Option<i64>) -> Result<Grant, String> {
-        self.grants.create_grant(scope, label, now_ms, expires_ms).map_err(|e| e.to_string())
+    fn create(
+        &self,
+        scope: Scope,
+        label: &str,
+        now_ms: i64,
+        expires_ms: Option<i64>,
+        redaction: Redaction,
+    ) -> Result<Grant, String> {
+        self.grants.create_grant(scope, label, now_ms, expires_ms, redaction).map_err(|e| e.to_string())
     }
 
     fn revoke(&self, id: &str) -> Result<bool, String> {
@@ -194,6 +208,7 @@ impl DemoAccess {
             expires_ms: ttl.map(|t| now_ms - age + t),
             label: label.to_string(),
             revoked,
+            redaction: Redaction::Off,
         };
         let view = Scope::CurrentView(hypsicare_analyze::scope::ViewScope {
             session: session.clone(),
@@ -227,6 +242,7 @@ impl DemoAccess {
                 rows,
                 bytes: rows * 180,
                 redactions: rows / 6,
+                unredacted: false,
                 outcome,
                 reason: reason.map(Into::into),
                 duration_ms: 12,
@@ -263,7 +279,14 @@ impl AccessFiles for DemoAccess {
         }
     }
 
-    fn create(&self, scope: Scope, label: &str, now_ms: i64, expires_ms: Option<i64>) -> Result<Grant, String> {
+    fn create(
+        &self,
+        scope: Scope,
+        label: &str,
+        now_ms: i64,
+        expires_ms: Option<i64>,
+        redaction: Redaction,
+    ) -> Result<Grant, String> {
         if expires_ms.is_some_and(|e| e <= now_ms) {
             return Err("expiry must be in the future".into());
         }
@@ -276,6 +299,7 @@ impl AccessFiles for DemoAccess {
             expires_ms,
             label: label.to_string(),
             revoked: false,
+            redaction,
         };
         self.grants.lock().push(g.clone());
         Ok(g)
@@ -333,12 +357,12 @@ mod tests {
         let d = DemoAccess::new(1_000_000_000, SessionId::new(1, 1));
         let now = 1_000_000_000;
         assert_eq!(d.snapshot(now).active().len(), 1, "the second demo grant has already expired");
-        let g = d.create(Scope::All, "x", now, Some(now + 1000)).unwrap();
+        let g = d.create(Scope::All, "x", now, Some(now + 1000), Redaction::Off).unwrap();
         assert_eq!(d.snapshot(now).active().len(), 2);
         assert!(d.revoke(&g.id).unwrap());
         assert!(!d.revoke(&g.id).unwrap());
         assert_eq!(d.revoke_all(now).unwrap(), 1);
         assert!(d.snapshot(now).active().is_empty());
-        assert!(d.create(Scope::All, "x", now, Some(now)).is_err());
+        assert!(d.create(Scope::All, "x", now, Some(now), Redaction::Off).is_err());
     }
 }

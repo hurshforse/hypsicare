@@ -77,7 +77,7 @@ impl Drop for Child2 {
 fn stdio_child_initialize_list_and_call() {
     let env = Env::new();
     let fx = build_fixture(&env.store);
-    env.grants().create_grant(Scope::All, "child", 1, None).unwrap();
+    env.grants().create_grant(Scope::All, "child", 1, None, hypsicare_mcp::Redaction::On).unwrap();
     let mut c = spawn_stdio(&env);
     let init = c.call(
         1,
@@ -105,7 +105,7 @@ fn stdio_child_initialize_list_and_call() {
 #[test]
 fn stdio_child_survives_hostile_input() {
     let env = Env::new();
-    env.grants().create_grant(Scope::All, "child", 1, None).unwrap();
+    env.grants().create_grant(Scope::All, "child", 1, None, hypsicare_mcp::Redaction::On).unwrap();
     let mut c = spawn_stdio(&env);
     c.call(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
     let mut sent = 0;
@@ -141,7 +141,7 @@ fn stdio_child_survives_hostile_input() {
 #[test]
 fn stdio_child_exits_cleanly_at_end_of_input_and_answers_what_was_sent() {
     let env = Env::new();
-    env.grants().create_grant(Scope::All, "child", 1, None).unwrap();
+    env.grants().create_grant(Scope::All, "child", 1, None, hypsicare_mcp::Redaction::On).unwrap();
     let mut child = command(&env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin

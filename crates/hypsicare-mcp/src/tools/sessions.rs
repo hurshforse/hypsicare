@@ -109,6 +109,7 @@ fn get_sharing_scope(ctx: &CallCtx<'_>, _args: &Args) -> Result<Reply, ToolError
             json!({
                 "id": g.id,
                 "label": g.label,
+                "redaction": g.redaction,
                 "kind": kind,
                 "covers": g.scope.describe(),
                 "detail": extra,
@@ -120,6 +121,7 @@ fn get_sharing_scope(ctx: &CallCtx<'_>, _args: &Args) -> Result<Reply, ToolError
         .collect();
     let data = json!({
         "sharing": "on",
+        "redaction": ctx.access.redaction(),
         "now_ms": ctx.now_ms,
         "grants": grants,
         "readable": {

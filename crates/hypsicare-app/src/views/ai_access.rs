@@ -2,7 +2,8 @@
 //!
 //! * A big status line: `Sharing is OFF`, or `Sharing: <scope> until <time>` with **Revoke**.
 //! * A grant wizard: scope (the current view built from the shell's selection, one whole session, or
-//!   everything retained), expiry, a redaction preview from a real dry run, and an explicit confirmation.
+//!   everything retained), expiry, the redaction choice (off for a new grant) with a preview from a real dry
+//!   run, and an explicit confirmation.
 //! * The active grants with Revoke and Revoke all, written atomically through `hypsicare-mcp`'s
 //!   [`GrantStore`](hypsicare_mcp::grants::GrantStore); the MCP server re-reads the file on every call, so
 //!   revocation is immediate. **This view is the only writer of `sharing.json`.**
@@ -33,8 +34,9 @@ use files::{AccessFiles, DemoAccess, FileAccess, Snapshot, TokenState};
 use hypsicare_analyze::Scope;
 use hypsicare_analyze::query::SessionSummary;
 use hypsicare_core::{Missing, SessionId};
+use hypsicare_mcp::access::combined_redaction;
 use hypsicare_mcp::audit::{AuditEntry, Outcome};
-use hypsicare_mcp::grants::Grant;
+use hypsicare_mcp::grants::{Grant, Redaction};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,6 +59,24 @@ const AUDIT_TABLE_FROM: f32 = 700.0;
 const AUDIT_GRANT_FROM: f32 = 940.0;
 /// The id of the confirmation dialog of the wizard.
 const CONFIRM_ID: &str = "ai-access-share";
+
+/// The label of the redaction setting.
+const HIDE_LABEL: &str = "Hide identifying details from AI clients";
+/// What an AI client can read when the setting is off (the categories of the redactor, minus what
+/// `hypsicare_mcp::shield::HIDDEN_WHEN_OFF` keeps).
+const SHOWN_TEXT: &str = "An AI client will see these as recorded, also inside log text, test notes and device inventory: host names, user names, home folder paths, MAC and IP addresses, hardware serial numbers, UUIDs and machine ids, Wi-Fi network names and e-mail addresses. What it reads may be sent to the assistant's provider.";
+/// What stays hidden when the setting is off.
+const KEPT_TEXT: &str = "Passwords, tokens and keys that Hypsicare recognises are still hidden. Recognition goes by patterns, so an unusual one in log text can get through.";
+/// What the setting does when it is on.
+const HIDDEN_TEXT: &str = "Host names, user names, home folder paths, MAC and IP addresses, serial numbers, UUIDs, Wi-Fi names, e-mail addresses and recognised passwords, tokens and keys are replaced with placeholders such as <host-1>. This is best effort.";
+
+/// How a grant's redaction is told in a list.
+fn redaction_words(r: Redaction) -> &'static str {
+    match r {
+        Redaction::On => "identifying details hidden",
+        Redaction::Off => "identifying details shown",
+    }
+}
 
 /// The steps of the grant wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -155,6 +175,14 @@ struct Wizard {
     session: Option<SessionId>,
     expiry: Expiry,
     label: String,
+    /// The redaction setting: off for every new grant.
+    hide: bool,
+}
+
+impl Wizard {
+    fn redaction(&self) -> Redaction {
+        if self.hide { Redaction::On } else { Redaction::Off }
+    }
 }
 
 /// The result of a background change, shown as a line and a toast.
@@ -170,6 +198,7 @@ struct Pending {
     scope: Scope,
     label: String,
     expires_ms: Option<i64>,
+    redaction: Redaction,
 }
 
 /// The AI access view.
@@ -292,9 +321,9 @@ impl AiAccessView {
     fn create_grant(&mut self, ctx: &mut ViewCtx<'_>, p: Pending) {
         let Some(files) = self.files.clone() else { return };
         let now = ctx.now_ms();
-        let described = scope_sentence(&p.scope);
+        let described = format!("{}, {}", scope_sentence(&p.scope), redaction_words(p.redaction));
         self.act.start(&ctx.services.jobs, "ai-access-create", move |_| {
-            Ok(match files.create(p.scope, &p.label, now, p.expires_ms) {
+            Ok(match files.create(p.scope, &p.label, now, p.expires_ms, p.redaction) {
                 Ok(g) => Notice {
                     ok: true,
                     text: format!(
@@ -424,7 +453,12 @@ impl AiAccessView {
                     ui.label(big(headline, t.warn));
                     let note = sanitize_inline(&g.label, 80);
                     let end = g.expires_ms.map(|e| format!("ends {} UTC", format_utc_datetime(e)));
-                    let more = [Some(note).filter(|n| !n.is_empty()), Some(scope_sentence(&g.scope)), end];
+                    let more = [
+                        Some(note).filter(|n| !n.is_empty()),
+                        Some(scope_sentence(&g.scope)),
+                        end,
+                        Some(redaction_words(g.redaction).to_string()),
+                    ];
                     dim(ui, &t, more.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} "));
                     if ui.button("Revoke").on_hover_text("Stops this sharing at once").clicked() {
                         revoke = Some((g.id.clone(), grant_name(g)));
@@ -432,6 +466,11 @@ impl AiAccessView {
                 }
                 many => {
                     ui.label(big(format!("Sharing: {} grants active", many.len()), t.warn));
+                    dim(
+                        ui,
+                        &t,
+                        format!("For all of them: {}.", redaction_words(combined_redaction(many.iter().copied()))),
+                    );
                     if ui.button("Revoke all").on_hover_text("Stops all sharing at once").clicked() {
                         revoke_all = true;
                     }
@@ -475,7 +514,7 @@ impl AiAccessView {
             dim(
                 ui,
                 t,
-                "It reads through read-only tools, after identifiers (host names, users, addresses, serial numbers, secrets) are replaced. Every call is logged below.",
+                "It reads through read-only tools. Recognised passwords, tokens and keys are replaced. Host names, user names, addresses, serial numbers and other identifying details are shown as recorded unless you choose to hide them. Every call is logged below.",
             );
         });
     }
@@ -485,7 +524,11 @@ impl AiAccessView {
         card(ui, &t, |ui| {
             section_heading(ui, "Share with an AI assistant");
             if !self.wizard.open {
-                dim(ui, &t, "Choose what to share, for how long, and see what is redacted before anything is allowed.");
+                dim(
+                    ui,
+                    &t,
+                    "Choose what to share, for how long, and whether identifying details are hidden, before anything is allowed.",
+                );
                 if primary_button(ui, &t, "Start sharing\u{2026}").clicked() {
                     self.open_wizard(ctx);
                 }
@@ -632,6 +675,15 @@ impl AiAccessView {
     fn step_redaction(&mut self, ui: &mut Ui, ctx: &mut ViewCtx<'_>, t: &Tokens, collected: &Collected) {
         let scope = self.resolve(collected).map(|(s, _)| s);
         let mut can_next = false;
+        ui.checkbox(&mut self.wizard.hide, HIDE_LABEL);
+        if self.wizard.hide {
+            ui.add(egui::Label::new(HIDDEN_TEXT).wrap());
+        } else {
+            ui.add(egui::Label::new(RichText::new(SHOWN_TEXT).color(t.warn)).wrap());
+            ui.add(egui::Label::new(KEPT_TEXT).wrap());
+            self.older_grants_warning(ui, ctx, t);
+        }
+        ui.add_space(theme::SPACE);
         match scope {
             Err(why) => {
                 ui.label(RichText::new(why).color(t.warn));
@@ -649,6 +701,21 @@ impl AiAccessView {
             }
         }
         self.nav_buttons(ui, t, can_next, "Next: confirm");
+    }
+
+    /// A new grant without redaction changes nothing while another active grant asks for it.
+    fn older_grants_warning(&self, ui: &mut Ui, ctx: &ViewCtx<'_>, t: &Tokens) {
+        let now = ctx.now_ms();
+        let Some(Ok(file)) = self.snapshot.value().map(|s| &s.grants) else { return };
+        let n = file.active(now).iter().filter(|g| g.redaction == Redaction::On).count();
+        if n > 0 {
+            let text = format!(
+                "{} still {} identifying details. While any of them is active, AI clients get placeholders for everything, including what you share now. Revoke under Active grants to show values as recorded.",
+                plural(n as u64, "active grant", "active grants"),
+                if n == 1 { "hides" } else { "hide" }
+            );
+            ui.add(egui::Label::new(RichText::new(text).color(t.crit)).wrap());
+        }
     }
 
     /// Draws the dry run; `true` when it is there to be read.
@@ -682,10 +749,21 @@ impl AiAccessView {
             plural(c.tests, "test", "tests")
         ));
         let rows = redaction_rows(&d.preview);
+        let hide = self.wizard.hide;
         if rows.is_empty() {
-            ui.label(RichText::new("The sample contains no identifiers that need replacing. Redaction stays on and is applied again on every request.").color(t.text_dim));
+            ui.label(
+                RichText::new(
+                    "No identifiers were found in the sample. Other data in the shared scope can still hold some.",
+                )
+                .color(t.text_dim),
+            );
         } else {
-            ui.label(RichText::new("Replaced before an AI client sees the text").strong());
+            let heading = if hide {
+                "Replaced before an AI client sees the text"
+            } else {
+                "Found in the sample. An AI client sees these as recorded, except secrets."
+            };
+            ui.add(egui::Label::new(RichText::new(heading).strong()).wrap());
             egui::Grid::new("ai-redaction-counts").num_columns(3).spacing([14.0, 3.0]).show(ui, |ui| {
                 ui.label(RichText::new("Category").color(t.text_faint));
                 ui.label(RichText::new("Replacements").color(t.text_faint));
@@ -699,7 +777,7 @@ impl AiAccessView {
                 }
             });
         }
-        if !d.samples.is_empty() {
+        if hide && !d.samples.is_empty() {
             ui.add_space(theme::SPACE);
             ui.label(RichText::new("Examples (recorded text, then what the AI client gets)").strong());
             for s in &d.samples {
@@ -710,7 +788,7 @@ impl AiAccessView {
                 ui.add_space(2.0);
             }
         }
-        if d.gap.policy_differs {
+        if hide && d.gap.policy_differs {
             ui.add_space(theme::SPACE);
             ui.add(egui::Label::new(RichText::new(crate::privacy::MCP_LIMITATION).color(t.warn)).wrap());
             if d.gap.names_left_in_text.is_empty() {
@@ -738,7 +816,9 @@ impl AiAccessView {
         for w in &d.preview.warnings {
             ui.label(RichText::new(sanitize_inline(w, 300)).color(t.warn));
         }
-        dim(ui, t, format!("{} recent events were checked for the examples.", d.scanned));
+        if hide {
+            dim(ui, t, format!("{} recent events were checked for the examples.", d.scanned));
+        }
         true
     }
 
@@ -752,19 +832,35 @@ impl AiAccessView {
         let until =
             expires.map_or("until you revoke it".to_string(), |e| format!("until {} UTC", format_utc_datetime(e)));
         ui.label(RichText::new(format!("Allow AI clients to read {}, {until}.", scope_sentence(&scope))).strong());
-        ui.label("Text is redacted first. You can revoke at any time; revoking takes effect on the next call.");
+        let redaction = self.wizard.redaction();
+        let details = match redaction {
+            Redaction::On => "Identifying details are replaced by placeholders.",
+            Redaction::Off => {
+                "Identifying details are shown as recorded; recognised passwords, tokens and keys are still hidden."
+            }
+        };
+        ui.add(egui::Label::new(details).wrap());
+        if redaction == Redaction::Off {
+            self.older_grants_warning(ui, ctx, t);
+        }
+        ui.label("You can revoke at any time; revoking takes effect on the next call.");
         ui.add_space(theme::SPACE);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Back").clicked() {
                 self.wizard.step = Step::Redaction;
             }
             if crate::widgets::primary_button(ui, t, "Share").clicked() {
-                self.pending = Some(Pending { scope: scope.clone(), label: self.wizard.label.clone(), expires_ms: expires });
+                self.pending = Some(Pending {
+                    scope: scope.clone(),
+                    label: self.wizard.label.clone(),
+                    expires_ms: expires,
+                    redaction,
+                });
                 ctx.confirm(ConfirmRequest {
                     id: CONFIRM_ID.to_string(),
                     title: "Share with AI clients?".to_string(),
                     summary: format!(
-                        "AI clients that connect to hypsicare-mcp will be able to read {}, {until}. Identifiers are redacted. You can revoke it here at any time.",
+                        "AI clients that connect to hypsicare-mcp will be able to read {}, {until}. {details} You can revoke it here at any time.",
                         scope_sentence(&scope)
                     ),
                     command: None,
@@ -806,7 +902,8 @@ impl AiAccessView {
                         revoke = Some((g.id.clone(), grant_name(g)));
                     }
                 });
-                ui.label(RichText::new(scope_sentence(&g.scope)).size(theme::SIZE_CAPTION).color(t.text_dim))
+                let covers = format!("{} \u{b7} {}", scope_sentence(&g.scope), redaction_words(g.redaction));
+                ui.label(RichText::new(covers).size(theme::SIZE_CAPTION).color(t.text_dim))
                     .on_hover_text(format!("Grant {}", g.id));
             }
             if active.len() > 1 {
@@ -905,7 +1002,7 @@ impl AiAccessView {
                     ] {
                         ui.label(l);
                     }
-                    ui.label(RichText::new("Anyone who has the tunnel address and the token can read what you shared, and the tunnel provider carries the (redacted) traffic. Share the shortest scope and expiry that works, and revoke when done.").color(t.warn));
+                    ui.label(RichText::new("Anyone who has the tunnel address and the token can read what you shared, and the tunnel provider carries the traffic, with whatever your grant shows. Share the shortest scope and expiry that works, and revoke when done.").color(t.warn));
                 }
             }
         });

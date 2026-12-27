@@ -533,7 +533,9 @@ fn the_same_session_scope_gives_the_same_facts_in_analysis_mcp_and_markdown() {
     let home = Home::new();
     let fx = build_rich(&home.store());
     let scope = Scope::session(fx.s1.clone());
-    GrantStore::new(&home.paths).create_grant(scope.clone(), "s1", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(scope.clone(), "s1", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let g = gui(&home, &scope, &fx.s1, true);
     let m = mcp_side(&home, fx.s1.as_str(), true);
     let (r, n) = report_side(&home, &scope, fx.s1.as_str(), true);
@@ -553,7 +555,9 @@ fn a_current_view_scope_is_honoured_identically_by_all_three() {
         &filter,
         vec![MetricId::new("cpu.total.util"), MetricId::new("gpu.0.temp")],
     );
-    GrantStore::new(&home.paths).create_grant(scope.clone(), "view", now_ms(), None).unwrap();
+    GrantStore::new(&home.paths)
+        .create_grant(scope.clone(), "view", now_ms(), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let g = gui(&home, &scope, &fx.s1, true);
     let m = mcp_side(&home, fx.s1.as_str(), true);
     let (r, _) = report_side(&home, &scope, fx.s1.as_str(), true);

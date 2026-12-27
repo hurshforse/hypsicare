@@ -743,9 +743,10 @@ Known limitations (the full list is `docs/evidence/KNOWN_LIMITATIONS.md`, items 
 
 - There is no SSE or GET stream (a GET returns 405).
 - A multi-view union is exact only where one view can express it.
-- Late host names use MCP-side literals, so placeholder numbers can skip.
-- Redaction is best effort (see [SECURITY.md](SECURITY.md)). The output boundary applies the
-  `Redactor`, whose identifier layer gives filesystems, interfaces, disks and hwmon devices opaque
+- With redaction on, late host names use MCP-side literals, so placeholder numbers can skip.
+- Redaction is best effort (see [SECURITY.md](SECURITY.md)). Per grant, the output boundary applies the
+  `Redactor` in full when redaction is on, and only the secrets (`shield::HIDDEN_WHEN_OFF`) when every active grant
+  is off. The identifier layer gives filesystems, interfaces, disks and hwmon devices opaque
   metric ids (`fs.m<hash>`, `net.if<hash>`, `disk.d<hash>`, `hwmon.h<hash>`); a new collector must
   not build a metric id from a name, a path or a serial.
 

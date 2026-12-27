@@ -170,7 +170,7 @@ Starting any test offers `Start recording too` if the recorder is off (default o
 
 **Incident** — the four questions as four sections, each with evidence chips that open the source; a confidence summary; suggested next tests as buttons that preconfigure the Stability view. `[Export Markdown]` `[Share with AI]`.
 
-**AI access** — big status: `Sharing is OFF` / `Sharing: ⟨scope⟩ until ⟨time⟩ [Revoke]`. Grant wizard: scope (current view / one session / everything retained) → expiry → redaction preview (counts by category, sample before/after) → confirm. Connection help tabs: Claude Desktop/Code (local bridge config snippet), remote (token + tunnel instructions), ChatGPT. Audit table of every MCP call (time, client, tool, scope, rows returned). States plainly what the AI can never do: run commands, read arbitrary files, control services, start tests.
+**AI access** — big status: `Sharing is OFF` / `Sharing: ⟨scope⟩ until ⟨time⟩ [Revoke]`. Grant wizard: scope (current view / one session / everything retained) → expiry → redaction preview (step 3: the box "Hide identifying details from AI clients", unticked by default; counts by category, sample before/after) → confirm. Connection help tabs: Claude Desktop/Code (local bridge config snippet), remote (token + tunnel instructions), ChatGPT. Audit table of every MCP call (time, client, tool, scope, rows returned). States plainly what the AI can never do: run commands, read arbitrary files, control services, start tests.
 
 **Export** — two cards: *Selected* (shows current selection: entries, filters, range) and *Everything retained*. Preview pane: scope summary, estimated size, files to be written, redactions by category, missing data list. `[Choose folder…]` `[Export]`. Local only.
 

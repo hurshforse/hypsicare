@@ -17,7 +17,7 @@
 //! Cross-session analyses (`compare_runs`) need one scope that covers both sides; see
 //! [`Access::scope_for_all_of`].
 
-use crate::grants::Grant;
+use crate::grants::{Grant, Redaction};
 use hypsicare_analyze::Scope;
 use hypsicare_analyze::scope::ViewScope;
 use hypsicare_core::SessionId;
@@ -38,6 +38,19 @@ pub struct Access {
     /// Grant ids whose `CurrentView` could not be merged into the view used for their session.
     unmerged: Vec<String>,
     grant_ids: Vec<String>,
+    redaction: Redaction,
+}
+
+/// Identifying details are shown only if there is a grant and **every** one of `grants` says so: one grant that
+/// asks for redaction redacts everything, whichever grant makes a row readable.
+#[must_use]
+pub fn combined_redaction<'a>(grants: impl IntoIterator<Item = &'a Grant>) -> Redaction {
+    let mut grants = grants.into_iter().peekable();
+    if grants.peek().is_some() && grants.all(|g| g.redaction == Redaction::Off) {
+        Redaction::Off
+    } else {
+        Redaction::On
+    }
 }
 
 fn metric_set(v: &ViewScope) -> BTreeSet<&str> {
@@ -88,7 +101,7 @@ impl Access {
     /// Combines `grants` (which must already be filtered to the active ones).
     #[must_use]
     pub fn from_grants(grants: &[&Grant]) -> Self {
-        let mut a = Self::default();
+        let mut a = Self { redaction: combined_redaction(grants.iter().copied()), ..Self::default() };
         // Newest first, so "the newest view wins" is a plain first-come rule.
         let mut sorted: Vec<&Grant> = grants.to_vec();
         sorted.sort_by(|x, y| y.created_ms.cmp(&x.created_ms).then_with(|| x.id.cmp(&y.id)));
@@ -153,6 +166,12 @@ impl Access {
     #[must_use]
     pub fn is_all(&self) -> bool {
         self.all.is_some()
+    }
+
+    /// Whether results are redacted under these grants ([`combined_redaction`]).
+    #[must_use]
+    pub fn redaction(&self) -> Redaction {
+        self.redaction
     }
 
     /// Ids of every active grant (newest first).
@@ -226,6 +245,10 @@ impl Access {
         let mut h = Fnv::new();
         if self.all.is_some() {
             h.write(b"all");
+        }
+        // A filtered cursor is a position among matches of the text as shown.
+        if self.redaction == Redaction::Off {
+            h.write(b"unredacted");
         }
         for (id, p) in &self.sessions {
             h.write(id.as_str().as_bytes());

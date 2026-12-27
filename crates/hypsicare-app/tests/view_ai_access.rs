@@ -15,7 +15,7 @@ use hypsicare_app::state::ExportEntry;
 use hypsicare_app::views::AiAccessView;
 use hypsicare_core::{EndReason, EventFilter, EventSource, MetricId, Paths, SessionId, Severity, TimeRange, Unit};
 use hypsicare_mcp::access::Access;
-use hypsicare_mcp::grants::GrantStore;
+use hypsicare_mcp::grants::{GrantStore, Redaction};
 use hypsicare_mcp::{Connection, McpServer, ServerConfig, Transport};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -232,6 +232,61 @@ fn the_expiry_options_set_the_expiry_in_the_sharing_file() {
 }
 
 #[test]
+fn a_new_grant_shows_identifying_details_unless_the_setting_is_ticked_and_an_older_redacted_grant_is_named() {
+    let home = Home::new();
+    let session = recording(&home);
+    let mut h = rig_stored(&home, |_| {});
+    assert!(pump(&mut h, |h| has(h, "Sharing is OFF")), "{:?}", texts(&h));
+    let hide = "Hide identifying details from AI clients";
+    let message = |h: &H, id: i64| {
+        let _ = h;
+        let (is_error, text) = call(&connection(&home), id, "search_events", json!({"session": session.as_str()}));
+        assert!(!is_error, "{text}");
+        text
+    };
+
+    // left alone: off, and the screen says what that shows
+    click(&mut h, "Start sharing\u{2026}");
+    click(&mut h, "Everything retained");
+    click(&mut h, "Next: expiry");
+    click(&mut h, "Next: redaction preview");
+    assert!(pump(&mut h, |h| has_part(h, "Dry run over the shared scope")), "{:?}", texts(&h));
+    assert!(has_part(&h, "will see these as recorded"), "{:?}", texts(&h));
+    assert!(has_part(&h, "Passwords, tokens and keys that Hypsicare recognises are still hidden"));
+    assert!(!has_part(&h, "Examples (recorded text"));
+    click(&mut h, "Next: confirm");
+    click(&mut h, "Share");
+    h.state_mut().state.confirm.confirm();
+    assert!(pump(&mut h, |_| !active_access(&home).is_empty()), "{:?}", texts(&h));
+    assert_eq!(active_access(&home).redaction(), Redaction::Off);
+    assert!(message(&h, 2).contains("192.168.7.44"));
+    assert!(pump(&mut h, |h| has_part(h, "identifying details shown")), "{:?}", texts(&h));
+
+    // ticked: a redacted grant, and the server redacts while it is active
+    click(&mut h, "Start sharing\u{2026}");
+    click(&mut h, "Everything retained");
+    click(&mut h, "Next: expiry");
+    click(&mut h, "Next: redaction preview");
+    click(&mut h, hide);
+    assert!(pump(&mut h, |h| has_part(h, "Examples (recorded text")), "{:?}", texts(&h));
+    assert!(!has_part(&h, "will see these as recorded"));
+    click(&mut h, "Next: confirm");
+    click(&mut h, "Share");
+    h.state_mut().state.confirm.confirm();
+    assert!(pump(&mut h, |_| GrantStore::new(&paths(&home)).load().unwrap().grants.len() == 2));
+    assert_eq!(active_access(&home).redaction(), Redaction::On);
+    assert!(!message(&h, 3).contains("192.168.7.44"));
+
+    // the next wizard starts off again and says that the redacted grant still wins
+    assert!(pump(&mut h, |h| has_part(h, "identifying details hidden")), "{:?}", texts(&h));
+    click(&mut h, "Start sharing\u{2026}");
+    click(&mut h, "Everything retained");
+    click(&mut h, "Next: expiry");
+    click(&mut h, "Next: redaction preview");
+    assert!(pump(&mut h, |h| has_part(h, "1 active grant still hides identifying details")), "{:?}", texts(&h));
+}
+
+#[test]
 fn the_redaction_preview_counts_planted_identifiers_and_shows_before_and_after() {
     let home = Home::new();
     let session = recording(&home);
@@ -239,6 +294,7 @@ fn the_redaction_preview_counts_planted_identifiers_and_shows_before_and_after()
     assert!(pump(&mut h, |h| has(h, "Next: expiry")));
     click(&mut h, "Next: expiry");
     click(&mut h, "Next: redaction preview");
+    click(&mut h, "Hide identifying details from AI clients");
     assert!(pump(&mut h, |h| has(h, "Replaced before an AI client sees the text")), "{:?}", texts(&h));
     for t in ["IP addresses", "MAC addresses", "email addresses"] {
         assert!(has(&h, t), "{t:?} missing in {:?}", texts(&h));
@@ -254,7 +310,7 @@ fn the_redaction_preview_counts_planted_identifiers_and_shows_before_and_after()
     );
     // the counts are non-zero numbers, not a row of zeros: every listed category has at least one replacement
     let preview_text = texts(&h).join("\n");
-    assert!(!preview_text.contains("The sample contains no identifiers"));
+    assert!(!preview_text.contains("No identifiers were found in the sample"));
 }
 
 #[test]
@@ -294,7 +350,13 @@ fn the_audit_table_lists_what_the_real_server_logged_and_refreshes_by_itself() {
     assert!(has(&h, "list_sessions"));
     // now a grant and a call that returns data
     GrantStore::new(&home.paths)
-        .create_grant(Scope::Session { id: session }, "audit test", NOW_MS, Some(NOW_MS + 10 * MIN))
+        .create_grant(
+            Scope::Session { id: session },
+            "audit test",
+            NOW_MS,
+            Some(NOW_MS + 10 * MIN),
+            hypsicare_mcp::Redaction::On,
+        )
         .unwrap();
     let (err, text) = call(&conn, 21, "list_sessions", json!({}));
     assert!(!err, "{text}");

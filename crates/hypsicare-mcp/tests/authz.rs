@@ -318,7 +318,7 @@ fn revocation_takes_effect_on_the_very_next_call_of_the_same_connection() {
 fn expiry_is_honoured_with_the_injected_clock() {
     let (env, fx) = setup();
     let now = env.now.load(Ordering::SeqCst);
-    env.grants().create_grant(Scope::All, "short", now, Some(now + 1000)).unwrap();
+    env.grants().create_grant(Scope::All, "short", now, Some(now + 1000), hypsicare_mcp::Redaction::On).unwrap();
     let mut c = Client::ready(&env);
     assert!(!c.call("list_sessions", json!({})).is_error);
     env.now.store(now + 999, Ordering::SeqCst);
@@ -328,7 +328,7 @@ fn expiry_is_honoured_with_the_injected_clock() {
     assert!(r.is_error && r.text.contains("Sharing is off"), "expiry instant is exclusive");
     env.now.store(now + 10_000_000, Ordering::SeqCst);
     assert!(c.call("get_incident_report", json!({"session": fx.s1.as_str()})).is_error);
-    assert!(env.grants().create_grant(Scope::All, "past", now, Some(now)).is_err());
+    assert!(env.grants().create_grant(Scope::All, "past", now, Some(now), hypsicare_mcp::Redaction::On).is_err());
 }
 
 #[test]
@@ -364,7 +364,10 @@ fn several_grants_combine_as_a_union_without_widening_views() {
         vec![MetricId::new("gpu.0.temp")],
     );
     env2.now.fetch_add(5, Ordering::SeqCst);
-    let newer = env2.grants().create_grant(other, "newer", env2.now.load(Ordering::SeqCst), None).unwrap();
+    let newer = env2
+        .grants()
+        .create_grant(other, "newer", env2.now.load(Ordering::SeqCst), None, hypsicare_mcp::Redaction::On)
+        .unwrap();
     let mut c2 = Client::ready(&env2);
     let r = c2.call("get_sharing_scope", json!({}));
     r.ok();
@@ -388,8 +391,10 @@ fn grants_api_roundtrip_modes_and_pruning() {
     let env = Env::new();
     let store = env.grants();
     assert!(store.load().unwrap().grants.is_empty(), "a missing file means sharing is off");
-    let a = store.create_grant(Scope::All, "debugging\nthe freeze", 1000, None).unwrap();
-    let b = store.create_grant(Scope::session(common::sid(1)), "short", 1000, Some(2000)).unwrap();
+    let a = store.create_grant(Scope::All, "debugging\nthe freeze", 1000, None, hypsicare_mcp::Redaction::On).unwrap();
+    let b = store
+        .create_grant(Scope::session(common::sid(1)), "short", 1000, Some(2000), hypsicare_mcp::Redaction::On)
+        .unwrap();
     assert!(a.id.starts_with("g-") && a.id != b.id);
     assert_eq!(a.label, "debuggingthe freeze", "control characters are dropped from labels");
     let mode = std::fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;

@@ -136,7 +136,8 @@ on no network port.
 
 A grant is the permission you give an assistant. Create grants in the GUI under the AI access
 screen (the navigation path is shown in the server's own messages as **Hypsicare > AI access**).
-The grant wizard has these steps: scope, expiry, redaction preview, confirm.
+The grant wizard has these steps: scope, expiry, redaction preview (which holds the setting described in
+section 4), confirm.
 
 Scope choices:
 
@@ -150,8 +151,8 @@ Scope choices:
 Expiry choices: 15 minutes, 1 hour, 24 hours, or until you revoke it.
 
 Before you confirm, the wizard runs a redaction dry run on a sample of the data in scope. It shows
-counts by category and before and after examples. The confirm step states what is shared and until
-when.
+counts by category and, when identifying details are hidden, before and after examples. The confirm step
+states what is shared and until when.
 
 Several active grants combine as a union. A grant over one session never gives access to another
 session unless a grant covers it. When several view grants cover one session, the server merges them
@@ -201,11 +202,37 @@ outcome.
 
 ## 4. Redaction
 
-Redaction is best effort. It is a safety net, not a guarantee. Read the redaction preview in the grant wizard before you
-confirm, and check the answers you get before you share them further.
+Redaction is a setting of each grant, not of the server. In the grant wizard, step 3 ("Redaction preview") has the box
+**Hide identifying details from AI clients**. It is unticked by default for a new grant. The setting is the same over
+stdio and HTTP, and the client cannot change it.
 
-Before any text leaves the server, it is redacted at the output boundary: every result passes through one redactor, so
-no tool can forget to apply it. Identifying values are replaced by placeholders. The categories are:
+- **Ticked (on).** Identifying values are replaced by placeholders such as `<host-1>`. This is the behaviour of earlier
+  versions, and it is what a grant without the setting means. It is best effort: a safety net, not a guarantee.
+- **Unticked (off), the default for a new grant.** Identifying details are shown as recorded, also inside log text, test
+  notes and the device inventory. What the assistant reads may be sent to its provider. Passwords, tokens and keys that
+  Hypsicare recognises are still replaced, for example with `<secret-1>`. Recognition goes by pattern and is best effort:
+  an unusual secret in log text can get through, for example a random token in plain prose, or `password is X` without
+  a `:` or `=`.
+
+Whichever you choose, read the redaction preview before you confirm. If several grants are active and any one of them is
+on, everything is hidden, whichever grant makes the data readable.
+
+### Changing a grant's redaction
+
+There is no way to edit a grant. Grants made before this setting existed stay on. To change one:
+
+1. Under **Active grants** in the AI access screen, revoke the grant, or use **Revoke all**.
+2. Choose **Start sharing…** again. Leave the box unticked to show identifying details as recorded, or tick it to hide them.
+3. Check the redaction preview, then confirm.
+
+A `hypsicare-mcp` process that was already running before the upgrade must be restarted to honour an unredacted grant.
+Until then it reports sharing as off. An older Hypsicare build reads an unredacted grant as an unknown field and shares
+nothing for it, and an older app that writes `sharing.json` drops that grant from the file.
+
+### What is replaced when redaction is on
+
+With redaction on, every result passes through one redactor at the output boundary, so no tool can forget to apply it.
+With redaction off, the same boundary replaces only recognised passwords, tokens and keys. The categories when it is on are:
 
 - hostnames
 - usernames
@@ -232,8 +259,8 @@ How the redactor knows what to remove:
   alone reveals nothing. Ids recorded by earlier builds are rewritten on the way out for the `fs`, `net`, `disk`, `hwmon` and
   `cpu.hwmon` families.
 
-Placeholders are stable. The same value gets the same placeholder for as long as the MCP session lasts, for example
-`<host-1>` or `<mac-2>`. Hostnames discovered later get `<host-late-N>`, so placeholder numbers can skip, but they stay stable
+With redaction on, placeholders are stable. The same value gets the same placeholder for as long as the MCP session lasts,
+for example `<host-1>` or `<mac-2>`. Hostnames discovered later get `<host-late-N>`, so placeholder numbers can skip, but they stay stable
 and distinct. Every dotted four-number string is redacted as an IP address, so some firmware and Vulkan versions appear as
 `<ip4-N>` (over-redaction, never a leak).
 
@@ -244,7 +271,7 @@ Known gaps (the complete list is in [evidence/KNOWN_LIMITATIONS.md](evidence/KNO
 [SECURITY.md](SECURITY.md)):
 
 - A secret in an unseen format, with no marker word and no known value (a random token in free prose), is not caught.
-- A few log forms that quote an account name are recognised only **after the name is known** from another line or an
+- With redaction on, a few log forms that quote an account name are recognised only **after the name is known** from another line or an
   inventory: systemd-logind `Failed to start session scope: user X`, `Created slice User Slice of X`, account names inside
   `sudo` command arguments, and any daemon that prints a bare account name outside the known forms. These are mostly
   Info-level lines. The recorder keeps only `notice` and more severe events by default (events with a diagnostic tag are kept
@@ -442,8 +469,8 @@ Important:
 - **Hypsicare does not provide a public address, a TLS certificate or a tunnel.** You run your own
   secure tunnel or reverse proxy. Choose and trust it yourself. This page does not recommend a
   provider.
-- **The provider sees the traffic.** The tunnel provider carries the redacted MCP traffic and can see
-  its contents. Use the shortest grant and expiry that works.
+- **The provider sees the traffic.** The tunnel provider carries the MCP traffic, with identifying details as recorded
+  unless the grant hides them (section 4), and can see its contents. Use the shortest grant and expiry that works.
 - **Anyone with the tunnel address and the token can read what you shared** until the grant ends or
   you revoke it.
 
@@ -569,7 +596,7 @@ type a JSON-RPC message by hand only for debugging.
 
 - [ ] Sharing is off unless you have a grant you chose on purpose.
 - [ ] The grant has the narrowest scope that works, and an expiry for any remote use.
-- [ ] You checked the redaction dry run before you confirmed the grant.
+- [ ] You chose the redaction setting on purpose (section 4) and checked the redaction dry run before you confirmed the grant.
 - [ ] The HTTP server listens on `127.0.0.1` (the default). You have not used `--bind` for a
       non-loopback address unless you have a secure tunnel in front of it.
 - [ ] The bearer token is in an environment variable or a secret store, not in a shared file, a screenshot
@@ -601,7 +628,8 @@ server). The ones that matter when you connect a client:
 - A result that is still too large after strings are cut to 120 characters answers `TooLarge` and asks you to narrow the
   request.
 - The consistency test between the MCP server and the Markdown export compares counts only.
-- Redaction is heuristic (section 4). Read the dry run before you share.
+- Redaction is heuristic (section 4). With a grant's redaction off, only recognised passwords, tokens and keys are replaced. Read the
+  dry run before you share.
 - The grant file, token file and audit log formats may change between versions.
 
 Related documents: [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md),

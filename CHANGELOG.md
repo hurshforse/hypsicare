@@ -4,6 +4,21 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 
 ## Unreleased
 
+- Redaction for AI clients is now a choice for each grant. A new grant made in the AI access wizard shows identifying
+  details as recorded unless you tick "Hide identifying details from AI clients" in step 3. Host names, user names,
+  home paths, MAC and IP addresses, serial numbers, UUIDs, Wi-Fi names and e-mail addresses are then visible to the
+  assistant, and what it reads may be sent to its provider. Passwords, tokens and keys that Hypsicare recognises stay
+  hidden as placeholders such as `<secret-1>`; recognition is by pattern and best effort. Ticking the box gives the
+  earlier behaviour, with placeholders such as `<host-1>`. The same applies over stdio and HTTP, and a client cannot
+  change it. Before, every grant redacted.
+- If several grants are active and one of them hides details, everything is hidden.
+- Grants made before this change stay redacted. There is no way to edit a grant: to show identifying details, revoke
+  the grant (or revoke all) and start sharing again with the box unticked. An older build reads an unredacted grant as
+  unknown and shares nothing for it, and an older app that writes `sharing.json` drops that grant from the file. A
+  `hypsicare-mcp` process that was already running before the upgrade must be restarted to honour such a grant; until
+  then it reports sharing as off.
+- Results tell the client which redaction applies (`get_sharing_scope` and the `redactions.note` of a result), and each
+  audit line records `unredacted`. The app's audit table does not show it.
 - The Hypsi Bench result card warns when the 90 C GPU temperature limit was not, or not always, enforced during a
   stress run or a timed benchmark because the sensor gave no readings. The Stability view no longer leaves that note
   out of a run's details.
@@ -45,6 +60,9 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - The eyes of Hypsi Bench have a wet surface with catch lights, and its beak and claws are glossier.
 - Results from before these changes are from another scene revision (the scene revision is now 3), so they are not
   compared with new results.
+- Hypsi Bench's animal is more detailed: lidded eyes with a wet iris set back behind the cornea, grooved claws, pebbled
+  skin, broad scales on the shanks and toes, a hooked beak with nostrils, small cream brow feathers, and feathers with
+  more contrast and finer barbs. The scene is now revision 3.
 - The live preview of Hypsi Bench is drawn at 1280 x 720 or more on a discrete graphics card (before: 640 x 360).
 - Live Events keeps the newest entries when there are more than it can show, and says which part is missing.
 - Changing the window size during a GPU run no longer leaves the window black or adds false GPU errors to the result.
@@ -60,9 +78,6 @@ All notable changes to Hypsicare are listed here. The format follows Keep a Chan
 - Overview cards say what their big figure is: used (Memory and VRAM), busy time (Disk) or download (Network).
 - Processes leaves out columns that this computer has no source for, and names the columns it hides at the current
   width.
-- Hypsi Bench's animal is more detailed: lidded eyes with a wet iris set back behind the cornea, grooved claws, pebbled
-  skin, broad scales on the shanks and toes, a hooked beak with nostrils, small cream brow feathers, and feathers with
-  more contrast and finer barbs. The scene is now revision 3.
 - Hardware labels each PCIe link as `full link`, `slot limit` or `degraded`.
 - Stability keeps its Start button and the sentence beside it in a foot below the setup.
 - OS stability has a group for findings with no earlier boot to compare with.

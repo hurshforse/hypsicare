@@ -18,8 +18,11 @@
 //! ```json
 //! { "version": 1,
 //!   "grants": [ { "id": "g-0123456789abcdef", "scope": "All", "created_ms": 1760000000000,
-//!                 "expires_ms": null, "label": "debugging the freeze", "revoked": false } ] }
+//!                 "expires_ms": null, "label": "debugging the freeze", "revoked": false,
+//!                 "redaction": "off" } ] }
 //! ```
+//!
+//! `redaction` is optional: absent means `on` ([`Redaction`]).
 //!
 //! The `scope` value is the serde form of [`hypsicare_analyze::Scope`] (`"All"`,
 //! `{"Session":{"id":"..."}}` or `{"CurrentView":{...}}`).
@@ -42,6 +45,29 @@ pub const MAX_GRANT_ID_LEN: usize = 64;
 /// Longest label stored.
 pub const MAX_LABEL_CHARS: usize = 200;
 
+/// Whether an AI client gets identifying details (host names, addresses, serial numbers and so on) replaced
+/// by placeholders under a grant. What stays hidden with [`Redaction::Off`] is
+/// [`crate::shield::HIDDEN_WHEN_OFF`].
+///
+/// The default is [`Redaction::On`] **because it is what a grant without the field means**: such a grant was
+/// made when redaction was promised. A new grant gets `Off` only because its maker passes it to
+/// [`GrantStore::create_grant`]. Any other value in the file is an error, so the grant is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Redaction {
+    /// Identifying details are replaced.
+    #[default]
+    On,
+    /// Identifying details are shown as recorded.
+    Off,
+}
+
+impl Redaction {
+    fn is_on(&self) -> bool {
+        *self == Self::On
+    }
+}
+
 /// One sharing grant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +85,11 @@ pub struct Grant {
     /// Set by [`GrantStore::revoke`]; a revoked grant never works again.
     #[serde(default)]
     pub revoked: bool,
+    /// Whether identifying details are replaced. Written only when `off`, so a redacted grant stays readable
+    /// by earlier builds, while an earlier build rejects an unredacted one (unknown field) and shares nothing
+    /// for it.
+    #[serde(default, skip_serializing_if = "Redaction::is_on")]
+    pub redaction: Redaction,
 }
 
 impl Grant {
@@ -212,6 +243,7 @@ impl GrantStore {
         label: &str,
         now_ms: i64,
         expires_ms: Option<i64>,
+        redaction: Redaction,
     ) -> Result<Grant, GrantsError> {
         if expires_ms.is_some_and(|e| e <= now_ms) {
             return Err(GrantsError::InvalidGrant("expiry must be in the future".into()));
@@ -225,6 +257,7 @@ impl GrantStore {
             expires_ms,
             label: label.chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect(),
             revoked: false,
+            redaction,
         };
         let _guard = self.write_lock.lock();
         let mut file = self.load()?;

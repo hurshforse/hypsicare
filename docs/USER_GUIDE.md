@@ -922,12 +922,18 @@ Hypsicare can let an AI assistant read parts of your recorded data through `hyps
 revocable, and every call is audited.
 
 - The status line says `Sharing is OFF`, or `Sharing: <scope> until <time>` with a **Revoke** button.
-- **Grant wizard**: choose a scope, an expiry, review a redaction preview, and confirm.
+- **Grant wizard**: choose a scope, an expiry, whether identifying details are hidden, review a redaction preview, and confirm.
   - Scope: **current view**, **one whole session** (with a session picker), or **Everything retained**. The last one covers every
     stored recording, including ones recorded later, until the grant ends.
   - Expiry: 15 minutes, 1 hour (the default), 24 hours, or **Until I revoke it**.
-  - Redaction preview: a real dry run with counts by category and a before-and-after sample.
+  - Step 3, **Redaction preview**: the box **Hide identifying details from AI clients** is unticked by default, so the
+    assistant sees host names, user names, paths, addresses, serials, UUIDs, Wi-Fi names and e-mail addresses as recorded.
+    Passwords, tokens and keys that Hypsicare recognises stay hidden. Tick the box to replace identifying details with
+    placeholders such as `<host-1>`. Details are in [MCP_SETUP.md](MCP_SETUP.md#4-redaction). A real dry run shows counts by
+    category and, with the box ticked, a before-and-after sample.
 - **Active grants** are listed, each with **Revoke**. **Revoke all** turns sharing off at once.
+- **Changing a grant's redaction** means making a new grant: there is no edit. Revoke the grant (or **Revoke all**), then
+  **Start sharing…** again and set the box as you want. Grants made before this setting existed keep hiding identifying details.
 - **Connection help** tabs:
   - **Claude Desktop** and **Claude Code**: a configuration snippet that starts `hypsicare-mcp` locally. If the server is not
     found next to Hypsicare or in `PATH`, the view says so and asks you to replace the program name with its full path.
@@ -943,14 +949,16 @@ The server offers 13 read-only tools: `get_sharing_scope`, `list_sessions`, `lis
 `get_incident_report`, and `get_previous_run`.
 
 The AI cannot run commands, read arbitrary files, control services or start tests. Grants are stored in `sharing.json`,
-which only the GUI writes. Identifiers such as host names, user names and Wi-Fi names are redacted.
+which only the GUI writes. Identifiers such as host names, user names and Wi-Fi names are replaced unless the grant's
+redaction is off (see the wizard above). A `hypsicare-mcp` process that was running before an upgrade must be restarted
+to honour a grant that has it off; see [MCP_SETUP.md](MCP_SETUP.md#changing-a-grants-redaction).
 
 For client setup, see [MCP_SETUP.md](MCP_SETUP.md). For the threat model, see [SECURITY.md](SECURITY.md).
 
 > The redaction policy you set in Settings > Privacy (the address policy and the extra host, user and Wi-Fi names) applies
-> to **Export** and to **Copy as Markdown**. It does **not** apply to AI access: `hypsicare-mcp` does not read it. It
-> removes this machine's own names and everything that looks like an identifier, and it always masks every address except
-> loopback. The AI access preview shows what the MCP server really applies.
+> to **Export** and to **Copy as Markdown**. It does **not** apply to AI access: `hypsicare-mcp` does not read it. With a
+> grant's redaction on, the server removes this machine's own names and everything that looks like an identifier, and it
+> always masks every address except loopback. The AI access preview shows what the MCP server really applies.
 
 ### Export
 
@@ -1111,8 +1119,10 @@ The complete, grouped list is [evidence/KNOWN_LIMITATIONS.md](evidence/KNOWN_LIM
   known value.
 - User-named network interfaces that Hypsicare does not know stay visible in labels and finding titles. Interface names that
   embed a MAC address are redacted.
-- The MCP server redacts every dotted four-number string as an IP address, so some firmware and Vulkan versions appear as
-  `<ip4-N>`. This over-redacts and never leaks.
+- With a grant's redaction on, the MCP server redacts every dotted four-number string as an IP address, so some firmware and
+  Vulkan versions appear as `<ip4-N>`. This over-redacts and never leaks.
+- With a grant's redaction off, AI clients see identifying details as recorded, and what they read may be sent to the
+  assistant's provider. Recognised passwords, tokens and keys are still hidden, by pattern and on a best-effort basis.
 - Streamable HTTP has no event stream (`GET /mcp` answers 405). Several current-view grants merge only where one view can
   express the union; otherwise they stay separate and the unmerged grant ids are listed. There is no audit retention by age
   and no rate limit on stdio. The audit trail records how many rows, bytes and redactions, not what was disclosed.
@@ -1174,7 +1184,8 @@ To remove recordings, see [Where data lives and how to delete it](#where-data-li
 
 **Does Hypsicare send anything over the network?**
 No, unless you use the guided or throughput network tests, which you confirm, or the recorder's network probes,
-which you enable. Sharing with an AI client happens only through a grant you create, and it sends redacted data.
+which you enable. Sharing with an AI client happens only through a grant you create. It sends identifying details
+as recorded, unless you ticked **Hide identifying details from AI clients** for that grant.
 
 ## Where data lives and how to delete it
 

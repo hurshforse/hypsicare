@@ -23,7 +23,7 @@ fn a_grant_that_expires_while_a_call_runs_returns_nothing() {
     let env = Env::new();
     let s = session(&env);
     let now = T0 + 10 * MIN;
-    env.grants().create_grant(Scope::All, "short", now, Some(now + HOUR)).unwrap();
+    env.grants().create_grant(Scope::All, "short", now, Some(now + HOUR), hypsicare_mcp::Redaction::On).unwrap();
     let armed = Arc::new(AtomicBool::new(false));
     let reads = Arc::new(AtomicUsize::new(0));
     let mut cfg = env.config();
@@ -96,6 +96,7 @@ fn two_log_handles_rotating_at_once_lose_no_generation() {
         rows: 0,
         bytes: 0,
         redactions: 0,
+        unredacted: false,
         outcome: hypsicare_mcp::Outcome::Ok,
         reason: None,
         duration_ms: 0,
@@ -182,6 +183,7 @@ fn appending_waits_for_the_cross_process_lock() {
             rows: 0,
             bytes: 0,
             redactions: 0,
+            unredacted: false,
             outcome: hypsicare_mcp::Outcome::Ok,
             reason: None,
             duration_ms: 0,

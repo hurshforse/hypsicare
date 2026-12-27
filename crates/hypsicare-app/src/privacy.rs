@@ -9,7 +9,8 @@
 //!
 //! Nothing. The MCP server builds its own redactor from this machine's names and the patterns every
 //! redactor knows, and always masks every address except loopback; a grant (`sharing.json`) has no field for
-//! a policy and rejects unknown fields. [`PrivacyPolicy::mcp_gap`] and [`MCP_LIMITATION`] say so, and the
+//! a policy and rejects unknown fields. Whether the server redacts at all is each grant's own setting
+//! (`hypsicare_mcp::grants::Redaction`). [`PrivacyPolicy::mcp_gap`] and [`MCP_LIMITATION`] say so, and the
 //! AI-access preview shows what the MCP server really applies, never the stricter policy of exports.
 
 use hypsicare_core::{IpPolicy, Missing, Paths, RedactionContext, Redactor};
@@ -17,7 +18,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// The sentence Settings and AI access show: what AI clients get compared to the policy.
-pub const MCP_LIMITATION: &str = "AI clients connect through hypsicare-mcp, which does not read this policy in this version. It removes this machine's own names and everything that looks like an identifier, and it always masks every address except loopback. The names you add here, and keeping private addresses readable, apply to exports and to Copy as Markdown only.";
+pub const MCP_LIMITATION: &str = "AI clients connect through hypsicare-mcp, which does not read this policy in this version. For a grant that hides identifying details, it removes this machine's own names and everything that looks like an identifier, and masks every address except loopback; for other grants it shows them as recorded. The names you add here, and keeping private addresses readable, apply to exports and to Copy as Markdown only.";
 
 /// The redaction policy: how IP addresses are treated and which extra names are always removed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

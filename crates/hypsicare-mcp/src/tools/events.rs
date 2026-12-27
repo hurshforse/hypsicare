@@ -4,6 +4,7 @@ use super::{
     BOOT, CURSOR, CallCtx, END_MS, ErrorKind, LIMIT, Reply, SESSION, START_MS, ToolError, ToolSpec, cursor_digest,
     paginate, range_from, resolve_shown, to_value,
 };
+use crate::grants::Redaction;
 use crate::params::{Args, Kind, Param};
 use crate::shield::Shield;
 use hypsicare_analyze::query::{EventCursor, EventHit, EventRequest, SessionQuery, TestEntry, TestState};
@@ -154,10 +155,10 @@ const COUNT_SCAN_CAP: usize = 50_000;
 /// Events requested from the analysis layer per step of a filtered scan.
 const SCAN_PAGE: usize = 500;
 
-/// The client's free-text and identifier filters. They are matched against the *redacted* form of each
-/// event, the same text the client is shown, never against the stored one: a match on stored text would
-/// let a client recover a redacted value one character at a time from row counts, `total_matches` or
-/// cursors.
+/// The client's free-text and identifier filters. They are matched against the *shielded* form of each
+/// event, the same text the client is shown (redacted unless the grants turn redaction off), never against the
+/// stored one: a match on stored text would let a client recover a redacted value one character at a time from
+/// row counts, `total_matches` or cursors.
 #[derive(Debug, Default)]
 struct IdentFilter {
     text_lower: Option<String>,
@@ -410,7 +411,10 @@ fn search_filtered(
             "range_clamped": clamped,
             "skipped_unreadable_frames": skipped_frames,
             "scan_limit_reached": stopped_at.is_some(),
-            "filter_note": "text, component, process and unit are matched against the redacted text shown to you (placeholders such as <host-1> are searchable; the original values are not).",
+            "filter_note": match ctx.access.redaction() {
+                Redaction::On => "text, component, process and unit are matched against the redacted text shown to you (placeholders such as <host-1> are searchable; the original values are not).",
+                Redaction::Off => "text, component, process and unit are matched against the text shown to you (recognised passwords, tokens and keys are replaced by placeholders and are not searchable).",
+            },
         }),
         rows: n,
         truncated,

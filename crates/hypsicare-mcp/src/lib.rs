@@ -32,7 +32,7 @@
 //! | [`stdio`] | newline-delimited JSON-RPC transport |
 //! | [`http`] | Streamable HTTP transport (off by default; POST/DELETE, `Content-Length` or chunked bodies, no SSE stream) |
 //! | [`token`] | the HTTP bearer token store (only a SHA-256 hash is kept; the token is shown once) |
-//! | [`shield`] | redaction and the untrusted-content marker |
+//! | [`shield`] | redaction (per grant, [`grants::Redaction`]) and the untrusted-content marker |
 //! | [`cli`] | the command line behind the binary, including `print-config` |
 
 #![forbid(unsafe_code)]
@@ -52,6 +52,6 @@ pub mod token;
 pub mod tools;
 
 pub use audit::{AuditEntry, AuditLog, Outcome};
-pub use grants::{Grant, GrantStore, GrantsError, SharingFile};
+pub use grants::{Grant, GrantStore, GrantsError, Redaction, SharingFile};
 pub use server::{Clock, Connection, McpServer, ServerConfig, Transport, system_clock};
 pub use tools::Limits;
